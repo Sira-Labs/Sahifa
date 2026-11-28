@@ -1216,6 +1216,21 @@ summary {
 .measure-chart circle {
   fill: currentColor;
 }
+.measure-chart .measure-band {
+  fill: currentColor;
+  opacity: 0.14;
+}
+.measure-unusual .measure-chart circle:last-of-type {
+  fill: var(--bad);
+}
+.measure-verdict {
+  color: var(--bad);
+  font-weight: 600;
+}
+.measure-card:target {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
 .history-list {
   display: grid;
   gap: 0;

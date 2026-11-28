@@ -2,8 +2,8 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { chartPoints } from "../components/MeasureChart";
-import { describeSeries, formatMeasure, seriesOf } from "../measures";
-import type { MeasurePoint } from "../types";
+import { anomalyMeasure, describeSeries, describeThreshold, formatMeasure, measureAnchor, seriesOf } from "../measures";
+import type { MeasurePoint, MeasureThreshold, MeasureThresholds } from "../types";
 import { json, renderApp, stubFetch } from "./helpers";
 
 const ASSET_ID = "a1111111-1111-4111-8111-111111111111";
@@ -43,13 +43,43 @@ const POINTS = [
   point(3, { null_share: 0.25, mean: 41 }, { rows: 500, population: 20000, sampled: true }),
 ];
 
-function serve(points: MeasurePoint[], measures: () => unknown = () => ({ asset_id: ASSET_ID, column: "amount", points })) {
+const THRESHOLDS_URL = `/api/assets/${ASSET_ID}/measures/thresholds?column=amount`;
+
+function serve(
+  points: MeasurePoint[],
+  measures: () => unknown = () => ({ asset_id: ASSET_ID, column: "amount", points }),
+  thresholds?: MeasureThresholds,
+) {
   return stubFetch((url) => {
     if (url === ASSET_URL) return ASSET;
     if (url === MEASURES_URL) return measures();
+    if (url === THRESHOLDS_URL && thresholds) return thresholds;
     throw new Error(`unexpected ${url}`);
   });
 }
+
+const UNUSUAL: MeasureThreshold = {
+  value: 0.25,
+  newest: { expected: 0.015, low: 0, high: 0.03, scores: 19, unusual: true },
+  next: { expected: 0.02, low: 0, high: 0.26, scores: 20 },
+  scans: 23,
+  scans_needed: 22,
+};
+const ORDINARY: MeasureThreshold = {
+  value: 41,
+  newest: { expected: 41, low: 38, high: 44, scores: 19, unusual: false },
+  next: { expected: 41, low: 38, high: 44, scores: 20 },
+  scans: 23,
+  scans_needed: 22,
+};
+const UNUSUAL_TEXT = `Unusual: the scans before it put the newest scan between ${formatMeasure(0, true)} and 3.0 %.`;
+const THRESHOLDS: MeasureThresholds = {
+  asset_id: ASSET_ID,
+  column: "amount",
+  rate: 0.05,
+  period: null,
+  measures: { null_share: UNUSUAL, mean: ORDINARY },
+};
 
 describe("measures of a column (spec 024)", () => {
   it("builds one series per measure the points have, in the page's order", () => {
@@ -76,6 +106,58 @@ describe("measures of a column (spec 024)", () => {
     expect(low!.y).toBeGreaterThan(high!.y);
     expect(new Set(chartPoints([5, 5, 5]).map((p) => p.y)).size).toBe(1);
     expect(chartPoints([7])).toEqual([{ x: 120, y: 28 }]);
+  });
+});
+
+describe("thresholds on a measure (spec 027)", () => {
+  it("says in a sentence what the thresholds make of the newest scan", () => {
+    expect(describeThreshold(UNUSUAL, true)).toBe(UNUSUAL_TEXT);
+    expect(describeThreshold(ORDINARY)).toBe("Ordinary: the newest scan is within the expected 38 to 44.");
+    const short = { value: 1, newest: null, next: null, scans: 3, scans_needed: 22 };
+    expect(describeThreshold(short)).toBe("No threshold yet: 20 more scans until a scan is judged.");
+    expect(describeThreshold({ ...short, scans: 22 })).toBe("No threshold yet: 1 more scan until a scan is judged.");
+    expect(describeThreshold(undefined)).toBeNull();
+  });
+
+  it("scales a chart over the expected range when that is wider than the values", () => {
+    const [a, b] = chartPoints([10, 20], [0, 40]);
+    const [c, d] = chartPoints([10, 20]);
+    expect(a!.y - b!.y).toBeLessThan(c!.y - d!.y);
+    expect(chartPoints([5, 5], [5, 5]).map((p) => p.y)).toEqual([28, 28]);
+  });
+
+  it("finds the measure an anomaly finding is about", () => {
+    const check = { id: "k", key: "sah.metric_anomaly:public.orders:amount:mean", type: "sah.metric_anomaly", title: "Unusual measure", status: "active" as const, column: "amount" };
+    expect(anomalyMeasure(check)).toBe("mean");
+    expect(anomalyMeasure({ ...check, key: "sah.metric_anomaly:orders:amount:else" })).toBeNull();
+    expect(anomalyMeasure({ ...check, type: "sah.range", key: "sah.range:orders:mean" })).toBeNull();
+    expect(measureAnchor("mean")).toBe("measure-mean");
+  });
+
+  it("shows the expected range as a band and marks an unusual newest scan", async () => {
+    serve(POINTS, undefined, THRESHOLDS);
+    renderApp(`/assets/${ASSET_ID}/columns/amount`);
+
+    const verdict = await screen.findByText(UNUSUAL_TEXT);
+    const card = verdict.closest("li")!;
+    expect(card.id).toBe("measure-null_share");
+    expect(card.className).toContain("measure-unusual");
+    expect(card.querySelectorAll("rect.measure-band")).toHaveLength(1);
+    expect(card.textContent).toContain(`Next scan expected between ${formatMeasure(0, true)} and 26.0 %.`);
+    expect(within(card).getByRole("img").getAttribute("aria-label")).toContain("Unusual: the scans before it");
+    const mean = screen.getByText("Ordinary: the newest scan is within the expected 38 to 44.").closest("li")!;
+    expect(mean.id).toBe("measure-mean");
+    expect(mean.className).not.toContain("measure-unusual");
+    expect(screen.getByText(/about one ordinary scan in 20 falls outside it/)).toBeTruthy();
+  });
+
+  it("shows the charts without thresholds when those cannot be loaded", async () => {
+    serve(POINTS);
+    renderApp(`/assets/${ASSET_ID}/columns/amount`);
+    expect(await screen.findByRole("heading", { name: "Measures over the last 3 scans" })).toBeTruthy();
+    expect(screen.getAllByRole("img")).toHaveLength(2);
+    expect(document.querySelectorAll("rect.measure-band")).toHaveLength(0);
+    expect(screen.queryByText(/falls outside it/)).toBeNull();
   });
 });
 

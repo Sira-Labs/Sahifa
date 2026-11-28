@@ -464,6 +464,26 @@ export type MeasurePoint = {
 
 export type MeasureHistory = { asset_id: string; column: string; points: MeasurePoint[] };
 
+/** Where a reading is expected (spec 025); `unusual` only on the interval the newest scan was judged by. */
+export type MeasureInterval = { expected: number; low: number; high: number; scores: number; unusual?: boolean };
+
+/** One measure's thresholds: the newest scan against the scans before it, and the next scan's interval. */
+export type MeasureThreshold = {
+  value: number | null;
+  newest: MeasureInterval | null;
+  next: MeasureInterval | null;
+  scans: number;
+  scans_needed: number;
+};
+
+export type MeasureThresholds = {
+  asset_id: string;
+  column: string;
+  rate: number;
+  period: number | null;
+  measures: Record<string, MeasureThreshold>;
+};
+
 /** A stored table with its columns (`GET /api/assets/{id}`). */
 export type AssetDetail = Asset & {
   columns: { name: string; position: number; physical_type: string; logical_type: string; semantic_type: string | null; role: string }[];
