@@ -154,3 +154,8 @@ page, the page without thresholds, the finding's link.
 - A setting for the rate per check, and creating a check from the chart: with the check editor.
 - Anomalies of the row count and late loads: check 29 (`sah.volume_trend`), open in `TASKS.md`.
 - A chart of the interval over time (it is drawn for the newest scan only).
+- One scan in which check and chart can disagree: the scan that itself ends a daily series
+  (it finishes more than 27 hours after the one before). The check judged it when it started,
+  as the series' next scan and with the weekly cycle; the chart reads the stored history
+  afterwards, without the cycle. Storing the interval a scan was judged by next to its
+  measures closes this, and is what the chart of the interval over time needs anyway.
