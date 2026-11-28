@@ -34,6 +34,6 @@ worker (Postgres as the queue, no broker; its ADR-0004 and spec 002) with the sa
   worker). Inline stays until the owner creates the worker app.
 - Procrastinate is pinned (3.12.0 since 23 Nov 2026); migration 0004 carries the schema of
   3.10.0 as released, and a newer version arrives with its own migration (0011 for 3.11.0,
-  0013 for the "pre" scripts of 3.12.0). Scripts that Procrastinate marks "post" go into a
+  0013 for the "pre" and 0014 for the "post" scripts of 3.12.0). Scripts that Procrastinate marks "post" go into a
   migration one release after the "pre" ones, so the previous release still finds what it calls.
 - Scheduled scans (spec 010) use the periodic tasks of the same app.

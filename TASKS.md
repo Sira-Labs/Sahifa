@@ -405,9 +405,14 @@ databases and files, and get in by invitation link; staging serves demos.
         `procrastinate_defer_jobs_v1`, so dropping it in the same deploy would fail those
         scans. Until then the schema is 3.12.0's plus the old defer function, type and index.
       - The downgrade reads the 3.11.0 functions out of the files of 0004 and 0011.
-- [ ] **Procrastinate 3.12.0, second half**: migration 0014 with the two "post" scripts
-      (`03.12.00_50`, `03.12.00_51`; the index drop is `CONCURRENTLY` too), once staging runs
-      the first half; `POST_SCRIPTS_3_12` in `api/tests/test_jobs.py` lists them.
+- [x] **Procrastinate 3.12.0, second half** (28 Nov): migration 0014 with the two "post"
+      scripts, one release after 0013.
+      - The index on (id, lock) is dropped `CONCURRENTLY` first, then the old defer function,
+        its type and `defer_periodic_job_v2` go in one transaction. Every statement is
+        `IF EXISTS`, so a second run after an interruption completes.
+      - A new test compares the names of all `procrastinate*` functions, indexes and types
+        after the migrations with what a fresh install of the pinned version creates: the
+        schema is now exactly the released one.
 - [ ] **Trim `column_measures`** (from spec 024): one row per column and scan, kept for ever.
       Spec 025 reads the last 120 scans of a column; the clean-up job can delete what is older.
 
