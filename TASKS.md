@@ -340,6 +340,12 @@ databases and files, and get in by invitation link; staging serves demos.
         scans, and the finding resolves itself. That is the method (ADR-0017).
       - The chart shows the interval the newest scan was judged by as a band; the page works
         without thresholds when they cannot be loaded.
+      - An independent review before the merge found five things, all fixed: a scan without
+        a verdict resolved an open finding (it is no pass now); after an extra scan broke a
+        daily series the check judged nothing for weeks (it judges without the cycle until
+        the new series is long enough); a scan's start was compared with finish times, so
+        long daily scans never got the cycle; the check read one scan more than the chart;
+        and a proposal's summary claimed "0 scans".
 - [ ] **Checks 24 `sah.schema_drift` and 29 `sah.volume_trend`** (listed with S5-3 in the
       plan): both need what earlier scans saw, which a scan does not hand to the core yet
       (the API has it: `columns` per scan, `column_measures`); `run_scan(history=...)` of spec

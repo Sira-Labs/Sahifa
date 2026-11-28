@@ -64,7 +64,7 @@ def test_proposed_per_column_and_measure_without_a_verdict(clean_report: ScanRep
         assert result.spec.status == CheckStatus.PROPOSED and result.spec.kind == "baseline"
         assert result.spec.params["rate"] == anomaly.DEFAULT_RATE
         assert (result.evaluated, result.failed, result.passed) == (0, 0, True)
-        assert f"once {NEEDED} earlier scans are on record, and there are 0" in result.summary
+        assert f"a verdict takes an approved check and {NEEDED} earlier scans" in result.summary
     assert all("measured" not in s.params for s in clean_report.checks)
     assert BY_TYPE[ANOMALY].needs_history and BY_TYPE[ANOMALY].release == "R2"
     assert not [f for f in clean_report.findings if f.check_type == ANOMALY]
@@ -125,7 +125,7 @@ def test_too_little_history_judges_nothing(
     report = scan(clean_shop, shop_now, approved(clean_report), past)
     result = results(report)["sah.metric_anomaly:orders:amount:mean"]
     assert (result.evaluated, result.failed, result.passed) == (0, 0, True)
-    assert f"and there are {NEEDED - 1}" in result.summary
+    assert f"that takes {NEEDED} earlier scans, and there are {NEEDED - 1}" in result.summary
     assert not [f for f in report.findings if f.check_type == ANOMALY]
 
 
@@ -167,3 +167,13 @@ def test_measures_are_the_stored_ones(clean_report: ScanReport, measure: str) ->
     )
     value = check.value_of(profile, measure)  # type: ignore[attr-defined]
     assert value == (profile.nulls / profile.rows if measure == "null_share" else profile.mean)
+
+
+def test_readings_too_large_to_compute_with_judge_nothing(
+    clean_shop: Path, clean_report: ScanReport, shop_now: datetime
+) -> None:
+    past = history("orders", "amount", "mean", [1e308] * 30)
+    report = scan(clean_shop, shop_now, approved(clean_report), past)
+    result = results(report)["sah.metric_anomaly:orders:amount:mean"]
+    assert (result.evaluated, result.failed, result.passed) == (0, 0, True)
+    assert "could not be judged" in result.summary and "the 30 scans before it" in result.summary

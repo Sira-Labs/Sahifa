@@ -55,15 +55,20 @@ No new route. `execute_scan` loads the history of the connection's approved anom
    keys or foreign keys. A proposal gets no verdict (0 evaluated, passes): its summary says
    how many scans a verdict takes.
 2. **History.** When a scan starts, the API reads the stored measures (spec 024) of the columns
-   whose anomaly check is `active` or `locked`, at most 120 scans per column, in one query. A
-   scan that continues an unbroken daily series is judged with the weekly cycle and by that
-   series only, exactly as the thresholds route reads a history; any other scan by every
-   reading, without a cycle.
+   whose anomaly check is `active` or `locked`, the 119 scans before it per column (the
+   thresholds route reads 120 with the scan it judges), in one query. A scan that continues
+   an unbroken daily series is judged with the weekly cycle and by that series only, as the
+   thresholds route reads a history, once that series alone is long enough for a verdict;
+   until then, and for any other scan, by every reading without a cycle. Stored times are
+   finish times and a scan is judged when it starts, so "continues" allows for the scan's
+   duration: half a day to a day and three hours after the last scan finished.
 3. **Verdict.** The check takes the measure from this scan's profile, computed as spec 024
    stores it, and the interval from the readings before (spec 025: median baseline, conformal
    width, rate 5 %). Too few readings (22 at 5 %, 33 with a weekly cycle): no verdict, as for a
    proposal. Otherwise 1 evaluated, and 1 failed when the value is outside the interval. A
    share's interval is kept in 0 to 1.
+   No verdict is not a pass: an open finding of the check stays open through a scan that
+   judged nothing (too few scans, a column without values).
 4. **Finding.** An unusual reading of an approved check is a finding with the value, the
    interval and the number of scans behind it in its summary and its example. It follows spec
    009: the next ordinary reading resolves it. The unusual reading becomes history too, so a
@@ -95,6 +100,12 @@ No new route. `execute_scan` loads the history of the connection's approved anom
   hundreds of megabytes.
 - **Nothing to lock.** The baseline is the history, not a parameter; `active` and `locked`
   behave the same.
+- **An approved check keeps judging when a daily series breaks.** An extra scan ends the
+  series the weekly cycle is read from; the new series is too short for a verdict with the
+  cycle for a month. In that time the check judges by every reading without the cycle rather
+  than not at all. The chart's band (spec 025) is absent in that window: the thresholds route
+  keeps its rule. An independent review of this change found this, and that a scan without a
+  verdict would have resolved an open finding.
 - **No smallest effect.** A column that never had an empty value and now has one is reported:
   the interval of a constant history has no width. It is an approved check on a measure
   somebody chose.
@@ -118,12 +129,14 @@ No new route. `execute_scan` loads the history of the connection's approved anom
 Core (`core/tests/test_metric_anomaly.py`): `test_proposed_per_column_and_measure_without_a_verdict`,
 `test_ordinary_reading_passes`, `test_unusual_mean_is_a_finding`,
 `test_first_empty_values_are_unusual`, `test_too_little_history_judges_nothing`,
-`test_weekly_history_is_read_with_its_cycle`, `test_measures_are_the_stored_ones`;
+`test_weekly_history_is_read_with_its_cycle`, `test_measures_are_the_stored_ones`,
+`test_readings_too_large_to_compute_with_judge_nothing`;
 `core/tests/test_accuracy.py::test_every_check_has_a_fault` (history checks are outside the
 benchmark).
 
 API (`api/tests/test_anomaly_findings.py`): `test_approved_anomaly_check_reports_and_resolves`,
-`test_the_check_reads_measures_as_they_are_stored`, `test_readings_before_a_scan_follow_the_series`.
+`test_the_check_reads_measures_as_they_are_stored`, `test_readings_before_a_scan_follow_the_series`,
+`test_a_broken_series_keeps_an_approved_check_judging`, `test_an_unjudged_anomaly_check_is_not_a_pass`.
 
 Web (`web/src/__tests__/ColumnMeasures.test.tsx`, `FindingsAcross.test.tsx`): the sentence per
 verdict, the chart's scale over the interval, the measure of a finding, band and mark on the

@@ -15,6 +15,7 @@ from sahifa_core.models import ColumnProfile
 from sahifa_core.synth import write_shop
 from sqlalchemy.engine import Engine
 
+from sahifa.services.findings import passed_keys
 from sahifa.services.measures import measures_of, readings_before
 
 from .conftest import needs_db
@@ -84,7 +85,7 @@ async def test_approved_anomaly_check_reports_and_resolves(
     assert proposed["status"] == "proposed" and proposed["title"] == "Unusual measure"
     assert proposed["params"] == {"measure": "mean", "rate": 0.05} and proposed["column"] == "amount"
     unjudged = result_of(first, KEY)
-    assert unjudged["evaluated"] == 0 and "not judged yet" in unjudged["summary"]
+    assert unjudged["evaluated"] == 0 and "a verdict takes an approved check" in unjudged["summary"]
 
     # 25 earlier scans measured about the mean the shop has now.
     mean = next(
@@ -146,19 +147,70 @@ def test_the_check_reads_measures_as_they_are_stored() -> None:
 
 
 def test_readings_before_a_scan_follow_the_series() -> None:
-    """A scan that continues an unbroken daily series is judged with the weekly cycle and by
-    that series only; any other scan by every reading, without a cycle."""
-    daily = [reading(day, mean=float(day % 7)) for day in range(20)]
+    """A scan that continues an unbroken daily series long enough for a verdict is judged with
+    the weekly cycle and by that series only; any other scan by every reading, without one."""
+    daily = [reading(day, mean=float(day % 7)) for day in range(40)]
     start = daily[0].measured_at
-    period, values = readings_before(daily, "mean", start + timedelta(days=20))
-    assert period == 7 and len(values) == 20
-    period, values = readings_before(daily, "mean", start + timedelta(days=20, hours=9))
-    assert period is None and len(values) == 20
+    period, values = readings_before(daily, "mean", start + timedelta(days=40))
+    assert period == 7 and len(values) == 40
+    # Stored times are finish times: a scan that starts four hours before the day is over
+    # (and runs that long) still continues the series; one two hours after the last does not.
+    assert readings_before(daily, "mean", start + timedelta(days=39, hours=20))[0] == 7
+    assert readings_before(daily, "mean", start + timedelta(days=39, hours=2))[0] is None
+    assert readings_before(daily, "mean", start + timedelta(days=41))[0] is None
     earlier = [reading(-10.5, mean=99.0), *daily]
-    period, values = readings_before(earlier, "mean", start + timedelta(days=20))
-    assert period == 7 and len(values) == 20 and 99.0 not in values
+    period, values = readings_before(earlier, "mean", start + timedelta(days=40))
+    assert period == 7 and len(values) == 40 and 99.0 not in values
     # A measure one scan of the series lacks is read without the cycle, from every scan that has it.
     holed = [*daily[:5], reading(5, null_share=0.0), *daily[6:]]
-    period, values = readings_before(holed, "mean", start + timedelta(days=20))
-    assert period is None and len(values) == 19
+    period, values = readings_before(holed, "mean", start + timedelta(days=40))
+    assert period is None and len(values) == 39
     assert readings_before([], "mean", start) == (None, [])
+
+
+def test_a_broken_series_keeps_an_approved_check_judging() -> None:
+    """60 daily scans, an extra one an hour after the last, then daily again: the new series is
+    too short for a verdict with the cycle for weeks. Until it is long enough the scan is judged
+    by every reading without the cycle, never by a handful."""
+    before = [reading(day, mean=1.0) for day in range(60)]
+    extra = reading(59 + 1 / 24, mean=1.0)
+    for more in (0, 13, 20, 31):
+        after = [reading(60 + day, mean=1.0) for day in range(more)]
+        points = [*before, extra, *after]
+        now = points[-1].measured_at + timedelta(days=1)
+        period, values = readings_before(points, "mean", now)
+        assert period is None and len(values) == len(points), more
+    points = [*before, extra, *(reading(60 + day, mean=1.0) for day in range(32))]
+    period, values = readings_before(points, "mean", points[-1].measured_at + timedelta(days=1))
+    # The extra scan is the first of the new series (a day before the next): 33 readings.
+    assert period == 7 and len(values) == 33
+    # A stricter rate needs a longer series before the cycle is used.
+    assert readings_before(points, "mean", points[-1].measured_at + timedelta(days=1), rate=0.01)[0] is None
+
+
+def test_an_unjudged_anomaly_check_is_not_a_pass() -> None:
+    """Too little history says nothing: the check's open finding is not resolved by it. Any
+    other check that evaluates no row still counts as passed, as before."""
+
+    def result(check_type: str, evaluated: int) -> dict[str, Any]:
+        spec = {"id": f"{check_type}:t:c", "type": check_type, "status": "active", "asset": {"name": "t"}}
+        return {"spec": spec, "evaluated": evaluated, "failed": 0, "passed": True}
+
+    report = {
+        "assets": [
+            {
+                "checks": [
+                    result("sah.metric_anomaly", 0),
+                    result("sah.range", 0),
+                    result("sah.not_null", 10),
+                ]
+            },
+            {"checks": [result("sah.metric_anomaly", 1)], "ref": {"name": "u"}},
+        ]
+    }
+    report["assets"][1]["checks"][0]["spec"]["asset"] = {"name": "u"}
+    assert passed_keys(report) == {
+        ("t", "sah.range:t:c"),
+        ("t", "sah.not_null:t:c"),
+        ("u", "sah.metric_anomaly:t:c"),
+    }

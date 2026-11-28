@@ -838,14 +838,21 @@ class MetricAnomaly(Check):
         measure, rate = str(spec.params["measure"]), float(spec.params["rate"])
         col = ctx.asset.column(spec.column or "")
         value = self.value_of(col, measure) if col else None
-        history = ctx.extra.get("history", {}).get(spec.column or "", {}).get(measure, {})
-        period = history.get("period")
-        readings = [float(v) for v in history.get("values", [])]
+        history = ctx.extra.get("history", {}).get(spec.column or "", {}).get(measure)
+        period = (history or {}).get("period")
+        readings = [float(v) for v in (history or {}).get("values", [])]
         needed = anomaly.readings_needed(rate, period)
         measured: dict[str, Any] = {"value": value, "readings": len(readings), "readings_needed": needed}
         spec.params["measured"] = measured
-        found = anomaly.threshold(readings, rate, period) if value is not None else None
-        if value is None or found is None:
+        if value is None:
+            measured["unjudged"] = "no_value"
+        elif history is None:
+            measured["unjudged"] = "no_history"  # a proposal, or a scan outside the API
+        elif len(readings) < needed:
+            measured["unjudged"] = "too_few"
+        found = anomaly.threshold(readings, rate, period) if "unjudged" not in measured else None
+        if found is None or value is None:
+            measured.setdefault("unjudged", "no_interval")
             return 0, 0, []
         if measure.endswith("_share"):
             found = anomaly.within_share(found)
@@ -863,12 +870,23 @@ class MetricAnomaly(Check):
         name = self.MEASURES.get(measure, measure)
         measured = spec.params.get("measured") or {}
         readings, needed = measured.get("readings", 0), measured.get("readings_needed", 0)
-        if measured.get("value") is None:
+        unjudged = measured.get("unjudged")
+        if unjudged == "no_value":
             return f"The {name} of {where(spec)} could not be measured in this scan."
-        if "low" not in measured:
+        if unjudged == "too_few":
             return (
-                f"The {name} of {where(spec)} is not judged yet: an approved check is judged once "
-                f"{needed} earlier scans are on record, and there are {readings}."
+                f"The {name} of {where(spec)} is not judged yet: that takes {needed} earlier scans, "
+                f"and there are {readings}."
+            )
+        if unjudged == "no_interval":
+            return (
+                f"The {name} of {where(spec)} could not be judged: the {readings} scans before it "
+                f"hold values too large to compute with."
+            )
+        if unjudged or "low" not in measured:
+            return (
+                f"The {name} of {where(spec)} is not judged: a verdict takes an approved check and "
+                f"{needed} earlier scans."
             )
         value = self._shown(measure, measured["value"])
         low, high = self._shown(measure, measured["low"]), self._shown(measure, measured["high"])

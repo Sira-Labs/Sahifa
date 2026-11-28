@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from sahifa_core.checks import BY_TYPE
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
@@ -86,6 +87,8 @@ def passed_keys(report: dict[str, Any]) -> set[tuple[str, str]]:
     - **Passed**: the result's check scores (`active` or `locked`) and is not a finding, i.e.
       it found no failures or stayed within its tolerance (the inverse of the core's
       `is_finding`: `failed > 0 and not passed`).
+    - **Not a verdict**: an anomaly check without enough history evaluates nothing; it is
+      neither a finding nor a pass.
     """
     out: set[tuple[str, str]] = set()
     for asset in report.get("assets", []):
@@ -94,6 +97,10 @@ def passed_keys(report: dict[str, Any]) -> set[tuple[str, str]]:
         for r in asset.get("checks", []):
             spec = r["spec"]
             if spec["status"] not in SCORING or (r["failed"] > 0 and not r["passed"]):
+                continue
+            # A check that judges by earlier scans and had too few of them said nothing
+            # (spec 027): that is not a pass, and its open finding stays open.
+            if not r["evaluated"] and getattr(BY_TYPE.get(spec["type"]), "needs_history", False):
                 continue
             ref = spec["asset"]
             out.add((label_of(ref.get("namespace", ""), ref["name"]), spec["id"]))
