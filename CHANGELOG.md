@@ -106,6 +106,9 @@ All notable changes to this project are documented here. The format follows
 - The API image runs on Python 3.15 (was 3.14).
 - Dependencies: DuckDB 2.0, croniter 7 and jsdom 31, with the weekly minor updates of core,
   API and web.
+- Schema migration 0014 completes the move to Procrastinate 3.12.0: it drops the functions,
+  the type and the index only 3.11.0 used. Update through the release with migration 0013
+  first if api and worker are not restarted together.
 - Procrastinate 3.12.0, with schema migration 0013 (its three "pre" scripts): a retry that
   meets a queueing lock now fails the job instead of leaving it running for ever, and the
   worker finds the jobs sharing a lock through an index. The migration builds that index

@@ -445,7 +445,7 @@ PRE_SCRIPTS_3_12 = [
     "03.12.00_02_pre_retry_job_fail_on_queueing_lock_conflict.sql",
     "03.12.00_03_pre_add_todo_doing_lock_index.sql",
 ]
-# Not applied yet: they drop what 3.11.0 still calls, so they follow one release later.
+# Applied one release later (migration 0014): they drop what 3.11.0 still called.
 POST_SCRIPTS_3_12 = [
     "03.12.00_50_post_add_lock_mode.sql",
     "03.12.00_51_post_drop_id_lock_index.sql",
@@ -454,8 +454,8 @@ POST_SCRIPTS_3_12 = [
 
 def test_procrastinate_schema_is_pinned() -> None:
     """Migration 0004 carries Procrastinate 3.10.0's schema, 0011 the migration script of
-    3.11.0 and 0013 the "pre" scripts of 3.12.0. A newer Procrastinate needs a new migration
-    with its migration scripts (never an edit of 0004, 0011 or 0013); then update this test."""
+    3.11.0, 0013 the "pre" and 0014 the "post" scripts of 3.12.0. A newer Procrastinate needs a
+    new migration with its migration scripts (never an edit of these); then update this test."""
     assert importlib.metadata.version("procrastinate") == "3.12.0"
     versions = MIGRATIONS_DIR / "versions"
     scripts = Path(procrastinate.__file__).parent / "sql" / "migrations"
@@ -470,6 +470,10 @@ def test_procrastinate_schema_is_pinned() -> None:
         **{
             f"0013_procrastinate_3_12_0_pre_0{number}.sql": name
             for number, name in enumerate(PRE_SCRIPTS_3_12, start=1)
+        },
+        **{
+            f"0014_procrastinate_3_12_0_post_0{number}.sql": name
+            for number, name in enumerate(POST_SCRIPTS_3_12, start=1)
         },
     }
     for ours, theirs in vendored.items():
@@ -524,8 +528,6 @@ def test_migration_0013_round_trip(owner: Engine) -> None:
         upgrade(DB_URL)
     assert sql(owner, LOCK_SCHEMA_3_12) == [(2, 2, 1, 1)]
     assert "unique_violation" in sql(owner, RETRY_JOB_SOURCE)[0][0]
-    # What 3.11.0 calls is still there: the "post" scripts come with a later migration.
-    assert sql(owner, "SELECT count(*) FROM pg_proc WHERE proname = 'procrastinate_defer_jobs_v1'") == [(1,)]
     command.check(build_config(DB_URL))
 
 
@@ -559,6 +561,70 @@ def test_migration_0013_completes_after_an_interrupted_run(owner: Engine) -> Non
     # Leave the released index behind, whatever this test put in its place.
     downgrade(DB_URL, "0012")
     upgrade(DB_URL)
+
+
+OLD_DEFER_3_11 = """
+SELECT
+  (SELECT count(*) FROM pg_proc WHERE proname IN
+     ('procrastinate_defer_jobs_v1', 'procrastinate_defer_periodic_job_v2')),
+  (SELECT count(*) FROM pg_type WHERE typname = 'procrastinate_job_to_defer_v1'),
+  (SELECT count(*) FROM pg_indexes WHERE indexname = 'procrastinate_jobs_id_lock_idx_v1')
+"""
+
+
+def released_names(kind: str) -> set[str]:
+    """The names the installed Procrastinate's schema creates for `kind` (FUNCTION, INDEX, TYPE)."""
+    pattern = rf"^CREATE (?:UNIQUE )?{kind} (\w+)"
+    return set(re.findall(pattern, SchemaManager.get_schema(), flags=re.MULTILINE))
+
+
+@needs_db
+def test_migration_0014_round_trip(owner: Engine) -> None:
+    """Down brings back what 3.11.0 called, with the index; up drops it again."""
+    assert DB_URL
+    downgrade(DB_URL, "0013")
+    try:
+        assert sql(owner, OLD_DEFER_3_11) == [(2, 1, 1)]
+        assert sql(owner, LOCK_SCHEMA_3_12) == [(2, 2, 1, 1)]
+    finally:
+        upgrade(DB_URL)
+    assert sql(owner, OLD_DEFER_3_11) == [(0, 0, 0)]
+    assert sql(owner, LOCK_SCHEMA_3_12) == [(2, 2, 1, 1)]
+    command.check(build_config(DB_URL))
+
+
+@needs_db
+def test_migrated_schema_has_the_released_objects(owner: Engine) -> None:
+    """After every migration the functions, indexes and types named `procrastinate*` are the
+    ones a fresh install of the pinned Procrastinate creates: none missing, none left over."""
+    functions = {r[0] for r in sql(owner, "SELECT proname FROM pg_proc WHERE proname LIKE 'procrastinate%'")}
+    assert functions == released_names("FUNCTION")
+    indexes = {
+        r[0]
+        for r in sql(
+            owner,
+            "SELECT i.indexname FROM pg_indexes i WHERE i.tablename LIKE 'procrastinate%'"
+            " AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conname = i.indexname)",
+        )
+    }
+    assert indexes == released_names("INDEX")
+    types = {
+        r[0]
+        for r in sql(
+            owner, "SELECT typname FROM pg_type WHERE typname LIKE 'procrastinate%' AND typtype IN ('e', 'c')"
+        )
+    }
+    tables = {
+        r[0] for r in sql(owner, "SELECT tablename FROM pg_tables WHERE tablename LIKE 'procrastinate%'")
+    }
+    assert types - tables == released_names("TYPE")
+
+
+def test_migration_0014_renders_offline(capsys: pytest.CaptureFixture[str]) -> None:
+    command.upgrade(build_config("postgresql+psycopg://offline/none"), "0013:0014", sql=True)
+    out = capsys.readouterr().out
+    assert "DROP INDEX CONCURRENTLY IF EXISTS procrastinate_jobs_id_lock_idx_v1" in out
+    assert "DROP FUNCTION IF EXISTS procrastinate_defer_jobs_v1" in out
 
 
 def test_migration_0013_renders_offline(capsys: pytest.CaptureFixture[str]) -> None:
