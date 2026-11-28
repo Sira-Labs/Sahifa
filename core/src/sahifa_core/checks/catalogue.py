@@ -838,9 +838,9 @@ class MetricAnomaly(Check):
         measure, rate = str(spec.params["measure"]), float(spec.params["rate"])
         col = ctx.asset.column(spec.column or "")
         value = self.value_of(col, measure) if col else None
-        history = ctx.extra.get("history", {}).get(spec.column or "", {})
+        history = ctx.extra.get("history", {}).get(spec.column or "", {}).get(measure, {})
         period = history.get("period")
-        readings = [float(v) for v in history.get("readings", {}).get(measure, [])]
+        readings = [float(v) for v in history.get("values", [])]
         needed = anomaly.readings_needed(rate, period)
         measured: dict[str, Any] = {"value": value, "readings": len(readings), "readings_needed": needed}
         spec.params["measured"] = measured

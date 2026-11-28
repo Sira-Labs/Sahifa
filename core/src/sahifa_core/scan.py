@@ -133,8 +133,8 @@ def run_scan(
     `saved` holds the stored checks per asset label (spec 007); they are reconciled with the
     generated ones. Without it every check is generated afresh.
 
-    `history` holds, per asset label and column, what earlier scans measured (spec 027):
-    `{"period": int | None, "readings": {measure: [values, oldest first]}}`. The anomaly check
+    `history` holds, per asset label, column and measure, what earlier scans measured (spec
+    027): `{"period": int | None, "values": [readings, oldest first]}`. The anomaly check
     judges this scan's measures by it; without it that check judges nothing.
 
     Phase one profiles every asset; phase two evaluates the checks, which may look at other

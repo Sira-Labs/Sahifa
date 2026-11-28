@@ -1,5 +1,5 @@
-"""Measure history per column (spec 024): what each successful scan measured, and reading
-it back."""
+"""Measure history per column (spec 024): what each successful scan measured, reading it
+back, its thresholds (spec 025) and the history a scan's anomaly checks judge by (spec 027)."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sahifa_core.anomaly import Threshold, readings_needed, threshold
+from sahifa_core.anomaly import Threshold, readings_needed, threshold, within_share
 from sahifa_core.models import label_of
-from sqlalchemy import insert, select
+from sqlalchemy import func, insert, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.models import ColumnMeasure, Scan
@@ -161,14 +161,7 @@ def is_share(measure: str) -> bool:
 
 def clamp(found: Threshold, measure: str) -> Threshold:
     """A share cannot leave 0 to 1, so its interval does not either."""
-    if not is_share(measure):
-        return found
-    return Threshold(
-        expected=min(1.0, max(0.0, found.expected)),
-        low=max(0.0, found.low),
-        high=min(1.0, found.high),
-        scores=found.scores,
-    )
+    return within_share(found) if is_share(measure) else found
 
 
 def measure_thresholds(
@@ -219,3 +212,74 @@ def _interval(found: Threshold, value: float | None = None) -> dict[str, Any]:
     if value is not None:
         body["unusual"] = found.outside(value)
     return body
+
+
+ANOMALY_CHECK = "sah.metric_anomaly"
+# Check statuses that are judged: the same that score (ADR-0005).
+JUDGED = ("active", "locked")
+
+
+def readings_before(
+    points: list[ColumnMeasure], measure: str, now: datetime
+) -> tuple[int | None, list[float]]:
+    """The cycle and the readings of one measure that a scan starting `now` is judged by, read
+    as `measure_thresholds` reads them: with a weekly cycle when the scan continues an unbroken
+    daily series that every scan of it has the measure for, else all readings without one."""
+    times = [p.measured_at for p in points]
+    run = weekly_run([*times, now])
+    if run is not None and run > 1:
+        cycled = points[-(run - 1) :]
+        if all(measure in p.measures for p in cycled):
+            return WEEK, [float(p.measures[measure]) for p in cycled]
+    return None, [float(p.measures[measure]) for p in points if measure in p.measures]
+
+
+async def scan_history(
+    db: AsyncSession,
+    *,
+    specs: dict[str, list[Any]],
+    asset_ids: dict[str, uuid.UUID],
+    now: datetime,
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """What the core's anomaly checks need (spec 027), per asset label, column and measure:
+    `{"period": 7 | None, "values": [readings, oldest first]}`.
+
+    Only for approved anomaly checks: a store has tens of thousands of columns, and a proposal
+    needs no verdict. At most `THRESHOLD_HISTORY` scans per column are read."""
+    wanted: dict[tuple[uuid.UUID, str], tuple[str, set[str]]] = {}
+    for label, checks in specs.items():
+        for spec in checks:
+            if spec.type != ANOMALY_CHECK or spec.status not in JUDGED or not spec.column:
+                continue
+            if label not in asset_ids:
+                continue
+            _label, measures = wanted.setdefault((asset_ids[label], spec.column), (label, set()))
+            measures.add(str(spec.params.get("measure")))
+    if not wanted:
+        return {}
+    newest_first = func.row_number().over(
+        partition_by=(ColumnMeasure.asset_id, ColumnMeasure.column_name),
+        order_by=(ColumnMeasure.measured_at.desc(), ColumnMeasure.scan_id.desc()),
+    )
+    ranked = (
+        select(ColumnMeasure.id, newest_first.label("position"))
+        .where(tuple_(ColumnMeasure.asset_id, ColumnMeasure.column_name).in_(list(wanted)))
+        .subquery()
+    )
+    rows = await db.scalars(
+        select(ColumnMeasure)
+        .join(ranked, ranked.c.id == ColumnMeasure.id)
+        .where(ranked.c.position <= THRESHOLD_HISTORY)
+        .order_by(ColumnMeasure.measured_at, ColumnMeasure.scan_id)
+    )
+    points: dict[tuple[uuid.UUID, str], list[ColumnMeasure]] = {}
+    for row in rows:
+        points.setdefault((row.asset_id, row.column_name), []).append(row)
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for key, (label, measures) in wanted.items():
+        column: dict[str, Any] = {}
+        for measure in sorted(measures):
+            period, readings = readings_before(points.get(key, []), measure, now)
+            column[measure] = {"period": period, "values": readings}
+        out.setdefault(label, {})[key[1]] = column
+    return out

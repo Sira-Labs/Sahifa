@@ -40,7 +40,7 @@ def around(centre: float, spread: float, n: int = 30, seed: int = 3) -> list[flo
 
 
 def history(asset: str, column: str, measure: str, readings: list[float], period: int | None = None) -> Any:
-    return {asset: {column: {"period": period, "readings": {measure: readings}}}}
+    return {asset: {column: {measure: {"period": period, "values": readings}}}}
 
 
 def scan(shop: Path, now: datetime, saved: Any = None, past: Any = None) -> ScanReport:
