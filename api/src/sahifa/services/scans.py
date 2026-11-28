@@ -26,7 +26,7 @@ from .checks import Saved, load_saved, persist_checks
 from .connections import resolve
 from .findings import record_findings
 from .history import score_records
-from .measures import measure_rows, record_measures
+from .measures import measure_rows, record_measures, scan_history
 
 if TYPE_CHECKING:
     from sahifa_core.models import CheckSpec
@@ -103,13 +103,16 @@ async def execute_scan(
             source = resolve(conn)
             names = conn.config.get("names") if conn.kind == "upload" else None
             saved = await load_saved(db, conn.id)
+            history = await scan_history(
+                db, specs=saved.specs, asset_ids=saved.asset_ids, now=datetime.now(UTC)
+            )
             scan.status, scan.started_at = "running", datetime.now(UTC)
             await db.commit()
         log.info("scan.started", scan_id=str(scan_id), connection=conn.name, **where)
         if source is None:
             raise RuntimeError(f"connection {conn.name} has no source: set {conn.secret_ref or 'its files'}")
         report = await anyio.to_thread.run_sync(
-            lambda: _execute(source, names, scan_id, scan.sample_rows, settings, saved.specs)
+            lambda: _execute(source, names, scan_id, scan.sample_rows, settings, saved.specs, history)
         )
         await _succeed(sessions, scan_id, report, saved)
         log.info("scan.succeeded", scan_id=str(scan_id), **where)
@@ -210,6 +213,7 @@ def _execute(
     sample_rows: int,
     settings: Settings,
     saved: dict[str, list[CheckSpec]] | None = None,
+    history: dict[str, dict[str, dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     """Run the core engine synchronously (in a thread) and return the report as JSON."""
     from sahifa_core.scan import ScanOptions, run_scan
@@ -223,7 +227,7 @@ def _execute(
         # Uploads are Sahifa's own copies: what their files allow says nothing (spec 021).
         access=isinstance(source, str),
     )
-    report = run_scan(source, options, scan_id=str(scan_id), names=names, saved=saved)
+    report = run_scan(source, options, scan_id=str(scan_id), names=names, saved=saved, history=history)
     data: dict[str, Any] = report.model_dump(mode="json")
     return data
 

@@ -44,6 +44,8 @@ class Check:
     evaluation: ClassVar[Evaluation] = "sql"
     next_step: ClassVar[str] = ""
     release: ClassVar[str] = "R1"
+    # Judges by what earlier scans measured; a scan without that history has nothing to find.
+    needs_history: ClassVar[bool] = False
 
     # -- generation -------------------------------------------------------------------------
     def applies(self, col: ColumnProfile, ctx: Context) -> bool:

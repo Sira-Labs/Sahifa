@@ -48,6 +48,8 @@ class Saved:
 
     specs: dict[str, list[CheckSpec]]
     versions: dict[uuid.UUID, int]
+    # The stored id of each asset that has checks, by label (spec 027 reads history by it).
+    asset_ids: dict[str, uuid.UUID] = field(default_factory=dict)
 
 
 def to_spec(check: Check, asset: Asset) -> CheckSpec:
@@ -81,10 +83,12 @@ async def load_saved(db: AsyncSession, connection_id: uuid.UUID) -> Saved:
     ).all()
     specs: dict[str, list[CheckSpec]] = {}
     versions: dict[uuid.UUID, int] = {}
+    asset_ids: dict[str, uuid.UUID] = {}
     for check, asset in rows:
         specs.setdefault(asset.label, []).append(to_spec(check, asset))
         versions[check.id] = check.version
-    return Saved(specs=specs, versions=versions)
+        asset_ids[asset.label] = asset.id
+    return Saved(specs=specs, versions=versions, asset_ids=asset_ids)
 
 
 @dataclass

@@ -322,6 +322,32 @@ describe("Findings across scans", () => {
   });
 });
 
+describe("An anomaly finding (spec 027)", () => {
+  it("links to the chart of its measure, and no other finding does", async () => {
+    const anomaly = stored("amount", "open", {
+      severity: "medium",
+      check: {
+        id: "k-anomaly",
+        key: "sah.metric_anomaly:orders:amount:mean",
+        type: "sah.metric_anomaly",
+        title: "Unusual measure",
+        status: "active",
+        column: "amount",
+      },
+    });
+    stubFetch((url) => {
+      if (url.startsWith("/api/findings?")) return { items: [anomaly, stored("customer_id", "open")], next_cursor: null };
+      if (url.startsWith("/api/connections")) return [];
+      throw new Error(`unexpected ${url}`);
+    });
+    renderApp("/findings");
+
+    const link = await screen.findByRole("link", { name: "Chart of this measure" });
+    expect(link.getAttribute("href")).toBe("/assets/a1/columns/amount#measure-mean");
+    expect(screen.getAllByRole("link", { name: "Chart of this measure" })).toHaveLength(1);
+  });
+});
+
 describe("Scan findings with their status across scans", () => {
   it("shows each finding's status chip and links to it", async () => {
     stubFetch((url) => {

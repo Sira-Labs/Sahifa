@@ -323,9 +323,36 @@ databases and files, and get in by invitation link; staging serves demos.
         was run before the merge. It found that a value held by a quarter of the rows (zeros,
         say) was read at the highest quantile level it spans, which reported unchanged
         columns; such a share is now read within its bounds.
+- [x] **S5-4 anomalies as findings, thresholds on the charts** —
+      `docs/specs/027-anomaly-findings.md` (28 Nov)
+      - Check 17 is a core check and the history is handed to the scan
+        (`run_scan(history=...)`), instead of a step in the API after the scan: the finding
+        has a check with a lifecycle and counts in the score the core computes.
+      - One check per column and measure (key `…:<column>:<measure>`), so each is approved on
+        its own and its 5 % is its own; one check for three measures would report about one
+        scan in seven.
+      - Only the share of empty values and the mean get a check. Distinct share and row
+        count keep their thresholds on the chart.
+      - The API loads history only for approved checks, at most 120 scans per column: for
+        every column of a large store it would be hundreds of megabytes per scan start. A
+        proposal therefore has no verdict.
+      - An unusual reading becomes history: a level that stays is ordinary after a few
+        scans, and the finding resolves itself. That is the method (ADR-0017).
+      - The chart shows the interval the newest scan was judged by as a band; the page works
+        without thresholds when they cannot be loaded.
+      - An independent review before the merge found five things, all fixed: a scan without
+        a verdict resolved an open finding (it is no pass now); after an extra scan broke a
+        daily series the check judged nothing for weeks (it judges without the cycle until
+        the new series is long enough); a scan's start was compared with finish times, so
+        long daily scans never got the cycle; the check read one scan more than the chart;
+        and a proposal's summary claimed "0 scans".
+      - From CodeRabbit's review: a scoring check that evaluated nothing entered its dimension
+        as a perfect result, so an unjudged anomaly check could raise a score. Such results
+        are now left out of scores, for every check type.
 - [ ] **Checks 24 `sah.schema_drift` and 29 `sah.volume_trend`** (listed with S5-3 in the
       plan): both need what earlier scans saw, which a scan does not hand to the core yet
-      (the API has it: `columns` per scan, `column_measures`). Next after S5-4.
+      (the API has it: `columns` per scan, `column_measures`); `run_scan(history=...)` of spec
+      027 is the way in. Next story.
 
 ## Maintenance (nightly runs)
 

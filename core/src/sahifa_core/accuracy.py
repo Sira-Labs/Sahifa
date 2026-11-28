@@ -35,8 +35,9 @@ from .synth import MIN_DRIFT_ROWS, Fault, shop_tables
 log = logging.getLogger(__name__)
 
 R1_CHECKS = tuple(c.type for c in CATALOGUE if c.release == "R1")
-# What the benchmark measures: every check of the catalogue that exists.
-CHECKS = tuple(c.type for c in CATALOGUE)
+# What the benchmark measures: every check of the catalogue that exists and can find a fault
+# in one scan (a check that judges by earlier scans' measures has its own gate, spec 025).
+CHECKS = tuple(c.type for c in CATALOGUE if not c.needs_history)
 OTHER_SEED = 10_000
 
 Key = tuple[str, str, str | None]
@@ -90,7 +91,12 @@ def _fault_key(f: Fault) -> Key:
 
 
 def _results(report: ScanReport, kind: str) -> dict[Key, CheckResult]:
-    return {_key(r): r for a in report.assets for r in a.checks if BY_TYPE[r.spec.type].kind == kind}
+    return {
+        _key(r): r
+        for a in report.assets
+        for r in a.checks
+        if r.spec.type in CHECKS and BY_TYPE[r.spec.type].kind == kind
+    }
 
 
 def _locked_baselines(report: ScanReport) -> dict[str, list[CheckSpec]]:

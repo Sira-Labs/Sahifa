@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, getRouteApi } from "@tanstack/react-router";
+import { useEffect } from "react";
 import { api } from "../api";
 import { ErrorPanel } from "../components/ErrorPanel";
 import { MeasureChart } from "../components/MeasureChart";
@@ -14,6 +15,18 @@ export function ColumnMeasures() {
   const { assetId, column } = routeApi.useParams();
   const asset = useQuery({ queryKey: ["asset-detail", assetId], queryFn: () => api.getAsset(assetId) });
   const history = useQuery({ queryKey: ["measures", assetId, column], queryFn: () => api.columnMeasures(assetId, column) });
+  // The thresholds are an addition to the charts: without them the page shows the history alone.
+  const thresholds = useQuery({
+    queryKey: ["measure-thresholds", assetId, column],
+    queryFn: () => api.columnThresholds(assetId, column),
+    retry: false,
+  });
+  const anchor = typeof window === "undefined" ? "" : window.location.hash.slice(1);
+  const loaded = history.isSuccess && asset.isSuccess;
+  useEffect(() => {
+    // A finding links to one measure's chart; the charts exist only once the history has loaded.
+    if (loaded && anchor) document.getElementById(anchor)?.scrollIntoView?.();
+  }, [loaded, anchor]);
 
   if (asset.isError) return <ErrorPanel title="Could not load the table" error={asset.error} onRetry={() => void asset.refetch()} />;
   if (history.isError) {
@@ -59,12 +72,20 @@ export function ColumnMeasures() {
           <section aria-labelledby="measures-heading" className="stack">
             <h2 id="measures-heading">Measures over the last {points.length === 1 ? "scan" : `${points.length} scans`}</h2>
             {sampled && <p className="muted text-sm">Some scans read a sample of the table: their measures are estimates.</p>}
+            {thresholds.data && (
+              <p className="muted text-sm">
+                The band behind a line is where the scans before put the newest scan; about one ordinary scan in{" "}
+                {Math.round(1 / thresholds.data.rate)} falls outside it
+                {thresholds.data.period === 7 ? " (daily scans, read with their weekly cycle)" : ""}. Approve a column's{" "}
+                <em>Unusual measure</em> check to get a finding when that happens.
+              </p>
+            )}
             {series.length === 0 ? (
               <p className="card">The table had no rows in these scans, so there is nothing to chart.</p>
             ) : (
               <ul className="measure-grid">
                 {series.map((s) => (
-                  <MeasureChart key={s.key} series={s} />
+                  <MeasureChart key={s.key} series={s} threshold={thresholds.data?.measures[s.key]} />
                 ))}
               </ul>
             )}

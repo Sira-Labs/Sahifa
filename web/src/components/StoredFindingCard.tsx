@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { useId, useState, type FormEvent } from "react";
 import { ApiError, api } from "../api";
 import { assetColumn, formatCount, formatFailedShare, formatLocalTime, titleCase } from "../format";
+import { anomalyMeasure, measureAnchor } from "../measures";
 import type { FindingAction, FindingChange, FindingEvent, FindingStatus, StoredFinding } from "../types";
 import { VIEWER_REASON, allows } from "../workspace";
 import { SeverityChip, StatusChip } from "./Chips";
@@ -195,6 +196,7 @@ export function StoredFindingCard({
   // Viewers see the actions disabled, with the reason (spec 016); the API refuses them too.
   const readOnly = !allows(finding.role);
   const where = assetColumn(finding.asset.label, finding.check.column);
+  const measure = anomalyMeasure(finding.check);
   const error = change.isError && !isStaleFinding(change.error) ? change.error.message : null;
 
   return (
@@ -214,6 +216,18 @@ export function StoredFindingCard({
           <dt>Where</dt>
           <dd>
             <code>{where}</code>
+            {measure && finding.check.column && (
+              <>
+                {" · "}
+                <Link
+                  to="/assets/$assetId/columns/$column"
+                  params={{ assetId: finding.asset.id, column: finding.check.column }}
+                  hash={measureAnchor(measure)}
+                >
+                  Chart of this measure
+                </Link>
+              </>
+            )}
           </dd>
         </div>
         <div>
