@@ -125,12 +125,17 @@ def run_scan(
     scan_id: str | None = None,
     names: dict[str, str] | None = None,
     saved: Mapping[str, list[CheckSpec]] | None = None,
+    history: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> ScanReport:
     """Assess every asset of `source` and return the report. Raises `SahifaError` when the
     source cannot be opened; a failing asset is recorded in the report and the scan goes on.
 
     `saved` holds the stored checks per asset label (spec 007); they are reconciled with the
     generated ones. Without it every check is generated afresh.
+
+    `history` holds, per asset label and column, what earlier scans measured (spec 027):
+    `{"period": int | None, "readings": {measure: [values, oldest first]}}`. The anomaly check
+    judges this scan's measures by it; without it that check judges nothing.
 
     Phase one profiles every asset; phase two evaluates the checks, which may look at other
     assets' profiles (foreign keys). Each phase runs on `options.workers` sessions (spec 013);
@@ -196,7 +201,14 @@ def run_scan(
                         error=prof.error,
                     )
                     return _Evaluated(report, None, [], [])
-                ctx = Context(asset=prof, assets=profiles, src=con, rel=rel, scan_time=started)
+                ctx = Context(
+                    asset=prof,
+                    assets=profiles,
+                    src=con,
+                    rel=rel,
+                    scan_time=started,
+                    extra={"history": (history or {}).get(label, {})},
+                )
                 try:
                     evaluation = evaluate_asset(ctx, (saved or {}).get(label))
                 except SahifaError as e:

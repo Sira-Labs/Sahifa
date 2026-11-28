@@ -1,12 +1,12 @@
-"""The checks of docs/checks/catalogue.md that exist: the 20 of R1 and check 16 of R2."""
+"""The checks of docs/checks/catalogue.md that exist: the 20 of R1 and checks 16 and 17 of R2."""
 
 from __future__ import annotations
 
 import math
 from datetime import datetime
-from typing import Any
+from typing import Any, ClassVar
 
-from .. import drift, semantics
+from .. import anomaly, drift, semantics
 from ..models import CheckSpec, ColumnProfile, Dimension, LogicalType, Role, Severity
 from ..profile import pattern_regex
 from ..sql import DATE_LIKE, LEADING_ZERO_NUMBER, NON_PRINTING_CLASS, NUMERIC_LIKE
@@ -783,6 +783,104 @@ class DistributionShift(Check):
         )
 
 
+class MetricAnomaly(Check):
+    """Check 17 (spec 027): one measure of a column in this scan against what the scans before
+    it measured. The baseline is that history, handed to the scan (`run_scan(history=...)`),
+    not a parameter: the check has nothing to lock, and without history it judges nothing.
+
+    One check per column and measure, so that each is approved, and reported, on its own, at a
+    false-alarm rate that is its own."""
+
+    type = "sah.metric_anomaly"
+    title = "Unusual measure"
+    dimension = Dimension.ACCURACY
+    kind = "baseline"
+    severity = Severity.MEDIUM
+    evaluation = "profile"
+    release = "R2"
+    needs_history = True
+    next_step = (
+        "Open the measure's chart: if the value belongs to a change you know (a new load, a "
+        "migration), it becomes history with the next scans; otherwise look at the load before it."
+    )
+    MIN_ROWS = 100
+    # Measure → how the sentence names it. The names are those of the stored measures (spec 024).
+    MEASURES: ClassVar[dict[str, str]] = {"null_share": "share of empty values", "mean": "mean"}
+
+    def _measures(self, col: ColumnProfile) -> list[str]:
+        if col.rows < self.MIN_ROWS:
+            return []
+        measures = ["null_share"]
+        if col.logical_type.is_numeric and col.role not in KEYISH and col.mean is not None:
+            measures.append("mean")
+        return measures
+
+    def generate(self, ctx: Context) -> list[CheckSpec]:
+        out = []
+        for col in ctx.asset.columns:
+            for measure in self._measures(col):
+                spec = self.spec(
+                    ctx, column=col.name, params={"measure": measure, "rate": anomaly.DEFAULT_RATE}
+                )
+                out.append(spec.model_copy(update={"id": f"{spec.id}:{measure}"}))
+        return out
+
+    @staticmethod
+    def value_of(col: ColumnProfile, measure: str) -> float | None:
+        """The measure as spec 024 stores it, or None when the profile does not have it."""
+        if measure == "null_share":
+            return col.null_ratio if col.rows else None
+        value = col.mean if measure == "mean" else None
+        return float(value) if value is not None and math.isfinite(value) else None
+
+    def evaluate_profile(self, spec: CheckSpec, ctx: Context) -> tuple[int, int, list[tuple[str, int]]]:
+        spec.params.pop("measured", None)
+        measure, rate = str(spec.params["measure"]), float(spec.params["rate"])
+        col = ctx.asset.column(spec.column or "")
+        value = self.value_of(col, measure) if col else None
+        history = ctx.extra.get("history", {}).get(spec.column or "", {})
+        period = history.get("period")
+        readings = [float(v) for v in history.get("readings", {}).get(measure, [])]
+        needed = anomaly.readings_needed(rate, period)
+        measured: dict[str, Any] = {"value": value, "readings": len(readings), "readings_needed": needed}
+        spec.params["measured"] = measured
+        found = anomaly.threshold(readings, rate, period) if value is not None else None
+        if value is None or found is None:
+            return 0, 0, []
+        if measure.endswith("_share"):
+            found = anomaly.within_share(found)
+        measured.update(expected=found.expected, low=found.low, high=found.high)
+        unusual = found.outside(value)
+        shown = f"{self._shown(measure, value)} (expected {self._shown(measure, found.low)} to "
+        return 1, int(unusual), [(f"{shown}{self._shown(measure, found.high)})", 1)] if unusual else []
+
+    @staticmethod
+    def _shown(measure: str, value: float) -> str:
+        return f"{100 * value:.2f} %" if measure.endswith("_share") else f"{value:,.6g}"
+
+    def summary(self, spec: CheckSpec, n: int, k: int) -> str:
+        measure = str(spec.params["measure"])
+        name = self.MEASURES.get(measure, measure)
+        measured = spec.params.get("measured") or {}
+        readings, needed = measured.get("readings", 0), measured.get("readings_needed", 0)
+        if measured.get("value") is None:
+            return f"The {name} of {where(spec)} could not be measured in this scan."
+        if "low" not in measured:
+            return (
+                f"The {name} of {where(spec)} is not judged yet: an approved check is judged once "
+                f"{needed} earlier scans are on record, and there are {readings}."
+            )
+        value = self._shown(measure, measured["value"])
+        low, high = self._shown(measure, measured["low"]), self._shown(measure, measured["high"])
+        rate = float(spec.params["rate"])
+        verdict = "outside" if k else "within"
+        return (
+            f"The {name} of {where(spec)} was {value} in this scan, {verdict} the {low} to {high} that "
+            f"the {readings} scans before it make ordinary (about one ordinary scan in "
+            f"{round(1 / rate)} falls outside)."
+        )
+
+
 FRESH_NAMES = ("_at", "_time", "_date", "_ts", "timestamp", "loaded", "updated", "created")
 
 
@@ -858,6 +956,7 @@ CATALOGUE: tuple[Check, ...] = (
     DuplicateRows(),
     Freshness(),
     DistributionShift(),
+    MetricAnomaly(),
 )
 BY_TYPE: dict[str, Check] = {c.type: c for c in CATALOGUE}
 LEADING_ZERO = LEADING_ZERO_NUMBER

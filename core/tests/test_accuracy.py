@@ -16,7 +16,7 @@ import pytest
 
 from sahifa_core import accuracy
 from sahifa_core.accuracy import CHECKS, R1_CHECKS, AccuracyReport, render_markdown, run_benchmark
-from sahifa_core.checks import BY_TYPE
+from sahifa_core.checks import BY_TYPE, CATALOGUE
 from sahifa_core.cli import main
 from sahifa_core.synth import MIN_DRIFT_ROWS, shop_tables
 
@@ -129,6 +129,8 @@ def test_every_check_has_a_fault() -> None:
     baselines = {t for t in CHECKS if BY_TYPE[t].kind == "baseline"}
     assert len(rules) == 15 and len(baselines) == 6
     assert len(R1_CHECKS) == 20 and set(CHECKS) - set(R1_CHECKS) == {"sah.distribution_shift"}
+    # The anomaly check judges by earlier scans: its gate is G2 (spec 025), not this benchmark.
+    assert {c.type for c in CATALOGUE if c.needs_history} == {"sah.metric_anomaly"}
     assert {f.check for f in shop_tables(rows=MIN_DRIFT_ROWS, now=NOW).faults} == rules
     assert {f.check for f in shop_tables(drift=True, rows=MIN_DRIFT_ROWS, now=NOW).faults} == baselines
 

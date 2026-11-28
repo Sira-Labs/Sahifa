@@ -120,6 +120,16 @@ def threshold(
     return found
 
 
+def within_share(found: Threshold) -> Threshold:
+    """The interval of a share: a share cannot leave 0 to 1, so its interval does not either."""
+    return Threshold(
+        expected=min(1.0, max(0.0, found.expected)),
+        low=max(0.0, found.low),
+        high=min(1.0, found.high),
+        scores=found.scores,
+    )
+
+
 @dataclass(frozen=True)
 class Judgement:
     """The newest reading against the interval built from the readings before it."""
