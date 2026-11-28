@@ -7,6 +7,14 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Anomalies as findings** (`sah.metric_anomaly`, spec 027). Each scan proposes an *Unusual
+  measure* check per column for its share of empty values, and for the mean of number
+  columns. Approve one and, once 22 earlier scans are on record, a scan whose value is
+  outside what those scans make ordinary is a finding, with the value and the range; it
+  resolves itself when the measure is ordinary again and links to the measure's chart.
+- **Thresholds on the measure charts** (spec 027). A column's *Measures over time* page shows
+  for each measure the range the newest scan was expected in as a band, says whether the scan
+  is in it, and gives the range for the next scan.
 - **A check for changed distributions** (`sah.distribution_shift`, spec 026). Each scan
   proposes a distribution baseline for number columns and for columns with few values. Once
   you lock one, later scans report when the distribution moved: for numbers with the

@@ -32,7 +32,7 @@ timestamp type), **measure** (other numbers), **description** (text with mean le
 | 14 | `sah.future_dates` | accuracy | column | rule | high | sql | R1 |
 | 15 | `sah.implausible_dates` | accuracy | column | rule | medium | sql | R1 |
 | 16 | `sah.distribution_shift` | accuracy | column | baseline | medium | profile | R2 ✅ |
-| 17 | `sah.metric_anomaly` | accuracy | column, asset | baseline | medium | history | R2 |
+| 17 | `sah.metric_anomaly` | accuracy | column | baseline | medium | profile and history | R2 ✅ |
 | 18 | `sah.foreign_key` | consistency | column | rule | critical | sql | R1 |
 | 19 | `sah.column_order` | consistency | asset | rule | high | sql | R1 |
 | 20 | `sah.casing_variants` | consistency | column | rule | low | python | R1 |
@@ -47,7 +47,7 @@ timestamp type), **measure** (other numbers), **description** (text with mean le
 | 29 | `sah.volume_trend` | currentness | asset | baseline | high | history | R2 |
 | 30 | `sah.custom_sql` | any | asset | manual | as set | sql | R2 |
 
-R1 ships 20 checks (1–10, 12–15, 18–20, 25, 26, 28). Of R2, check 16 exists (spec 026).
+R1 ships 20 checks (1–10, 12–15, 18–20, 25, 26, 28). Of R2, checks 16 (spec 026) and 17 (spec 027) exist.
 
 ## Completeness
 
@@ -189,13 +189,20 @@ subdivisions, NUTS regions, ICD-10).
   on a clean shop of another seed. The count is exact for the value mix (52 % of the groups);
   for numbers it is a lower bound from seven points of the distribution.
 
-### 17. `sah.metric_anomaly` (R2)
+### 17. `sah.metric_anomaly` — Unusual measure (baseline, R2, specs 025 and 027)
 
-Null share, distinct count, mean and row count per scan as metric history (spec 024); a
-median baseline (with a weekly cycle for daily scans) and conformal thresholds give an alert
-threshold with a chosen false-alarm rate (Auto-Validate-by-History; spec 025, ADR-0017: medians
-instead of STL). The thresholds exist (`GET /api/assets/{id}/measures/thresholds`); the check
-that turns an unusual reading into a finding comes with S5-4.
+- **Applies to:** columns with at least 100 rows; one check per measure: the share of empty
+  values for every column, the mean for number columns that are not keys.
+- **Baseline:** the measure in the scans before (spec 024), not a parameter: a median
+  baseline (with a weekly cycle for an unbroken series of daily scans) and a conformal
+  interval at a false-alarm rate of 5 % (Auto-Validate-by-History; spec 025, ADR-0017: medians
+  instead of STL).
+- **Fails:** the scan's value is outside the interval. A verdict takes an approved check and
+  22 earlier scans (33 with the weekly cycle); proposals and short histories judge nothing.
+- **Explain:** "The mean of {asset}.{column} was {value} in this scan, outside the {low} to
+  {high} that the {n} scans before it make ordinary." The finding links to the measure's chart.
+- Distinct share and row count have thresholds on their charts
+  (`GET /api/assets/{id}/measures/thresholds`) and no check: see spec 027.
 
 ## Consistency
 
