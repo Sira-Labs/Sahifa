@@ -61,6 +61,7 @@ export function describeThreshold(t: MeasureThreshold | undefined, share?: boole
       ? `Unusual: the scans before it put the newest scan between ${low} and ${high}.`
       : `Ordinary: the newest scan is within the expected ${low} to ${high}.`;
   }
+  if (t.value === null) return "The newest scan has no value for this measure.";
   // Judging the newest scan takes one scan more than the next scan's interval (spec 025).
   const missing = Math.max(1, t.scans_needed + 1 - t.scans);
   return `No threshold yet: ${missing} more ${missing === 1 ? "scan" : "scans"} until a scan is judged.`;

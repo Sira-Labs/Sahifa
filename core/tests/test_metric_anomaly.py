@@ -12,7 +12,7 @@ import pytest
 
 from sahifa_core import anomaly
 from sahifa_core.checks import BY_TYPE
-from sahifa_core.models import CheckResult, CheckSpec, CheckStatus, ScanReport
+from sahifa_core.models import CheckResult, CheckSpec, CheckStatus, Dimension, ScanReport
 from sahifa_core.scan import ScanOptions, run_scan
 
 ANOMALY = "sah.metric_anomaly"
@@ -92,6 +92,12 @@ def test_ordinary_reading_passes(clean_shop: Path, clean_report: ScanReport, sho
     # The same check without history on another column judges nothing and does not score.
     other = results(report)["sah.metric_anomaly:orders:quantity:mean"]
     assert (other.evaluated, other.failed) == (0, 0)
+    # Approved but unjudged checks add nothing to the score: the columns' accuracy has as many
+    # checks behind it as in the scan without them, plus the one that was judged.
+    orders = next(a for a in report.assets if a.ref.name == "orders")
+    before = next(a for a in clean_report.assets if a.ref.name == "orders")
+    accuracy, was = orders.score.dimensions[Dimension.ACCURACY], before.score.dimensions[Dimension.ACCURACY]
+    assert accuracy.checks == was.checks + 1
 
 
 def test_unusual_mean_is_a_finding(clean_shop: Path, clean_report: ScanReport, shop_now: datetime) -> None:
@@ -177,3 +183,14 @@ def test_readings_too_large_to_compute_with_judge_nothing(
     result = results(report)["sah.metric_anomaly:orders:amount:mean"]
     assert (result.evaluated, result.failed, result.passed) == (0, 0, True)
     assert "could not be judged" in result.summary and "the 30 scans before it" in result.summary
+
+
+def test_a_proposal_gets_no_verdict_even_with_history(
+    clean_shop: Path, clean_report: ScanReport, shop_now: datetime
+) -> None:
+    past = history("orders", "amount", "mean", around(1000.0, 20.0))
+    report = scan(clean_shop, shop_now, None, past)
+    result = results(report)["sah.metric_anomaly:orders:amount:mean"]
+    assert result.spec.status == CheckStatus.PROPOSED
+    assert (result.evaluated, result.failed, result.passed) == (0, 0, True)
+    assert "a verdict takes an approved check" in result.summary

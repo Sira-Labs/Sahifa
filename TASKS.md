@@ -346,6 +346,9 @@ databases and files, and get in by invitation link; staging serves demos.
         the new series is long enough); a scan's start was compared with finish times, so
         long daily scans never got the cycle; the check read one scan more than the chart;
         and a proposal's summary claimed "0 scans".
+      - From CodeRabbit's review: a scoring check that evaluated nothing entered its dimension
+        as a perfect result, so an unjudged anomaly check could raise a score. Such results
+        are now left out of scores, for every check type.
 - [ ] **Checks 24 `sah.schema_drift` and 29 `sah.volume_trend`** (listed with S5-3 in the
       plan): both need what earlier scans saw, which a scan does not hand to the core yet
       (the API has it: `columns` per scan, `column_measures`); `run_scan(history=...)` of spec

@@ -846,7 +846,7 @@ class MetricAnomaly(Check):
         spec.params["measured"] = measured
         if value is None:
             measured["unjudged"] = "no_value"
-        elif history is None:
+        elif history is None or not spec.status.scores:
             measured["unjudged"] = "no_history"  # a proposal, or a scan outside the API
         elif len(readings) < needed:
             measured["unjudged"] = "too_few"

@@ -454,7 +454,9 @@ def _estimate(r: CheckResult) -> tuple[float, float, float]:
 def asset_report(
     prof: AssetProfile, results: list[CheckResult]
 ) -> tuple[AssetReport, dict[Dimension, Estimate]]:
-    scored = [r for r in results if r.spec.status.scores]
+    # A check that evaluated nothing (an anomaly check without a verdict, a column without
+    # values) measured nothing: it is listed, and adds no dimension, score or check count.
+    scored = [r for r in results if r.spec.status.scores and r.evaluated > 0]
     columns: list[ColumnReport] = []
     col_dims: dict[str, dict[Dimension, Estimate]] = {}
     for col in prof.columns:

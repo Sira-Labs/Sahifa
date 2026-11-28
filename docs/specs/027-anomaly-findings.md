@@ -106,6 +106,13 @@ No new route. `execute_scan` loads the history of the connection's approved anom
   than not at all. The chart's band (spec 025) is absent in that window: the thresholds route
   keeps its rule. An independent review of this change found this, and that a scan without a
   verdict would have resolved an open finding.
+- **A check that evaluated nothing does not count in a score** (review finding). Until now a
+  scoring check with 0 evaluated rows entered its dimension as a perfect result; for a column
+  with no other accuracy check, an approved but unjudged anomaly check would have given it an
+  accuracy of 100 %. Such a result is listed and adds no dimension, score or check count.
+  This holds for every check (a range baseline on a column that is all empty, for one), and
+  no stored score of the test shops changes by it.
+- **A proposal is never judged**, also when a caller of `run_scan` hands history for it.
 - **No smallest effect.** A column that never had an empty value and now has one is reported:
   the interval of a constant history has no width. It is an approved check on a measure
   somebody chose.

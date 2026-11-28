@@ -116,6 +116,7 @@ describe("thresholds on a measure (spec 027)", () => {
     const short = { value: 1, newest: null, next: null, scans: 3, scans_needed: 22 };
     expect(describeThreshold(short)).toBe("No threshold yet: 20 more scans until a scan is judged.");
     expect(describeThreshold({ ...short, scans: 22 })).toBe("No threshold yet: 1 more scan until a scan is judged.");
+    expect(describeThreshold({ ...short, value: null, scans: 23 })).toBe("The newest scan has no value for this measure.");
     expect(describeThreshold(undefined)).toBeNull();
   });
 

@@ -111,6 +111,8 @@ All notable changes to this project are documented here. The format follows
   warning at start; the next release removes it.
 
 ### Changed
+- A check that evaluated no row in a scan (a column without values, an anomaly check without
+  enough history) no longer counts in a score; before, it counted as a perfect result.
 - The API image runs on Python 3.15 (was 3.14).
 - Dependencies: DuckDB 2.0, croniter 7 and jsdom 31, with the weekly minor updates of core,
   API and web.
