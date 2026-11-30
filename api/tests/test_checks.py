@@ -260,6 +260,44 @@ async def test_locked_distribution_baseline_reports_a_shift(
     assert amount["status"] == "proposed" and amount["params"]["form"] == "numeric"
 
 
+def rename_column(path: Path, old: str, new: str) -> None:
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    lines[0] = ",".join(new if name == old else name for name in lines[0].strip().split(",")) + "\n"
+    path.write_text("".join(lines), encoding="utf-8")
+
+
+@needs_db
+async def test_locked_schema_baseline_reports_a_renamed_column(
+    client: AsyncClient, owner: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec 028 through the API: one proposal per table, locked by a person, a finding for the
+    table when a column is renamed; the stored baseline stays as approved."""
+    write_shop(tmp_path / "shop", rows=1000, clean=True)
+    cid = await connect(client, monkeypatch, tmp_path / "shop")
+    await scan(client, cid)
+    products = await asset_id(client, cid, "products")
+    key = "sah.schema_drift:products:"
+
+    proposed = await check_by_key(client, products, key)
+    assert proposed["status"] == "proposed" and proposed["title"] == "Schema changed"
+    assert proposed["column"] is None and len(proposed["params"]["columns"]) == 6
+    locked = await act(client, await act(client, proposed, "approve"), "lock")
+
+    rename_column(tmp_path / "shop" / "products.csv", "currency", "currency_code")
+    report = await scan(client, cid)
+
+    finding = next(f for f in report["findings"] if f["check_id"] == key)
+    assert (finding["failed"], finding["evaluated"], finding["severity"]) == (2, 7, "high")
+    assert [e["value"] for e in finding["examples"]] == [
+        "removed: currency (VARCHAR)",
+        "added: currency_code (VARCHAR)",
+    ]
+    after = await check_by_key(client, products, key)
+    assert after["status"] == "locked" and after["params"] == locked["params"]
+    stored = (await client.get("/api/findings", params={"asset_id": products})).json()["items"]
+    assert [(f["check"]["type"], f["check"]["column"]) for f in stored] == [("sah.schema_drift", None)]
+
+
 @needs_db
 async def test_retired_check_is_not_evaluated_or_recreated(
     client: AsyncClient, owner: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

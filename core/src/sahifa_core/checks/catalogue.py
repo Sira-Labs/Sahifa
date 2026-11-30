@@ -1,4 +1,4 @@
-"""The checks of docs/checks/catalogue.md that exist: the 20 of R1 and checks 16 and 17 of R2."""
+"""The checks of docs/checks/catalogue.md that exist: the 20 of R1 and checks 16, 17 and 24 of R2."""
 
 from __future__ import annotations
 
@@ -899,6 +899,67 @@ class MetricAnomaly(Check):
         )
 
 
+class SchemaDrift(Check):
+    """Check 24 (spec 028): the table's columns and their types against the ones its baseline
+    recorded. A proposed check follows each scan; locked, a later scan reports every column
+    that is gone, new or of another type. The order of the columns is not part of it."""
+
+    type = "sah.schema_drift"
+    title = "Schema changed"
+    dimension = Dimension.CONSISTENCY
+    level = "asset"
+    kind = "baseline"
+    severity = Severity.HIGH
+    evaluation = "profile"
+    release = "R2"
+    next_step = (
+        "If the change is intended, approve the new baseline and review the checks of the columns "
+        "it touches; otherwise ask the owner of the source what was deployed."
+    )
+
+    def generate(self, ctx: Context) -> list[CheckSpec]:
+        if not ctx.asset.columns:
+            return []
+        columns = [{"name": c.name, "type": c.physical_type} for c in ctx.asset.columns]
+        return [self.spec(ctx, params={"columns": columns})]
+
+    @staticmethod
+    def changes(before: dict[str, str], now: dict[str, str]) -> list[tuple[str, str]]:
+        """(kind, description) per column that differs: removed, then retyped, then added, each
+        in the order of its table."""
+        removed = [
+            ("removed", f"removed: {name} ({kind})") for name, kind in before.items() if name not in now
+        ]
+        retyped = [
+            ("retyped", f"type: {name} {kind} → {now[name]}")
+            for name, kind in before.items()
+            if name in now and now[name] != kind
+        ]
+        added = [("added", f"added: {name} ({kind})") for name, kind in now.items() if name not in before]
+        return [*removed, *retyped, *added]
+
+    def evaluate_profile(self, spec: CheckSpec, ctx: Context) -> tuple[int, int, list[tuple[str, int]]]:
+        spec.params.pop("measured", None)
+        before = {str(c["name"]): str(c["type"]) for c in spec.params["columns"]}
+        now = {c.name: c.physical_type for c in ctx.asset.columns}
+        found = self.changes(before, now)
+        spec.params["measured"] = {
+            kind: sum(1 for k, _d in found if k == kind) for kind in ("removed", "retyped", "added")
+        }
+        return len(before.keys() | now.keys()), len(found), [(text, 1) for _kind, text in found]
+
+    def summary(self, spec: CheckSpec, n: int, k: int) -> str:
+        if not k:
+            return f"The columns of {spec.asset.label} and their types match the baseline ({n:,} columns)."
+        measured = spec.params.get("measured") or {}
+        words = (("removed", "removed"), ("retyped", "of another type"), ("added", "new"))
+        parts = [f"{measured[kind]} {word}" for kind, word in words if measured.get(kind)]
+        return (
+            f"The schema of {spec.asset.label} changed against its baseline: {', '.join(parts)} "
+            f"({k:,} of {n:,} columns)."
+        )
+
+
 FRESH_NAMES = ("_at", "_time", "_date", "_ts", "timestamp", "loaded", "updated", "created")
 
 
@@ -975,6 +1036,7 @@ CATALOGUE: tuple[Check, ...] = (
     Freshness(),
     DistributionShift(),
     MetricAnomaly(),
+    SchemaDrift(),
 )
 BY_TYPE: dict[str, Check] = {c.type: c for c in CATALOGUE}
 LEADING_ZERO = LEADING_ZERO_NUMBER
