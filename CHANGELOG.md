@@ -7,6 +7,9 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **A check for changed schemas** (`sah.schema_drift`, spec 028). Each scan proposes a schema
+  baseline per table. Lock it, and a later scan reports every column that is gone, new or of
+  another type, each named with its type.
 - **Anomalies as findings** (`sah.metric_anomaly`, spec 027). Each scan proposes an *Unusual
   measure* check per column for its share of empty values, and for the mean of number
   columns. Approve one and, once 22 earlier scans are on record, a scan whose value is

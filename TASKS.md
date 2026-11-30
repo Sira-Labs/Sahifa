@@ -349,10 +349,18 @@ databases and files, and get in by invitation link; staging serves demos.
       - From CodeRabbit's review: a scoring check that evaluated nothing entered its dimension
         as a perfect result, so an unjudged anomaly check could raise a score. Such results
         are now left out of scores, for every check type.
-- [ ] **Checks 24 `sah.schema_drift` and 29 `sah.volume_trend`** (listed with S5-3 in the
-      plan): both need what earlier scans saw, which a scan does not hand to the core yet
-      (the API has it: `columns` per scan, `column_measures`); `run_scan(history=...)` of spec
-      027 is the way in. Next story.
+- [x] **Check 24 `sah.schema_drift`** — `docs/specs/028-schema-drift.md` (30 Nov)
+      - A baseline in the check's parameters (columns and types), locked like every baseline;
+        it needs no history handed to the scan, other than this list expected.
+      - By name: gone, of another type, new. A rename is one gone and one new; the order of
+        the columns is not compared.
+      - Types as the source reports them, so a widened `varchar` in Postgres is a change, and
+        for files the inferred type.
+      - The drift twin renames `products.currency`.
+- [ ] **Check 29 `sah.volume_trend`** (listed with S5-3 in the plan): rows per day from the
+      table's timestamp column against a seasonal baseline; late or missing loads. Needs a
+      query per table (rows per day) and the baseline of spec 025 over days instead of scans.
+      Next story.
 
 ## Maintenance (nightly runs)
 
@@ -440,6 +448,8 @@ databases and files, and get in by invitation link; staging serves demos.
       - A new test compares the names of all `procrastinate*` functions, indexes and types
         after the migrations with what a fresh install of the pinned version creates: the
         schema is now exactly the released one.
+- [x] **Weekly dependency updates of 30 Nov**: Dependabot PRs #75 (sqlglot 30.35), #76
+      (httpx 0.29) and #77 (web minor updates) merged as they were, all green.
 - [ ] **Trim `column_measures`** (from spec 024): one row per column and scan, kept for ever.
       Spec 025 reads the last 120 scans of a column; the clean-up job can delete what is older.
 

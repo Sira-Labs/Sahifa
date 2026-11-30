@@ -39,7 +39,7 @@ timestamp type), **measure** (other numbers), **description** (text with mean le
 | 21 | `sah.mixed_types` | consistency | column | rule | medium | sql | R2 |
 | 22 | `sah.functional_dependency` | consistency | asset | baseline | medium | sql | R3 |
 | 23 | `sah.aggregate_balance` | consistency | asset | manual | high | sql | R2 |
-| 24 | `sah.schema_drift` | consistency | asset | baseline | high | history | R2 |
+| 24 | `sah.schema_drift` | consistency | asset | baseline | high | profile | R2 ✅ |
 | 25 | `sah.unique` | uniqueness | column | rule | critical | sql | R1 |
 | 26 | `sah.duplicate_rows` | uniqueness | asset | rule | high | sql | R1 |
 | 27 | `sah.near_duplicates` | uniqueness | column | rule | medium | python | R2 (normalised), R3 (Splink) |
@@ -47,7 +47,7 @@ timestamp type), **measure** (other numbers), **description** (text with mean le
 | 29 | `sah.volume_trend` | currentness | asset | baseline | high | history | R2 |
 | 30 | `sah.custom_sql` | any | asset | manual | as set | sql | R2 |
 
-R1 ships 20 checks (1–10, 12–15, 18–20, 25, 26, 28). Of R2, checks 16 (spec 026) and 17 (spec 027) exist.
+R1 ships 20 checks (1–10, 12–15, 18–20, 25, 26, 28). Of R2, checks 16 (spec 026), 17 (spec 027) and 24 (spec 028) exist.
 
 ## Completeness
 
@@ -236,6 +236,16 @@ subdivisions, NUTS regions, ICD-10).
 always proposed and ranked, because mined constraints are mostly false: research 03),
 `sah.aggregate_balance` (a child sum equals a parent total), `sah.schema_drift` (columns
 added, removed or retyped since the last scan).
+
+### 24. `sah.schema_drift` — Schema changed (baseline, R2, spec 028)
+
+- **Applies to:** every table.
+- **Baseline:** the table's columns and the types the source reports, in the scan that
+  proposed the check; later scans are compared with the locked baseline.
+- **Fails:** a baseline column is gone, has another type, or a column is new. A rename shows
+  as one gone and one new; the order of columns is not compared.
+- **Explain:** "The schema of {asset} changed against its baseline: 1 removed, 1 new (2 of 7
+  columns)." Each difference is an example.
 
 ## Uniqueness
 
