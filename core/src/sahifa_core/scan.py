@@ -394,7 +394,7 @@ def result_of(
     personal = bool(col and col.semantic_type in semantics.PERSONAL)
     shown = [
         ValueCount(value=semantics.mask(v) if personal else v[:200], count=m, masked=personal)
-        for v, m in examples[:5]
+        for v, m in examples[: c.max_examples]
     ]
     passed = ratio >= 1 - s.max_fail_ratio - 1e-12 if k else True
     sql = None

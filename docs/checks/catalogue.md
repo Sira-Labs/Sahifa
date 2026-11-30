@@ -229,13 +229,12 @@ subdivisions, NUTS regions, ICD-10).
   different value (`Berlin`, `berlin `, `BERLIN`).
 - **Evaluation:** Python over `(value, count)` groups.
 
-### 21–24 (R2/R3)
+### 21–23 (R2/R3)
 
 `sah.mixed_types` (a text column with a mix of numbers and words between 30 % and 90 %),
 `sah.functional_dependency` (approximate dependencies mined with a HyFD-style algorithm,
 always proposed and ranked, because mined constraints are mostly false: research 03),
-`sah.aggregate_balance` (a child sum equals a parent total), `sah.schema_drift` (columns
-added, removed or retyped since the last scan).
+`sah.aggregate_balance` (a child sum equals a parent total).
 
 ### 24. `sah.schema_drift` — Schema changed (baseline, R2, spec 028)
 
@@ -245,7 +244,7 @@ added, removed or retyped since the last scan).
 - **Fails:** a baseline column is gone, has another type, or a column is new. A rename shows
   as one gone and one new; the order of columns is not compared.
 - **Explain:** "The schema of {asset} changed against its baseline: 1 removed, 1 new (2 of 7
-  columns)." Each difference is an example.
+  columns)." Each difference is an example (up to 50; the counts are always complete).
 
 ## Uniqueness
 

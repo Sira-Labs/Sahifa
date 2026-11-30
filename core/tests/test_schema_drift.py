@@ -131,3 +131,19 @@ def test_same_schema_and_another_column_order_stay_silent(
     # Sampling reads fewer rows and the same schema.
     sampled = run_scan(str(clean_shop), ScanOptions(sample_rows=500, now=shop_now), saved=baselines)
     assert all(r.failed == 0 for r in results(sampled).values())
+
+
+def test_every_difference_is_kept_as_an_example(
+    tmp_path: Path, baselines: dict[str, list[CheckSpec]], shop_now: datetime
+) -> None:
+    """Other checks keep five examples as a sample; here each one is a column to act on."""
+    write_shop(tmp_path, rows=ROWS, clean=True, now=shop_now)
+    extra = [f"extra_{i}" for i in range(7)]
+    rewrite(
+        tmp_path / "events.csv", lambda data: [[*data[0], *extra], *([*row, *("x" * 7)] for row in data[1:])]
+    )
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=shop_now), saved=baselines)
+    finding = next(f for f in report.findings if f.check_type == DRIFT)
+    assert finding.failed == 7 and len(finding.examples) == 7
+    assert [e.value for e in finding.examples] == [f"added: {name} (VARCHAR)" for name in extra]
+    assert BY_TYPE[DRIFT].max_examples == 50 and BY_TYPE["sah.range"].max_examples == 5

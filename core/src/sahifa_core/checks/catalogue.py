@@ -906,6 +906,7 @@ class SchemaDrift(Check):
 
     type = "sah.schema_drift"
     title = "Schema changed"
+    max_examples = 50  # every difference is something to act on; a table rarely has more
     dimension = Dimension.CONSISTENCY
     level = "asset"
     kind = "baseline"

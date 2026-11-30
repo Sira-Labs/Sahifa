@@ -52,6 +52,7 @@ No new route, table or setting.
 4. **Counts.** `evaluated` is the number of columns in baseline and table together, `failed`
    the number that differ. Each difference is an example: `removed: currency (VARCHAR)`,
    `type: payload_size BIGINT → VARCHAR`, `added: currency_code (VARCHAR)`, removed first.
+   Up to 50 are kept (other checks keep five examples, as a sample); the counts are complete.
 5. **Explanation.** "The schema of products changed against its baseline: 1 removed, 1 new (2
    of 7 columns)." A passing check says how many columns match.
 6. **Other checks on a changed column** behave as before: a saved check whose column is gone
@@ -87,7 +88,8 @@ No new route, table or setting.
 
 Core (`core/tests/test_schema_drift.py`): `test_changes_are_listed_removed_then_retyped_then_added`,
 `test_proposed_once_per_table_with_its_columns`, `test_renamed_column_is_reported_as_gone_and_new`,
-`test_another_type_is_reported`, `test_same_schema_and_another_column_order_stay_silent`.
+`test_another_type_is_reported`, `test_same_schema_and_another_column_order_stay_silent`,
+`test_every_difference_is_kept_as_an_example`.
 Benchmark (`core/tests/test_accuracy.py`): the fault is recounted from the files' headers;
 `test_every_check_has_a_fault`, `test_benchmark_small_run`.
 API (`api/tests/test_checks.py`): `test_locked_schema_baseline_reports_a_renamed_column`.

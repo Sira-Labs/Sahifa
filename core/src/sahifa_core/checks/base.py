@@ -44,6 +44,8 @@ class Check:
     evaluation: ClassVar[Evaluation] = "sql"
     next_step: ClassVar[str] = ""
     release: ClassVar[str] = "R1"
+    # Examples kept per result. More where an example is a difference to act on, not a sample.
+    max_examples: ClassVar[int] = 5
     # Judges by what earlier scans measured; a scan without that history has nothing to find.
     needs_history: ClassVar[bool] = False
 
