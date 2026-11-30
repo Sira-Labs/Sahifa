@@ -90,6 +90,8 @@ def recount_drift(t: Rows, clean: Rows, check: str, asset: str, column: str | No
     if check == "sah.freshness":
         newest = max(stamp(r["occurred_at"]) for r in t[asset])
         return int(newest < max(stamp(r["occurred_at"]) for r in clean[asset]))
+    if check == "sah.schema_drift":
+        return len(set(t[asset][0]) ^ set(clean[asset][0]))
     vals, before = [r[column or ""] for r in t[asset]], [r[column or ""] for r in clean[asset]]
     if check == "sah.distribution_shift":
         return sum(1 for v, b in zip(vals, before, strict=True) if v != b)
@@ -127,8 +129,11 @@ def test_fault_list_counts_match_the_files(tmp_path: Path) -> None:
 def test_every_check_has_a_fault() -> None:
     rules = {t for t in CHECKS if BY_TYPE[t].kind == "rule"}
     baselines = {t for t in CHECKS if BY_TYPE[t].kind == "baseline"}
-    assert len(rules) == 15 and len(baselines) == 6
-    assert len(R1_CHECKS) == 20 and set(CHECKS) - set(R1_CHECKS) == {"sah.distribution_shift"}
+    assert len(rules) == 15 and len(baselines) == 7
+    assert len(R1_CHECKS) == 20 and set(CHECKS) - set(R1_CHECKS) == {
+        "sah.distribution_shift",
+        "sah.schema_drift",
+    }
     # The anomaly check judges by earlier scans: its gate is G2 (spec 025), not this benchmark.
     assert {c.type for c in CATALOGUE if c.needs_history} == {"sah.metric_anomaly"}
     assert {f.check for f in shop_tables(rows=MIN_DRIFT_ROWS, now=NOW).faults} == rules

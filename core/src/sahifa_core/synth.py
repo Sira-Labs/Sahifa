@@ -90,6 +90,8 @@ def iban_de(rng: random.Random) -> str:
 MIN_DRIFT_ROWS = 2500
 # The drift twin moves half of the payload sizes below this value above it.
 SHIFT_PAYLOAD_FROM = 2500
+# The drift twin's `products.currency` under its new name.
+SCHEMA_DRIFT_RENAME = "currency_code"
 TS_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
@@ -307,6 +309,8 @@ def _add_drift(shop: Shop, rng: random.Random) -> None:
     occurred = events.header.index("occurred_at")
     for e in events.rows:
         e[occurred] = _ts(_dt(e[occurred]) - timedelta(days=30))  # the feed stopped a month ago
+    # A renamed column (check 24): `currency`, the same in every row, which no other fault uses.
+    products.header[products.header.index("currency")] = SCHEMA_DRIFT_RENAME
     # Two shifted distributions (check 16), each inside what the other baselines allow: half of
     # the views become checkouts, and half of the small payloads become large ones.
     kind, size = events.header.index("kind"), events.header.index("payload_size")
@@ -351,6 +355,8 @@ def _add_drift(shop: Shop, rng: random.Random) -> None:
             sum(1 for v in events.values("occurred_at") if _dt(v) < first_event),
         ),
         Fault("sah.freshness", "events", None, 1),
+        # One column gone and one new: the rename, as a scan sees it.
+        Fault("sah.schema_drift", "products", None, 2),
         Fault("sah.distribution_shift", "events", "kind", len(views) // 2),
         Fault("sah.distribution_shift", "events", "payload_size", len(moved)),
     ]
