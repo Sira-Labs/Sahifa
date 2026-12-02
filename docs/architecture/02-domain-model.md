@@ -68,7 +68,7 @@ replaces timeliness because that is ISO's word for "is it recent enough".
 | **Accuracy** | Accuracy (semantic) | Are values plausible for what they describe? | `sah.range`, `sah.outliers`, `sah.future_dates`, `sah.implausible_dates`, `sah.distribution_shift`, `sah.metric_anomaly` |
 | **Consistency** | Consistency | Do values agree with each other and across tables? | `sah.foreign_key`, `sah.column_order`, `sah.casing_variants`, `sah.mixed_types`, `sah.schema_drift` |
 | **Uniqueness** | Consistency (no duplicate records) | Is every entity recorded once? | `sah.unique`, `sah.duplicate_rows` |
-| **Currentness** | Currentness | Is the data recent enough? | `sah.freshness` |
+| **Currentness** | Currentness | Is the data recent enough? | `sah.freshness`, `sah.volume_trend` |
 
 ISO/IEC 25024 defines quality measures for these characteristics as ratios of conforming
 items to items evaluated. Sahifa's ratio for every check has that form (n evaluated, k

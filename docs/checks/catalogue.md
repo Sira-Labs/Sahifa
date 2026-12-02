@@ -44,10 +44,10 @@ timestamp type), **measure** (other numbers), **description** (text with mean le
 | 26 | `sah.duplicate_rows` | uniqueness | asset | rule | high | sql | R1 |
 | 27 | `sah.near_duplicates` | uniqueness | column | rule | medium | python | R2 (normalised), R3 (Splink) |
 | 28 | `sah.freshness` | currentness | asset | baseline | high | sql | R1 |
-| 29 | `sah.volume_trend` | currentness | asset | baseline | high | history | R2 |
+| 29 | `sah.volume_trend` | currentness | asset | baseline | high | profile and a query | R2 ✅ |
 | 30 | `sah.custom_sql` | any | asset | manual | as set | sql | R2 |
 
-R1 ships 20 checks (1–10, 12–15, 18–20, 25, 26, 28). Of R2, checks 16 (spec 026), 17 (spec 027) and 24 (spec 028) exist.
+R1 ships 20 checks (1–10, 12–15, 18–20, 25, 26, 28). Of R2, checks 16 (spec 026), 17 (spec 027), 24 (spec 028) and 29 (spec 029) exist.
 
 ## Completeness
 
@@ -275,9 +275,20 @@ probabilistic entity resolution with Splink (Fellegi–Sunter, unsupervised) on 
   rounded up to whole hours. **Fails:** newest value older than `max_age` at scan time.
 - **R2:** `max_age` from the observed arrival cadence (`sah.volume_trend`).
 
-### 29. `sah.volume_trend` (R2)
+### 29. `sah.volume_trend` — Rows missing for a day (baseline, R2, spec 029)
 
-Rows per day from the timestamp column against a seasonal baseline; late or missing loads.
+- **Applies to:** tables with a feed timestamp (the column freshness uses) that spans at
+  least 35 days.
+- **Baseline:** the rows per day of that timestamp in the table itself, the last 56 days,
+  read with one query on the whole table: the median of the same weekday in the last four
+  weeks and a conformal interval at 5 % (spec 025).
+- **Fails:** the day before the newest day with rows has fewer rows than the interval's lower
+  end and at most half of the expected rows. A verdict takes 33 days of history and an
+  expected 20 rows a day.
+- **Explain:** "{asset} has {rows} rows for {day} (by {column}); the {n} days before it make
+  {low} to {high} ordinary, and about {expected} were expected."
+- **Benchmark** (2 Dec 2026, 20 seeds): 19 of 20 short days detected, 0 unexpected results, 0
+  findings of 80 baselines on new clean data.
 
 ### 30. `sah.custom_sql` (R2)
 

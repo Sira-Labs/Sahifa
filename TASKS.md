@@ -357,10 +357,20 @@ databases and files, and get in by invitation link; staging serves demos.
       - Types as the source reports them, so a widened `varchar` in Postgres is a change, and
         for files the inferred type.
       - The drift twin renames `products.currency`.
-- [ ] **Check 29 `sah.volume_trend`** (listed with S5-3 in the plan): rows per day from the
-      table's timestamp column against a seasonal baseline; late or missing loads. Needs a
-      query per table (rows per day) and the baseline of spec 025 over days instead of scans.
-      Next story.
+- [x] **Check 29 `sah.volume_trend`** — `docs/specs/029-volume-trend.md` (2 Dec). Sprint 5
+      is complete with it.
+      - The history is the table's own: rows per day of the feed timestamp, one query on the
+        whole table per scan. Stored row counts per scan would say how many rows the table
+        had, not how many each day brought; nothing is handed to the scan.
+      - The day judged is the day before the newest day with rows, because the newest may
+        still be filling. A feed that stopped is freshness' finding.
+      - Only a drop is reported, and only below the interval and at most half of the expected
+        rows: the interval alone would report about one day in twenty by chance.
+      - A verdict takes 33 days and an expected 20 rows a day; less evaluates nothing.
+      - The shop's events cover 42 days now (were 7); the drift twin spreads most rows of
+        the last complete day over the weeks before. Moving them to the day before instead
+        made that day an outlier that widened the interval to zero and hid the fault.
+      - Benchmark, 20 seeds: 19 of 20 detected, nothing unexpected.
 
 ## Maintenance (nightly runs)
 
