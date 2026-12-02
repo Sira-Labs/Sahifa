@@ -371,6 +371,13 @@ databases and files, and get in by invitation link; staging serves demos.
         the last complete day over the weeks before. Moving them to the day before instead
         made that day an outlier that widened the interval to zero and hid the fault.
       - Benchmark, 20 seeds: 19 of 20 detected, nothing unexpected.
+      - A table loaded once a night is judged a day later (yesterday counts as possibly still
+        filling until today has rows); a per-table setting can close that with the check
+        editor.
+      - An independent review before the merge found four faults, all fixed: a row dated
+        ahead of the scan made an empty day the one judged; a day without rows was never
+        reported on an uneven feed; the sample's size decided whether the check applied; a
+        saved check without its settings stopped the scan.
 
 ## Maintenance (nightly runs)
 

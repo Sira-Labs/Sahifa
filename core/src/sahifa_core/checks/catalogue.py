@@ -1052,15 +1052,27 @@ class VolumeTrend(Check):
         if column is None or first is None or newest is None:
             return []
         needed = anomaly.readings_needed(anomaly.DEFAULT_RATE, self.WEEK) + 2
-        if (newest - first).days < needed or column.non_null < needed * self.MIN_DAILY_ROWS:
+        # Rows of the table, not of the sample: a small sample must not make the check go away.
+        rows = max(ctx.asset.population, column.non_null)
+        if (newest - first).days < needed or rows < needed * self.MIN_DAILY_ROWS:
             return []  # not enough days, or rows, for a verdict
         return [self.spec(ctx, column=column.name, params={"rate": anomaly.DEFAULT_RATE, "days": self.DAYS})]
 
-    def daily_sql(self, spec: CheckSpec, ctx: Context, since: datetime) -> str:
-        day = f"CAST({ctx.d.ident(spec.column or '')} AS DATE)"
+    def daily_sql(self, spec: CheckSpec, ctx: Context, since: datetime, until: datetime) -> str:
+        column = ctx.d.ident(spec.column or "")
+        day = f"CAST({column} AS DATE)"
         return (
             f"SELECT {day} AS d, count(*) AS n FROM {ctx.rel.full} "
-            f"WHERE {ctx.d.ident(spec.column or '')} >= {ctx.d.timestamp(since)} GROUP BY {day} ORDER BY d"
+            f"WHERE {column} >= {ctx.d.timestamp(since)} AND {column} < {ctx.d.timestamp(until)} "
+            f"GROUP BY {day} ORDER BY d"
+        )
+
+    def _settings(self, spec: CheckSpec) -> tuple[int, float]:
+        """Days of history and rate of a spec; the defaults where a saved spec lacks them."""
+        days, rate = spec.params.get("days"), spec.params.get("rate")
+        return (
+            int(days) if isinstance(days, int | float) and days >= 1 else self.DAYS,
+            float(rate) if isinstance(rate, int | float) and 0 < rate < 1 else anomaly.DEFAULT_RATE,
         )
 
     def evaluate_profile(self, spec: CheckSpec, ctx: Context) -> tuple[int, int, list[tuple[str, int]]]:
@@ -1069,11 +1081,17 @@ class VolumeTrend(Check):
         newest = _iso_dt(col.max) if col else None
         if newest is None:
             return 0, 0, []
-        days, rate = int(spec.params["days"]), float(spec.params["rate"])
-        # The profile's newest value comes from the sample; the query finds the true newest day.
-        since = datetime.combine(newest.date() - timedelta(days=days + 2), datetime.min.time())
+        days, rate = self._settings(spec)
+        # Days after the scan's own day are not a feed's (a date typed wrongly, a delivery date
+        # ahead): they are left out, and the window ends at the scan, wherever the profile's
+        # newest value lies. The profile's newest value comes from the sample; the query finds
+        # the true newest day.
+        today = ctx.scan_time.replace(tzinfo=None).date()
+        end = min(newest.replace(tzinfo=None).date(), today)
+        since = datetime.combine(end - timedelta(days=days + 2), datetime.min.time())
+        until = datetime.combine(today + timedelta(days=1), datetime.min.time())
         counts: dict[date, int] = {}
-        for d, n in ctx.src.query(self.daily_sql(spec, ctx, since)):
+        for d, n in ctx.src.query(self.daily_sql(spec, ctx, since, until)):
             day = (
                 d.date()
                 if isinstance(d, datetime)
@@ -1095,7 +1113,9 @@ class VolumeTrend(Check):
             return 0, 0, []
         low = max(0.0, found.low)
         measured.update(expected=found.expected, low=low, high=found.high)
-        short = value < low and value <= self.DROP * found.expected
+        # A day without any row is short whatever the interval: on an uneven feed the interval
+        # reaches down to zero, and no count could fall below it.
+        short = value <= self.DROP * found.expected and (value < low or value == 0)
         shown = f"{judged.isoformat()}: {value:,} rows (expected {low:,.0f} to {found.high:,.0f})"
         return 1, int(short), [(shown, value)] if short else []
 
@@ -1103,7 +1123,7 @@ class VolumeTrend(Check):
         measured = spec.params.get("measured") or {}
         label, column = spec.asset.label, spec.column
         if "low" not in measured:
-            needed = anomaly.readings_needed(float(spec.params["rate"]), self.WEEK)
+            needed = anomaly.readings_needed(self._settings(spec)[1], self.WEEK)
             return (
                 f"The rows per day of {label} (by {column}) are not judged: that takes {needed} days of "
                 f"history with about {self.MIN_DAILY_ROWS} rows a day or more."

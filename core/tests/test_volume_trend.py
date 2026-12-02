@@ -163,3 +163,69 @@ def test_new_clean_data_stays_silent(
     write_shop(tmp_path, rows=ROWS, clean=True, seed=seed, now=shop_now)
     report = scan(tmp_path, shop_now, approved(clean_report))
     assert not [f for f in report.findings if f.check_type == VOLUME]
+
+
+def add_rows(directory: Path, stamps: list[str]) -> None:
+    with (directory / "loads.csv").open("a", newline="", encoding="utf-8") as f:
+        csv.writer(f).writerows([900_000 + i, stamp] for i, stamp in enumerate(stamps))
+
+
+@pytest.mark.parametrize("ahead", ["two days", "year 9999"])
+def test_dates_after_the_scan_are_left_out(tmp_path: Path, shop_now: datetime, ahead: str) -> None:
+    """One row dated ahead of the scan neither makes an empty day the one judged nor moves the
+    window away from the data."""
+    write_loads(tmp_path, shop_now, lambda _ago, day: usual(day))
+    future = shop_now + timedelta(days=2) if ahead == "two days" else datetime(9999, 12, 31, 8)
+    add_rows(tmp_path, [future.strftime("%Y-%m-%d %H:%M:%S")])
+    first = scan(tmp_path, shop_now)
+    result = results(scan(tmp_path, shop_now, approved(first)))["loads"]
+    assert (result.evaluated, result.failed) == (1, 0)
+    assert result.spec.params["measured"]["day"] == (shop_now - timedelta(days=1)).date().isoformat()
+
+
+def test_a_date_column_that_runs_ahead_is_judged_up_to_the_scan(tmp_path: Path, shop_now: datetime) -> None:
+    """`delivery_date` is a few days after the order: its thinning days ahead are no short days."""
+    start = shop_now.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+    with (tmp_path / "orders.csv").open("w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(["id", "delivery_date"])
+        number = 0
+        for ago in range(50, -1, -1):
+            for i in range(100):
+                number += 1
+                due = start - timedelta(days=ago) + timedelta(days=1 + i % 10, seconds=60 + i)
+                writer.writerow([number, due.strftime("%Y-%m-%d %H:%M:%S")])
+    first = scan(tmp_path, shop_now)
+    result = results(scan(tmp_path, shop_now, approved(first)))["orders"]
+    assert (result.evaluated, result.failed) == (1, 0)
+    assert result.spec.params["measured"]["day"] == (shop_now - timedelta(days=1)).date().isoformat()
+
+
+def test_a_day_without_rows_is_reported_on_an_uneven_feed(tmp_path: Path, shop_now: datetime) -> None:
+    """Counts that jump between 20 and 300 give an interval down to zero; no rows is still short."""
+    uneven = [20, 40, 60, 150, 300]
+    result = judged(tmp_path, shop_now, lambda ago, _day: 0 if ago == 1 else uneven[(ago * 7) % 5])
+    measured = result.spec.params["measured"]
+    assert measured["low"] == 0.0 and measured["rows"] == 0
+    assert (result.evaluated, result.failed) == (1, 1)
+    # A few rows on such a feed are within what it does.
+    some = judged(tmp_path, shop_now, lambda ago, _day: 15 if ago == 1 else uneven[(ago * 7) % 5])
+    assert some.failed == 0
+
+
+def test_a_small_sample_keeps_the_check(tmp_path: Path, shop_now: datetime) -> None:
+    write_loads(tmp_path, shop_now, lambda ago, day: 20 if ago == 1 else usual(day))
+    sampled = run_scan(str(tmp_path), ScanOptions(sample_rows=300, now=shop_now))
+    result = results(sampled)["loads"]
+    assert (result.evaluated, result.failed) == (1, 1)  # the days are counted on the whole table
+
+
+def test_a_saved_check_without_its_settings_uses_the_defaults(tmp_path: Path, shop_now: datetime) -> None:
+    write_loads(tmp_path, shop_now, lambda _ago, day: usual(day))
+    first = scan(tmp_path, shop_now)
+    saved = {
+        label: [s.model_copy(update={"status": CheckStatus.LOCKED, "params": {"days": 56.0}}) for s in specs]
+        for label, specs in approved(first).items()
+    }
+    result = results(scan(tmp_path, shop_now, saved))["loads"]
+    assert (result.evaluated, result.failed) == (1, 0) and "no drop against" in result.summary

@@ -17,8 +17,8 @@ complete day has far fewer than the days before it make ordinary.
 
 ## User story
 
-As a data engineer, I learn from the morning scan that `events` has 5 rows for yesterday where
-about 30 were expected, before the daily report is read as "a quiet day".
+As a data engineer, I learn from a scan that `events` has 5 rows for yesterday where about 30
+were expected, before the daily report is read as "a quiet day".
 
 ## Interface
 
@@ -29,13 +29,13 @@ Check `sah.volume_trend`:
 | Dimension, level, kind | currentness, asset, baseline (proposed until approved) |
 | Severity | high |
 | Evaluation | profile, with one query on the whole table |
-| Applies to | a table with a feed timestamp (the column freshness uses) that spans at least 35 days and has at least 700 values |
+| Applies to | a table with a feed timestamp (the column freshness uses) that spans at least 35 days, with at least 700 rows in the table |
 | Key, column | `sah.volume_trend:<asset>:<timestamp column>` |
 | Parameters | `{"rate": 0.05, "days": 56}` |
 | Measured (in the result's parameters) | `day`, `rows`, `days` (of history) and, when judged, `expected`, `low`, `high` |
 
 The query, with identifier and time literal rendered by `sql.py`:
-`SELECT CAST(<ts> AS DATE) AS d, count(*) FROM <table> WHERE <ts> >= <start> GROUP BY 1`.
+`SELECT CAST(<ts> AS DATE) AS d, count(*) FROM <table> WHERE <ts> >= <start> AND <ts> < <end of the scan's day> GROUP BY 1`.
 
 ## Behaviour
 
@@ -45,14 +45,18 @@ The query, with identifier and time literal rendered by `sql.py`:
 2. **The day judged** is the day before the newest day that has rows. The newest day may
    still be filling (a feed that arrives through the day, or a day behind), so it is never
    judged. Days without rows inside the history count as 0.
+   Days after the scan's own day are left out of the query: one row dated ahead, or a
+   column such as a delivery date that runs ahead of today, would otherwise make an empty or
+   thinning day the one judged. The window ends at the scan, wherever the newest value lies.
 3. **Verdict.** The expected rows and their interval come from the days before the judged
    day (at most 56, from the first day with rows): the median of the same weekday in the last
    four weeks, and the conformal interval at 5 % (spec 025). A verdict takes 33 days of
    history and an expected 20 rows or more; below that a short day cannot be told from
    chance, and the check evaluates nothing (which does not count in a score, spec 027).
 4. **Reported is a drop:** the day has fewer rows than the interval's lower end **and** at
-   most half of the expected rows. A day with more rows than usual is not reported here, nor
-   is a dip that stays above half.
+   most half of the expected rows. A day without any row is reported whatever the interval:
+   on an uneven feed the interval reaches down to zero, and no count could fall below it. A
+   day with more rows than usual is not reported here, nor is a dip that stays above half.
 5. **Counts and explanation.** 1 evaluated, 1 failed. "events has 5 rows for 2026-11-01 (by
    occurred_at); the 41 days before it make 10 to 50 ordinary, and about 30 were expected."
    The example is the day with its rows and the interval.
@@ -79,6 +83,17 @@ The query, with identifier and time literal rendered by `sql.py`:
 - **An earlier outage widens the interval** for the weeks it stays in the history, so a
   second short day soon after a first can pass. That is the method (ADR-0017); the first one
   was reported.
+- **A table loaded once a night is judged a day later.** After the nightly load the newest day
+  with rows is yesterday, which this check takes as possibly still filling; yesterday is
+  judged once today has rows. Judging "yesterday by the scan's clock" instead would report a
+  feed that stopped a second time next to freshness, and would be a day off for a source
+  whose timestamps are in another time zone than the scan. A setting per table ("loaded in
+  nightly batches") can close this with the check editor.
+- **The table's rows decide whether the check applies**, not the sample's: with a sample
+  of 500 rows the check would otherwise disappear, and an approved one with it.
+- **An independent review before the merge** found the four things above that the first
+  version got wrong (dates ahead of the scan, the empty day on an uneven feed, the sample in
+  the gate, a saved check without its settings).
 - **Days are the source's calendar days** as `CAST(... AS DATE)` gives them; no time zone is
   applied.
 - **The shop's events now cover 42 days** (were 7), so the check has a feed to judge; the
@@ -89,6 +104,10 @@ The query, with identifier and time literal rendered by `sql.py`:
 
 - [x] A feed with a weekly cycle passes on each day of the week; a weekday with a fifth of its
       rows, and a day without rows, are findings with day, rows and interval.
+- [x] Rows dated after the scan (two days ahead, year 9999) and a date column that runs ahead
+      of today change neither the day judged nor the verdict; a day without rows is a finding
+      on an uneven feed too; a sample of 300 rows keeps the check; a saved check without its
+      settings uses the defaults.
 - [x] A day with twice the rows, a dip above half, and a gap three weeks back are not
       reported; too few days give no check, too few rows a day give no verdict.
 - [x] The clean shop's events feed is judged and ordinary; in the drift twin its last complete
@@ -104,7 +123,10 @@ Core (`core/tests/test_volume_trend.py`): `test_an_ordinary_day_passes_with_its_
 `test_a_short_weekday_is_a_finding`, `test_a_day_without_rows_is_a_finding`,
 `test_more_rows_and_a_small_dip_are_not_reported`, `test_an_earlier_gap_is_history_not_a_finding`,
 `test_too_few_days_or_rows_get_no_check_or_no_verdict`, `test_the_shop`,
-`test_new_clean_data_stays_silent`.
+`test_new_clean_data_stays_silent`, `test_dates_after_the_scan_are_left_out`,
+`test_a_date_column_that_runs_ahead_is_judged_up_to_the_scan`,
+`test_a_day_without_rows_is_reported_on_an_uneven_feed`, `test_a_small_sample_keeps_the_check`,
+`test_a_saved_check_without_its_settings_uses_the_defaults`.
 Benchmark (`core/tests/test_accuracy.py`): the short day is recounted from the files;
 `test_every_check_has_a_fault`, `test_benchmark_small_run`.
 
