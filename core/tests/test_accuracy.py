@@ -90,6 +90,14 @@ def recount_drift(t: Rows, clean: Rows, check: str, asset: str, column: str | No
     if check == "sah.freshness":
         newest = max(stamp(r["occurred_at"]) for r in t[asset])
         return int(newest < max(stamp(r["occurred_at"]) for r in clean[asset]))
+    if check == "sah.volume_trend":
+        # One short day: the day before the newest has fewer than half the rows it had.
+        def per_day(rows: list[dict[str, str]]) -> Counter[object]:
+            return Counter(stamp(r["occurred_at"]).date() for r in rows)
+
+        now_days, clean_days = per_day(t[asset]), per_day(clean[asset])
+        day, clean_day = sorted(now_days)[-2], sorted(clean_days)[-2]
+        return int(now_days[day] < clean_days[clean_day] / 2)
     if check == "sah.schema_drift":
         return len(set(t[asset][0]) ^ set(clean[asset][0]))
     vals, before = [r[column or ""] for r in t[asset]], [r[column or ""] for r in clean[asset]]
@@ -129,10 +137,11 @@ def test_fault_list_counts_match_the_files(tmp_path: Path) -> None:
 def test_every_check_has_a_fault() -> None:
     rules = {t for t in CHECKS if BY_TYPE[t].kind == "rule"}
     baselines = {t for t in CHECKS if BY_TYPE[t].kind == "baseline"}
-    assert len(rules) == 15 and len(baselines) == 7
+    assert len(rules) == 15 and len(baselines) == 8
     assert len(R1_CHECKS) == 20 and set(CHECKS) - set(R1_CHECKS) == {
         "sah.distribution_shift",
         "sah.schema_drift",
+        "sah.volume_trend",
     }
     # The anomaly check judges by earlier scans: its gate is G2 (spec 025), not this benchmark.
     assert {c.type for c in CATALOGUE if c.needs_history} == {"sah.metric_anomaly"}

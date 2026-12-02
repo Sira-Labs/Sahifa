@@ -53,6 +53,21 @@ def test_postgres_scan_matches_duckdb(loaded: str, shop_report, shop_now) -> Non
     assert {t for _, t in dd_types} <= {t for _, t in pg_types} | {"sah.row_count"}
 
 
+def test_rows_per_day_are_counted_alike(loaded: str, shop_report, shop_now) -> None:  # type: ignore[no-untyped-def]
+    """Check 29 runs its own query on the whole table: the same days and rows on both engines."""
+    pg = run_scan(loaded, ScanOptions(sample_rows=0, now=shop_now))
+
+    def volume(report):  # type: ignore[no-untyped-def]
+        return {
+            r.spec.asset.name: (r.evaluated, r.failed, r.spec.params.get("measured"))
+            for a in report.assets
+            for r in a.checks
+            if r.spec.type == "sah.volume_trend"
+        }
+
+    assert volume(pg)["events"][0] == 1 and volume(pg) == volume(shop_report)
+
+
 def test_postgres_session_is_read_only(loaded: str) -> None:
     from sahifa_core.connectors import open_source
     from sahifa_core.errors import SourceError

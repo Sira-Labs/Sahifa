@@ -92,6 +92,11 @@ MIN_DRIFT_ROWS = 2500
 SHIFT_PAYLOAD_FROM = 2500
 # The drift twin's `products.currency` under its new name.
 SCHEMA_DRIFT_RENAME = "currency_code"
+# The events feed covers this many days: enough for a weekly baseline of its rows per day
+# (check 29), about 30 rows a day in the smallest drift shop.
+EVENT_DAYS = 42
+# The drift twin keeps this share of the rows of the events' last complete day.
+SHORT_DAY_KEEPS = 0.2
 TS_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
@@ -220,7 +225,7 @@ def shop_tables(
         [
             i,
             rng.choice(["view", "cart", "checkout"]),
-            _ts(now - timedelta(minutes=rng.randrange(5, 60 * 24 * 7))),
+            _ts(now - timedelta(minutes=rng.randrange(5, 60 * 24 * EVENT_DAYS))),
             rng.randrange(100, 5000),
         ]
         for i in range(1, n_orders // 2 + 1)
@@ -307,6 +312,14 @@ def _add_drift(shop: Shop, rng: random.Random) -> None:
     for o in rng.sample(orders.rows, 10):
         o[amount] = -float(str(o[amount]))  # below the smallest amount seen
     occurred = events.header.index("occurred_at")
+    # A short day (check 29): most rows of the day before the newest one are spread over the
+    # five weeks before it, as when a load ran in part. Other baselines see the same rows, all
+    # inside the range they had.
+    newest_day = max(_dt(e[occurred]) for e in events.rows).date()
+    short_day = [e for e in events.rows if _dt(e[occurred]).date() == newest_day - timedelta(days=1)]
+    moved_early = rng.sample(short_day, len(short_day) - int(len(short_day) * SHORT_DAY_KEEPS))
+    for e in moved_early:
+        e[occurred] = _ts(_dt(e[occurred]) - timedelta(days=rng.randrange(2, 36)))
     for e in events.rows:
         e[occurred] = _ts(_dt(e[occurred]) - timedelta(days=30))  # the feed stopped a month ago
     # A renamed column (check 24): `currency`, the same in every row, which no other fault uses.
@@ -355,6 +368,7 @@ def _add_drift(shop: Shop, rng: random.Random) -> None:
             sum(1 for v in events.values("occurred_at") if _dt(v) < first_event),
         ),
         Fault("sah.freshness", "events", None, 1),
+        Fault("sah.volume_trend", "events", None, 1),
         # One column gone and one new: the rename, as a scan sees it.
         Fault("sah.schema_drift", "products", None, 2),
         Fault("sah.distribution_shift", "events", "kind", len(views) // 2),
