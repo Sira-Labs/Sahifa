@@ -1,9 +1,9 @@
-"""The checks of docs/checks/catalogue.md that exist: the 20 of R1 and checks 16, 17 and 24 of R2."""
+"""The checks of docs/checks/catalogue.md that exist: the 20 of R1 and checks 16, 17, 24 and 29 of R2."""
 
 from __future__ import annotations
 
 import math
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any, ClassVar
 
 from .. import anomaly, drift, semantics
@@ -964,6 +964,19 @@ class SchemaDrift(Check):
 FRESH_NAMES = ("_at", "_time", "_date", "_ts", "timestamp", "loaded", "updated", "created")
 
 
+def feed_column(ctx: Context) -> ColumnProfile | None:
+    """The timestamp column that says when rows arrived: named like one, with the newest value
+    of the table's candidates. None for a table without such a column."""
+    cands = [
+        c
+        for c in ctx.asset.columns
+        if c.role == Role.TIMESTAMP
+        and c.max is not None
+        and (c.name.lower().endswith(FRESH_NAMES) or c.name.lower() in ("ts", "time", "date"))
+    ]
+    return max(cands, key=lambda c: str(c.max), default=None)
+
+
 class Freshness(Check):
     type = "sah.freshness"
     title = "Data not updated"
@@ -975,14 +988,7 @@ class Freshness(Check):
     next_step = "Check the scheduler of the load that writes this table."
 
     def generate(self, ctx: Context) -> list[CheckSpec]:
-        cands = [
-            c
-            for c in ctx.asset.columns
-            if c.role == Role.TIMESTAMP
-            and c.max is not None
-            and (c.name.lower().endswith(FRESH_NAMES) or c.name.lower() in ("ts", "time", "date"))
-        ]
-        newest = max(cands, key=lambda c: str(c.max), default=None)
+        newest = feed_column(ctx)
         if newest is None:
             return []
         dt = _iso_dt(newest.max)
@@ -1014,6 +1020,127 @@ class Freshness(Check):
         )
 
 
+class VolumeTrend(Check):
+    """Check 29 (spec 029): the rows of the last complete day against the days before it.
+
+    The history is in the table: rows per day of its feed timestamp, read with one query. The
+    newest day with rows may still be filling, so the day before it is the one judged, by the
+    baseline with a weekly cycle and the conformal interval of spec 025. Reported is a drop: a
+    day below the interval and below half of what was expected. A feed that stopped altogether
+    is freshness' finding."""
+
+    type = "sah.volume_trend"
+    title = "Rows missing for a day"
+    dimension = Dimension.CURRENTNESS
+    level = "asset"
+    kind = "baseline"
+    severity = Severity.HIGH
+    evaluation = "profile"
+    release = "R2"
+    next_step = "Check the load of that day: whether it ran, ran in part, or its rows arrive late."
+    # Days of history read, at most; a verdict needs `anomaly.readings_needed(rate, WEEK)`.
+    DAYS = 56
+    WEEK = 7
+    # Fewer rows a day than this are too few to tell a short day from chance.
+    MIN_DAILY_ROWS = 20
+    # Reported from a drop to this share of the expected rows.
+    DROP = 0.5
+
+    def generate(self, ctx: Context) -> list[CheckSpec]:
+        column = feed_column(ctx)
+        first, newest = (_iso_dt(column.min), _iso_dt(column.max)) if column else (None, None)
+        if column is None or first is None or newest is None:
+            return []
+        needed = anomaly.readings_needed(anomaly.DEFAULT_RATE, self.WEEK) + 2
+        # Rows of the table, not of the sample: a small sample must not make the check go away.
+        rows = max(ctx.asset.population, column.non_null)
+        if (newest - first).days < needed or rows < needed * self.MIN_DAILY_ROWS:
+            return []  # not enough days, or rows, for a verdict
+        return [self.spec(ctx, column=column.name, params={"rate": anomaly.DEFAULT_RATE, "days": self.DAYS})]
+
+    def daily_sql(self, spec: CheckSpec, ctx: Context, since: datetime, until: datetime) -> str:
+        column = ctx.d.ident(spec.column or "")
+        day = f"CAST({column} AS DATE)"
+        return (
+            f"SELECT {day} AS d, count(*) AS n FROM {ctx.rel.full} "
+            f"WHERE {column} >= {ctx.d.timestamp(since)} AND {column} < {ctx.d.timestamp(until)} "
+            f"GROUP BY {day} ORDER BY d"
+        )
+
+    def _settings(self, spec: CheckSpec) -> tuple[int, float]:
+        """Days of history and rate of a spec; the defaults where a saved spec lacks them."""
+        days, rate = spec.params.get("days"), spec.params.get("rate")
+        return (
+            int(days) if isinstance(days, int | float) and days >= 1 else self.DAYS,
+            float(rate) if isinstance(rate, int | float) and 0 < rate < 1 else anomaly.DEFAULT_RATE,
+        )
+
+    def evaluate_profile(self, spec: CheckSpec, ctx: Context) -> tuple[int, int, list[tuple[str, int]]]:
+        spec.params.pop("measured", None)
+        col = ctx.asset.column(spec.column or "")
+        newest = _iso_dt(col.max) if col else None
+        if newest is None:
+            return 0, 0, []
+        days, rate = self._settings(spec)
+        # Days after the scan's own day are not a feed's (a date typed wrongly, a delivery date
+        # ahead): they are left out, and the window ends at the scan, wherever the profile's
+        # newest value lies. The profile's newest value comes from the sample; the query finds
+        # the true newest day.
+        today = ctx.scan_time.replace(tzinfo=None).date()
+        end = min(newest.replace(tzinfo=None).date(), today)
+        since = datetime.combine(end - timedelta(days=days + 2), datetime.min.time())
+        until = datetime.combine(today + timedelta(days=1), datetime.min.time())
+        counts: dict[date, int] = {}
+        for d, n in ctx.src.query(self.daily_sql(spec, ctx, since, until)):
+            day = (
+                d.date()
+                if isinstance(d, datetime)
+                else d
+                if isinstance(d, date)
+                else date.fromisoformat(str(d)[:10])
+            )
+            counts[day] = int(n)
+        if len(counts) < 2:
+            return 0, 0, []
+        judged = max(counts) - timedelta(days=1)
+        first = max(min(counts), judged - timedelta(days=days))
+        history = [counts.get(first + timedelta(days=i), 0) for i in range((judged - first).days)]
+        value = counts.get(judged, 0)
+        measured: dict[str, Any] = {"day": judged.isoformat(), "rows": value, "days": len(history)}
+        spec.params["measured"] = measured
+        found = anomaly.threshold([float(v) for v in history], rate, self.WEEK)
+        if found is None or found.expected < self.MIN_DAILY_ROWS:
+            return 0, 0, []
+        low = max(0.0, found.low)
+        measured.update(expected=found.expected, low=low, high=found.high)
+        # A day without any row is short whatever the interval: on an uneven feed the interval
+        # reaches down to zero, and no count could fall below it.
+        short = value <= self.DROP * found.expected and (value < low or value == 0)
+        shown = f"{judged.isoformat()}: {value:,} rows (expected {low:,.0f} to {found.high:,.0f})"
+        return 1, int(short), [(shown, value)] if short else []
+
+    def summary(self, spec: CheckSpec, n: int, k: int) -> str:
+        measured = spec.params.get("measured") or {}
+        label, column = spec.asset.label, spec.column
+        if "low" not in measured:
+            needed = anomaly.readings_needed(self._settings(spec)[1], self.WEEK)
+            return (
+                f"The rows per day of {label} (by {column}) are not judged: that takes {needed} days of "
+                f"history with about {self.MIN_DAILY_ROWS} rows a day or more."
+            )
+        rows, low, high = measured["rows"], measured["low"], measured["high"]
+        if k:
+            return (
+                f"{label} has {rows:,} rows for {measured['day']} (by {column}); the {measured['days']} days "
+                f"before it make {low:,.0f} to {high:,.0f} ordinary, and about "
+                f"{measured['expected']:,.0f} were expected."
+            )
+        return (
+            f"{label} has {rows:,} rows for {measured['day']} (by {column}), no drop against the "
+            f"{low:,.0f} to {high:,.0f} that the {measured['days']} days before it make ordinary."
+        )
+
+
 CATALOGUE: tuple[Check, ...] = (
     NotNull(),
     NotBlank(),
@@ -1038,6 +1165,7 @@ CATALOGUE: tuple[Check, ...] = (
     DistributionShift(),
     MetricAnomaly(),
     SchemaDrift(),
+    VolumeTrend(),
 )
 BY_TYPE: dict[str, Check] = {c.type: c for c in CATALOGUE}
 LEADING_ZERO = LEADING_ZERO_NUMBER
