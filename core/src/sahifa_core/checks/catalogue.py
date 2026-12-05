@@ -1053,8 +1053,11 @@ class VolumeTrend(Check):
             return []
         needed = anomaly.readings_needed(anomaly.DEFAULT_RATE, self.WEEK) + 2
         # Rows of the table, not of the sample: a small sample must not make the check go away.
+        # Its oldest and newest value are the sample's too, so a sampled table is not turned
+        # away for its span: the query counts the days, and too few of them give no verdict.
         rows = max(ctx.asset.population, column.non_null)
-        if (newest - first).days < needed or rows < needed * self.MIN_DAILY_ROWS:
+        too_short = not ctx.asset.sampled and (newest - first).days < needed
+        if too_short or rows < needed * self.MIN_DAILY_ROWS:
             return []  # not enough days, or rows, for a verdict
         return [self.spec(ctx, column=column.name, params={"rate": anomaly.DEFAULT_RATE, "days": self.DAYS})]
 

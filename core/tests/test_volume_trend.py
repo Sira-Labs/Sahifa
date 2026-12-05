@@ -229,3 +229,17 @@ def test_a_saved_check_without_its_settings_uses_the_defaults(tmp_path: Path, sh
     }
     result = results(scan(tmp_path, shop_now, saved))["loads"]
     assert (result.evaluated, result.failed) == (1, 0) and "no drop against" in result.summary
+
+
+def test_a_sample_that_misses_the_old_days_keeps_the_check(tmp_path: Path, shop_now: datetime) -> None:
+    """Sparse rows five weeks back, dense ones since: a small sample rarely holds the old ones,
+    so its span says nothing about the table's. The days are counted on the whole table."""
+    write_loads(tmp_path, shop_now, lambda ago, day: (20 if ago == 1 else usual(day)) if ago <= 32 else 1)
+    for seed in range(5):
+        sampled = run_scan(str(tmp_path), ScanOptions(sample_rows=60, seed=seed, now=shop_now))
+        assert "loads" in results(sampled), seed
+    # Read in full, a table that really is too short has no check (the test above); sampled, it
+    # is proposed and judged nothing.
+    write_loads(tmp_path, shop_now, lambda _ago, day: usual(day), days=20)
+    short = results(run_scan(str(tmp_path), ScanOptions(sample_rows=60, now=shop_now)))["loads"]
+    assert (short.evaluated, short.failed) == (0, 0) and "are not judged" in short.summary

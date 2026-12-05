@@ -90,7 +90,9 @@ The query, with identifier and time literal rendered by `sql.py`:
   whose timestamps are in another time zone than the scan. A setting per table ("loaded in
   nightly batches") can close this with the check editor.
 - **The table's rows decide whether the check applies**, not the sample's: with a sample
-  of 500 rows the check would otherwise disappear, and an approved one with it.
+  of 500 rows the check would otherwise disappear, and an approved one with it. For the same
+  reason a sampled table is not turned away for the span of its sample; too few days then
+  show in the query and give no verdict.
 - **An independent review before the merge** found the four things above that the first
   version got wrong (dates ahead of the scan, the empty day on an uneven feed, the sample in
   the gate, a saved check without its settings).
@@ -126,7 +128,8 @@ Core (`core/tests/test_volume_trend.py`): `test_an_ordinary_day_passes_with_its_
 `test_new_clean_data_stays_silent`, `test_dates_after_the_scan_are_left_out`,
 `test_a_date_column_that_runs_ahead_is_judged_up_to_the_scan`,
 `test_a_day_without_rows_is_reported_on_an_uneven_feed`, `test_a_small_sample_keeps_the_check`,
-`test_a_saved_check_without_its_settings_uses_the_defaults`.
+`test_a_saved_check_without_its_settings_uses_the_defaults`,
+`test_a_sample_that_misses_the_old_days_keeps_the_check`.
 Benchmark (`core/tests/test_accuracy.py`): the short day is recounted from the files;
 `test_every_check_has_a_fault`, `test_benchmark_small_run`.
 
