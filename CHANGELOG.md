@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **A check for days with rows missing** (`sah.volume_trend`, spec 029). For a table with a
+  feed timestamp, each scan counts the rows per day and compares the last complete day with
+  the same weekday of the weeks before. Approve the check and a day with fewer rows than the
+  usual range and at most half the expected rows is a finding, with the day, its rows and
+  that range; a day without any row always is. It reads the
+  history from the table itself, so it works from the first scan.
 - **A check for changed schemas** (`sah.schema_drift`, spec 028). Each scan proposes a schema
   baseline per table. Lock it, and a later scan reports every column that is gone, new or of
   another type, each named with its type.
