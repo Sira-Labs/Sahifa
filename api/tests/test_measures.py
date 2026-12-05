@@ -18,6 +18,7 @@ from sqlalchemy.engine import Engine
 from sahifa.db.migrate import build_config, downgrade, upgrade
 from sahifa.db.models import ColumnMeasure
 from sahifa.services.measures import (
+    MEASURE_SCANS_KEPT,
     measure_rows,
     measure_thresholds,
     measures_of,
@@ -267,6 +268,82 @@ async def test_unknown_columns_and_tables(client: AsyncClient, owner: Engine) ->
     # The rows go with their scan.
     sql(owner, "DELETE FROM scans WHERE id = :s", s=older)
     assert [p["scan_id"] for p in (await read(client, aid, "dropped"))["points"]] == [sid]
+
+
+def seed_measures(owner: Engine, cid: str, aid: str, scans: int, *, column: str = "seeded") -> list[str]:
+    """`scans` earlier successful scans of the connection, a day apart, oldest first, each with
+    one measure row; returns their ids."""
+    start = datetime.now(UTC) - timedelta(days=scans + 1)
+    ids = []
+    for i in range(scans):
+        at = start + timedelta(days=i)
+        sid = make_scan(owner, cid, at=at)
+        ids.append(sid)
+        sql(
+            owner,
+            "INSERT INTO column_measures (id, scan_id, connection_id, asset_id, column_name, measured_at,"
+            " rows, measures) VALUES (gen_random_uuid(), :s, :c, :a, :col, :at, 10, CAST(:m AS jsonb))",
+            s=sid,
+            c=cid,
+            a=aid,
+            col=column,
+            at=at,
+            m='{"null_share": 0.0}',
+        )
+    return ids
+
+
+@needs_db
+async def test_measures_of_older_scans_are_trimmed(
+    client: AsyncClient, owner: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scan keeps the measures of the connection's newest 120 successful scans, itself
+    included, and deletes the rest; other connections keep theirs."""
+    write_shop(tmp_path / "shop", rows=200, clean=True)
+    cid = await connect(client, monkeypatch, tmp_path / "shop")
+    await scan(client, cid)
+    orders = await asset_id(client, cid, "orders")
+    other = make_connection(owner)
+    other_asset = make_asset(owner, other, "t")
+    seed_measures(owner, other, other_asset, MEASURE_SCANS_KEPT + 5)
+    # The first real scan becomes the oldest of the connection; 124 seeded ones follow it.
+    sql(
+        owner,
+        "UPDATE scans SET finished_at = :at WHERE connection_id = :c",
+        at=datetime.now(UTC) - timedelta(days=400),
+        c=cid,
+    )
+    sql(
+        owner,
+        "UPDATE column_measures SET measured_at = :at WHERE connection_id = :c",
+        at=datetime.now(UTC) - timedelta(days=400),
+        c=cid,
+    )
+    seeded = seed_measures(owner, cid, orders, MEASURE_SCANS_KEPT + 4)
+
+    def kept(connection: str) -> list[str]:
+        rows = sql(
+            owner, "SELECT DISTINCT scan_id FROM column_measures WHERE connection_id = :c", c=connection
+        )
+        return [str(r[0]) for r in rows]
+
+    assert len(kept(cid)) == MEASURE_SCANS_KEPT + 5
+    await scan(client, cid)
+
+    remaining = kept(cid)
+    assert len(remaining) == MEASURE_SCANS_KEPT
+    # Gone: the first real scan and the five oldest seeded ones. Kept: the 119 newest seeded
+    # ones and the scan that just ran.
+    assert not set(seeded[:5]) & set(remaining) and set(seeded[5:]) <= set(remaining)
+    assert len(kept(other)) == MEASURE_SCANS_KEPT + 5
+    history = await read(client, orders, "seeded", limit=100)
+    assert len(history["points"]) == 100
+    # The thresholds still have what they read: 119 seeded scans of the column.
+    thresholds = await client.get(f"/api/assets/{orders}/measures/thresholds", params={"column": "seeded"})
+    assert thresholds.json()["measures"]["null_share"]["scans"] == MEASURE_SCANS_KEPT - 1
+
+    await scan(client, cid)
+    assert len(kept(cid)) == MEASURE_SCANS_KEPT and seeded[5] not in kept(cid)
 
 
 @needs_db

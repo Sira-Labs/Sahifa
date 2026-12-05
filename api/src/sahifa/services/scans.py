@@ -26,7 +26,7 @@ from .checks import Saved, load_saved, persist_checks
 from .connections import resolve
 from .findings import record_findings
 from .history import score_records
-from .measures import measure_rows, record_measures, scan_history
+from .measures import measure_rows, record_measures, scan_history, trim_measures
 
 if TYPE_CHECKING:
     from sahifa_core.models import CheckSpec
@@ -185,6 +185,7 @@ async def _succeed(
                 asset_ids=persisted.asset_ids,
             ),
         )
+        trimmed = await trim_measures(db, scan.connection_id)
         await db.commit()
     log.info(
         "scan.checks_persisted",
@@ -193,7 +194,7 @@ async def _succeed(
         regenerated=persisted.regenerated,
         skipped=persisted.skipped,
     )
-    log.info("scan.measures_stored", scan_id=str(scan_id), columns=measured)
+    log.info("scan.measures_stored", scan_id=str(scan_id), columns=measured, trimmed=trimmed)
     log.info(
         "scan.findings_linked",
         scan_id=str(scan_id),
