@@ -78,6 +78,10 @@ Only finite numbers are stored; a measure the profile does not have is absent, n
 2. **What is measured** comes from the report's column profiles, with no further query against
    the source. Shares are computed from the profile's counts; a share whose denominator is
    zero is absent.
+   The same transaction deletes the measures of the connection's scans older than its newest
+   120 successful ones (added 5 December 2026: the rows were kept for ever, about 30,000 per
+   scan of a store with 1,000 tables, and nothing reads further back; the thresholds of spec
+   025 read 120 scans). A column that is gone from its table keeps its history for that long.
 3. **Sampling.** `rows` and `sampled` say what the numbers stand on. A measure from a sample is
    an estimate; the page says so where a point was sampled.
 4. **Reading** returns the last `limit` points of the table's column, oldest first, each with
@@ -159,3 +163,4 @@ column's profile.
   column view and anomalies as findings: S5-4.
 - Measures per check; a row-count series per table without a column.
 - Backfilling history from stored reports of earlier scans.
+- A setting for how many scans are kept.

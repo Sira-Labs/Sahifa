@@ -120,6 +120,8 @@ All notable changes to this project are documented here. The format follows
   warning at start; the next release removes it.
 
 ### Changed
+- Measures per column are kept for the newest 120 successful scans of a connection; each scan
+  deletes what is older. Before, they were kept for ever.
 - A check that evaluated no row in a scan (a column without values, an anomaly check without
   enough history) no longer counts in a score; before, it counted as a perfect result.
 - The API image runs on Python 3.15 (was 3.14).

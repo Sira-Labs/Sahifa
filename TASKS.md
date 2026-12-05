@@ -467,8 +467,14 @@ databases and files, and get in by invitation link; staging serves demos.
         schema is now exactly the released one.
 - [x] **Weekly dependency updates of 30 Nov**: Dependabot PRs #75 (sqlglot 30.35), #76
       (httpx 0.29) and #77 (web minor updates) merged as they were, all green.
-- [ ] **Trim `column_measures`** (from spec 024): one row per column and scan, kept for ever.
-      Spec 025 reads the last 120 scans of a column; the clean-up job can delete what is older.
+- [x] **Trim `column_measures`** (5 Dec, from spec 024): each scan keeps the measures of the
+      connection's newest 120 successful scans and deletes the rest.
+      - With the scan's own writes, not in the hourly clean-up job: that job only runs with
+        the worker, and the default install scans in process.
+      - By scan, not by column: after the first time there is one scan to delete, found
+        through the index on `scan_id`, without a new index. A column that is in only some
+        scans keeps fewer than 120 readings; a column that is gone keeps its page for 120
+        scans.
 
 ## Owner
 

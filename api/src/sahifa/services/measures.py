@@ -11,10 +11,10 @@ from typing import Any
 
 from sahifa_core.anomaly import DEFAULT_RATE, Threshold, readings_needed, threshold, within_share
 from sahifa_core.models import label_of
-from sqlalchemy import func, insert, select, tuple_
+from sqlalchemy import Select, delete, func, insert, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..db.models import ColumnMeasure, Scan
+from ..db.models import ColumnMeasure, Connection, Scan
 
 MEASURES_DEFAULT = 30
 MEASURES_MAX = 100
@@ -22,6 +22,8 @@ MEASURES_MAX = 100
 INSERT_CHUNK = 1000
 # The scans a threshold is built from, newest last: enough for a false-alarm rate of 1 %.
 THRESHOLD_HISTORY = 120
+# Scans per connection whose measures are kept: what the thresholds read, and no more.
+MEASURE_SCANS_KEPT = THRESHOLD_HISTORY
 # Scans of a daily schedule are this far apart, give or take; such a history has a weekly cycle.
 DAY_S = 86_400
 DAILY_TOLERANCE_S = 3 * 3600
@@ -109,6 +111,33 @@ async def record_measures(db: AsyncSession, rows: list[dict[str, Any]]) -> int:
     for start in range(0, len(rows), INSERT_CHUNK):
         await db.execute(insert(ColumnMeasure), rows[start : start + INSERT_CHUNK])
     return len(rows)
+
+
+def trim_lock(connection_id: uuid.UUID) -> Select[Any]:
+    """The row lock that makes trims of one connection run one after the other.
+
+    Two scans of a connection can finish together, each counting itself and not the other, and
+    then keep one scan too many; holding the connection's row makes the second wait for the
+    first's commit. FOR NO KEY UPDATE, because the scan's own inserts hold a key-share lock on
+    that row through their foreign keys: FOR UPDATE would wait for those, and the two scans
+    for each other."""
+    return select(Connection.id).where(Connection.id == connection_id).with_for_update(key_share=True)
+
+
+async def trim_measures(db: AsyncSession, connection_id: uuid.UUID) -> int:
+    """Delete the measures of the connection's scans older than its newest `MEASURE_SCANS_KEPT`
+    successful ones; returns how many rows went. Runs with each scan's own writes, so there is
+    one scan to trim after the first time, found through the index on `scan_id`. Trims of one
+    connection run one after the other."""
+    await db.execute(trim_lock(connection_id))
+    older = (
+        select(Scan.id)
+        .where(Scan.connection_id == connection_id, Scan.status == "succeeded")
+        .order_by(Scan.finished_at.desc(), Scan.id.desc())
+        .offset(MEASURE_SCANS_KEPT)
+    )
+    result = await db.execute(delete(ColumnMeasure).where(ColumnMeasure.scan_id.in_(older)))
+    return int(result.rowcount or 0)  # type: ignore[attr-defined]
 
 
 async def measure_history(
