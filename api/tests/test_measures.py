@@ -13,6 +13,7 @@ import pytest
 from alembic import command
 from httpx import AsyncClient
 from sahifa_core.synth import write_shop
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import Engine
 
 from sahifa.db.migrate import build_config, downgrade, upgrade
@@ -23,6 +24,7 @@ from sahifa.services.measures import (
     measure_thresholds,
     measures_of,
     period_of,
+    trim_lock,
     weekly_run,
 )
 
@@ -344,6 +346,14 @@ async def test_measures_of_older_scans_are_trimmed(
 
     await scan(client, cid)
     assert len(kept(cid)) == MEASURE_SCANS_KEPT and seeded[5] not in kept(cid)
+
+
+def test_trimming_locks_the_connection_without_blocking_its_references() -> None:
+    """The lock that puts trims of a connection in a row is FOR NO KEY UPDATE: the scan's own
+    inserts hold a key-share lock on the connection through their foreign keys, which FOR
+    UPDATE would wait for, so two scans finishing together would deadlock."""
+    statement = str(trim_lock(uuid.uuid4()).compile(dialect=postgresql.dialect()))
+    assert "FROM connections" in statement and statement.endswith("FOR NO KEY UPDATE")
 
 
 @needs_db
