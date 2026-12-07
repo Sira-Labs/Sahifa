@@ -68,6 +68,24 @@ def test_rows_per_day_are_counted_alike(loaded: str, shop_report, shop_now) -> N
     assert volume(pg)["events"][0] == 1 and volume(pg) == volume(shop_report)
 
 
+def test_failures_cluster_alike(loaded: str, shop_report, shop_now) -> None:  # type: ignore[no-untyped-def]
+    """Spec 030 reads the segments with one grouped query per column: the same on both engines."""
+    pg = run_scan(loaded, ScanOptions(sample_rows=0, now=shop_now))
+
+    def explained(report):  # type: ignore[no-untyped-def]
+        return {
+            (f.check_type, f.column): (
+                f.explanation.column,
+                f.explanation.value,
+                f.explanation.failed_in_segment,
+            )
+            for f in report.findings
+            if f.explanation
+        }
+
+    assert len(explained(pg)) == 2 and explained(pg) == explained(shop_report)
+
+
 def test_postgres_session_is_read_only(loaded: str) -> None:
     from sahifa_core.connectors import open_source
     from sahifa_core.errors import SourceError

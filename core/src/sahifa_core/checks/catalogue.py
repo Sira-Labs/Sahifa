@@ -68,6 +68,10 @@ class NotNull(Check):
     def domain(self, spec: CheckSpec, ctx: Context) -> str:
         return "TRUE"
 
+    def fail(self, spec: CheckSpec, ctx: Context) -> str:
+        # The count below does not need it; splitting the failing rows by segment does (spec 030).
+        return f"{ctx.q(spec.column or '')} IS NULL"
+
     def n_expr(self, spec: CheckSpec, ctx: Context) -> str:
         return "count(*)"
 
@@ -169,6 +173,10 @@ class SemanticFormat(Check):
         validate = semantics.BY_NAME[spec.params["semantic_type"]].validate
         bad = [(v, c) for v, c in values if not validate(v.strip())]
         return sum(c for _, c in values), sum(c for _, c in bad), sorted(bad, key=lambda x: -x[1])[:5]
+
+    def failing_values(self, spec: CheckSpec, values: list[tuple[str, int]]) -> list[str] | None:
+        validate = semantics.BY_NAME[spec.params["semantic_type"]].validate
+        return [v for v, _c in values if not validate(v.strip())]
 
     def summary(self, spec: CheckSpec, n: int, k: int) -> str:
         label = semantics.BY_NAME[spec.params["semantic_type"]].label

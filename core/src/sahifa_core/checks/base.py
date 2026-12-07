@@ -147,6 +147,11 @@ class Check:
     ) -> tuple[int, int, list[tuple[str, int]]]:
         raise NotImplementedError
 
+    def failing_values(self, spec: CheckSpec, values: list[tuple[str, int]]) -> list[str] | None:
+        """For a check evaluated on grouped values: the values that fail, most frequent first,
+        so that their rows can be found again (spec 030). None when the check cannot say."""
+        return None
+
     def evaluate_profile(self, spec: CheckSpec, ctx: Context) -> tuple[int, int, list[tuple[str, int]]]:
         raise NotImplementedError
 

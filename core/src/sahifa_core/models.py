@@ -255,6 +255,21 @@ class Interval(BaseModel):
     high: float
 
 
+class Explanation(BaseModel):
+    """Where a finding's failing rows cluster (spec 030): the rows with `value` in `column`."""
+
+    column: str
+    value: str | None
+    failed_in_segment: int
+    failed: int
+    rows_in_segment: int
+    rows: int
+    # Share of the failing rows in the segment, and its failure rate against the table's.
+    support: float
+    lift: float
+    text: str
+
+
 class CheckResult(BaseModel):
     spec: CheckSpec
     evaluated: int
@@ -271,6 +286,7 @@ class CheckResult(BaseModel):
     truncated: bool = False
     # Spec 013: examples are fetched for at most `EXAMPLES_PER_ASSET` failing checks per asset.
     examples_skipped: bool = False
+    explanation: Explanation | None = None
 
 
 class Finding(BaseModel):
@@ -291,6 +307,7 @@ class Finding(BaseModel):
     examples: list[ValueCount] = Field(default_factory=list)
     sql: str | None = None
     examples_skipped: bool = False
+    explanation: Explanation | None = None
 
 
 class HealthItem(BaseModel):

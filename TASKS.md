@@ -379,6 +379,28 @@ databases and files, and get in by invitation link; staging serves demos.
         reported on an uneven feed; the sample's size decided whether the check applied; a
         saved check without its settings stopped the scan.
 
+## Sprint 6 — explanations, Tabayyun hand-off
+
+- [x] **S6-1 where failures cluster** — `docs/specs/030-failure-clusters.md` (7 Dec)
+      - One column at a time (MacroBase DIFF of order one): a grouped query per segment
+        column for all findings of a table together, at most 8 per table with findings.
+        Pairs of columns are left out until single columns explain too little.
+      - A segment explains when it has half the failing rows, twice the table's failure
+        rate, five failing rows, and more than chance (one in a thousand over the column's
+        segments). The one with the largest share of the failing rows is named.
+      - Explained are checks with a row predicate and checks on values that can name their
+        failing values (invalid formats, up to 500 distinct). Not yet: foreign keys, uniqueness, duplicates,
+        baselines.
+      - The faulty shop's broken IBANs are French customers' and its orders shipped before
+        ordered are cancelled ones, set after every random draw.
+      - The report carries the explanation; the finding view, the stored findings and the
+        API show it with S6-2.
+      - An independent review before the merge found four faults, all fixed: with more than
+        500 distinct failing values the first 500 by spelling gave a confident, wrong
+        explanation (now none); a failing explanation query discarded the table's results
+        (now it is logged and skipped); missing values were not explained; the probability
+        took seconds on millions of failing rows.
+
 ## Maintenance (nightly runs)
 
 - [x] **CI red on every PR: vulnerable API dependencies and a core test that expired**
@@ -465,6 +487,9 @@ databases and files, and get in by invitation link; staging serves demos.
       - A new test compares the names of all `procrastinate*` functions, indexes and types
         after the migrations with what a fresh install of the pinned version creates: the
         schema is now exactly the released one.
+- [x] **Weekly dependency updates of 7 Dec**: Dependabot PRs #81 (sqlglot 30.38), #82
+      (FastAPI 0.165.1, pydantic-settings 2.16.4) and #83 (web dev updates) merged as they
+      were, all green.
 - [x] **Weekly dependency updates of 30 Nov**: Dependabot PRs #75 (sqlglot 30.35), #76
       (httpx 0.29) and #77 (web minor updates) merged as they were, all green.
 - [x] **Trim `column_measures`** (5 Dec, from spec 024): each scan keeps the measures of the
