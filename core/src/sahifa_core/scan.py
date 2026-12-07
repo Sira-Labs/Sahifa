@@ -17,7 +17,8 @@ from .checks import BY_TYPE, CATALOGUE, Check, Context
 from .checks.base import pct
 from .checks.lifecycle import keeps_saved, reconcile
 from .connectors import Connector, Relation, open_source
-from .errors import SahifaError
+from .errors import SahifaError, UnsafeValueError
+from .explain import Cluster, Segment, clearest, cluster
 from .models import (
     AssetProfile,
     AssetRef,
@@ -26,6 +27,7 @@ from .models import (
     CheckSpec,
     ColumnReport,
     Dimension,
+    Explanation,
     Finding,
     HealthItem,
     LogicalType,
@@ -362,8 +364,128 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
         result = result_of(c, s, n, k, examples, ctx)
         result.examples_skipped = skipped
         out.results.append(result)
+    explain_findings(ctx, kept, out.results, values_cache)
     out.specs = [s for s in out.specs if s.id not in dropped]
     return out
+
+
+# Findings per asset whose failing rows are looked for in segments, and the columns they are
+# split by: one query per column, for all those findings together (spec 030).
+EXPLAINED_PER_ASSET = 10
+SEGMENT_COLUMNS = 8
+SEGMENT_VALUES = 20
+# Failing values of a check on grouped values that are looked up again, most frequent first.
+FAILING_VALUES = 500
+
+
+def segment_columns(ctx: Context) -> list[str]:
+    """The columns whose values split a table into a few segments: few distinct values, known
+    in full, not personal data. Fewest values first."""
+    found = [
+        c
+        for c in ctx.asset.columns
+        if c.logical_type in (LogicalType.TEXT, LogicalType.INTEGER, LogicalType.BOOLEAN)
+        and 2 <= (c.distinct or 0) <= SEGMENT_VALUES
+        and not c.top_truncated
+        and c.semantic_type not in semantics.PERSONAL
+    ]
+    return [c.name for c in sorted(found, key=lambda c: (c.distinct or 0, c.position))[:SEGMENT_COLUMNS]]
+
+
+def _predicates(
+    c: Check, s: CheckSpec, ctx: Context, values_cache: dict[str, list[tuple[str, int]]]
+) -> tuple[str, str] | None:
+    """(the rows the check evaluated, the rows that failed) as SQL, or None for a check whose
+    failing rows cannot be found again in one pass over the sample."""
+    if c.evaluation == "sql" and not c.own_query:
+        try:
+            domain, fail = c.domain(s, ctx), c.fail(s, ctx)
+        except NotImplementedError:
+            return None  # counted another way than row by row (duplicates)
+        return domain, f"({domain}) AND ({fail})"
+    if c.evaluation == "python" and s.column:
+        failing = c.failing_values(s, values_cache.get(s.column, []))
+        if not failing:
+            return None
+        q = ctx.q(s.column)
+        try:
+            listed = ctx.d.literal_list(failing[:FAILING_VALUES])
+        except UnsafeValueError:
+            return None
+        return f"{q} IS NOT NULL", f"{q} IS NOT NULL AND {ctx.d.as_text(q)} IN {listed}"
+    return None
+
+
+def explain_findings(
+    ctx: Context,
+    evaluated: list[tuple[Check, CheckSpec]],
+    results: list[CheckResult],
+    values_cache: dict[str, list[tuple[str, int]]],
+) -> None:
+    """Attach to each finding of the asset the segment its failing rows cluster in, if there is
+    one. Reads the sample once per segment column; an asset without findings costs nothing."""
+    by_id = {r.spec.id: r for r in results}
+    wanted: list[tuple[CheckSpec, str, str]] = []
+    for c, s in evaluated:
+        r = by_id.get(s.id)
+        if r is None or not is_finding(r):
+            continue
+        predicates = _predicates(c, s, ctx, values_cache)
+        if predicates is not None:
+            wanted.append((s, *predicates))
+    wanted.sort(key=lambda w: list(SEVERITY_ORDER).index(w[0].severity))
+    wanted = wanted[:EXPLAINED_PER_ASSET]
+    columns = segment_columns(ctx) if wanted else []
+    found: dict[str, list[Cluster]] = {}
+    for column in columns:
+        about = [w for w in wanted if column != w[0].column and column not in w[0].columns]
+        if not about:
+            continue
+        value = ctx.d.as_text(ctx.q(column))
+        counts = ", ".join(
+            f"{ctx.d.sum_case(failed)}, {ctx.d.sum_case(domain)}" for _s, domain, failed in about
+        )
+        rows = ctx.src.query(
+            ctx.rel.query(f"SELECT {value} AS v, {counts} FROM {ctx.rel.ref} AS s GROUP BY {value}")
+        )
+        for i, (s, _domain, _failed) in enumerate(about):
+            segments = [
+                Segment(
+                    column,
+                    None if row[0] is None else str(row[0]),
+                    int(row[1 + 2 * i] or 0),
+                    int(row[2 + 2 * i] or 0),
+                )
+                for row in rows
+            ]
+            best = cluster(segments)
+            if best is not None:
+                found.setdefault(s.id, []).append(best)
+    for check_id, clusters in found.items():
+        best = clearest(clusters)
+        if best is not None:
+            by_id[check_id].explanation = explanation_of(best)
+
+
+def explanation_of(found: Cluster) -> Explanation:
+    segment = found.segment
+    shown = "no value" if segment.value is None else segment.value[:200]
+    return Explanation(
+        column=segment.column,
+        value=segment.value,
+        failed_in_segment=segment.failed,
+        failed=found.failed,
+        rows_in_segment=segment.rows,
+        rows=found.rows,
+        support=found.support,
+        lift=found.lift,
+        text=(
+            f"{pct(segment.failed, found.failed)} of the failing rows ({segment.failed:,} of "
+            f"{found.failed:,}) have {segment.column} = {shown}; rows with it fail {found.lift:.1f} "
+            f"times as often as the table as a whole ({pct(segment.failed, segment.rows)} against "
+            f"{pct(found.failed, found.rows)})."
+        ),
+    )
 
 
 def grouped_values(ctx: Context, column: str) -> list[tuple[str, int]]:
@@ -444,6 +566,7 @@ def finding_of(r: CheckResult) -> Finding:
         examples=r.examples,
         sql=r.sql,
         examples_skipped=r.examples_skipped,
+        explanation=r.explanation,
     )
 
 

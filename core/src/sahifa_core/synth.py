@@ -92,6 +92,9 @@ MIN_DRIFT_ROWS = 2500
 SHIFT_PAYLOAD_FROM = 2500
 # The drift twin's `products.currency` under its new name.
 SCHEMA_DRIFT_RENAME = "currency_code"
+# Where two of the faulty shop's faults cluster (spec 030).
+CLUSTER_COUNTRY = "FR"
+CLUSTER_STATUS = "cancelled"
 # The events feed covers this many days: enough for a weekly baseline of its rows per day
 # (check 29), about 30 rows a day in the smallest drift shop.
 EVENT_DAYS = 42
@@ -263,6 +266,15 @@ def shop_tables(
             inv[2] = "DE12345"  # malformed VAT ID
         for inv in pick(invoices, 6):
             inv[3] = "twelve"  # number column with text
+        # Two faults come from one place each (spec 030), set after every draw so that the
+        # rows the other faults sit on stay where they were: the broken IBANs are French
+        # customers', and the orders shipped before they were ordered are cancelled ones.
+        for c in customers:
+            if not _iban_ok(str(c[3])):
+                c[5] = CLUSTER_COUNTRY
+        for o in orders:
+            if _dt(o[7]) < _dt(o[6]):
+                o[5] = CLUSTER_STATUS
     tables = [
         Table(
             "customers", ["id", "name", "email", "iban", "city", "country", "phone", "created_at"], customers

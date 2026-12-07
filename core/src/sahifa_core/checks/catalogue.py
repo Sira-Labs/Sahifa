@@ -170,6 +170,10 @@ class SemanticFormat(Check):
         bad = [(v, c) for v, c in values if not validate(v.strip())]
         return sum(c for _, c in values), sum(c for _, c in bad), sorted(bad, key=lambda x: -x[1])[:5]
 
+    def failing_values(self, spec: CheckSpec, values: list[tuple[str, int]]) -> list[str] | None:
+        validate = semantics.BY_NAME[spec.params["semantic_type"]].validate
+        return [v for v, _c in values if not validate(v.strip())]
+
     def summary(self, spec: CheckSpec, n: int, k: int) -> str:
         label = semantics.BY_NAME[spec.params["semantic_type"]].label
         plural = label + ("es" if label.endswith("s") else "s")
