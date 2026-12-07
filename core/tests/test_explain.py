@@ -225,3 +225,30 @@ def test_a_failing_explanation_query_costs_only_the_explanation(
     assert [f.check_id for f in report.findings] == [f.check_id for f in shop_report.findings]
     assert not [f for f in report.findings if f.explanation]
     assert scan_module.SEGMENT_COLUMNS == 8
+
+
+def test_counts_that_differ_from_the_checks_get_no_explanation(
+    shop: Path, shop_report: ScanReport, shop_now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check and explanation are separate statements. When the source changed in between, the
+    segments no longer add up to the finding's failing rows, and nothing is said."""
+    from sahifa_core.connectors.base import Connector
+
+    plain = Connector.query
+
+    def one_more(self: Connector, sql: str) -> list[tuple[object, ...]]:
+        rows = plain(self, sql)
+        if " AS v, SUM(CASE" in sql and rows:
+            first = list(rows[0])
+            for at in range(1, len(first), 2):  # a failing row per check that arrived after it ran
+                first[at] = int(first[at] or 0) + 1
+            rows = [tuple(first), *rows[1:]]
+        return rows
+
+    monkeypatch.setattr(Connector, "query", one_more)
+    report = run_scan(str(shop), ScanOptions(sample_rows=0, now=shop_now))
+    assert [f.check_id for f in report.findings] == [f.check_id for f in shop_report.findings]
+    assert not [f for f in report.findings if f.explanation]
+    for f in shop_report.findings:
+        if f.explanation:
+            assert f.explanation.failed == f.failed

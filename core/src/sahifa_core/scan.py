@@ -467,6 +467,11 @@ def explain_findings(
                 )
                 for row in rows
             ]
+            # The segments must add up to the failing rows the check itself counted. They do not
+            # when the source changed between the two statements (they share no snapshot): an
+            # explanation of other rows than the finding's is worse than none.
+            if sum(segment.failed for segment in segments) != by_id[s.id].failed:
+                continue
             best = cluster(segments)
             if best is not None:
                 found.setdefault(s.id, []).append(best)

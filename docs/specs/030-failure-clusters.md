@@ -59,6 +59,9 @@ the stored findings and the API is S6-2.
 5. **One explanation.** Per column the segment with the largest support; over the columns
    again the largest support, then the largest lift. Rows without a value in the segment
    column are a segment like any other ("no value").
+   The segments of a column must add up to the failing rows the check counted; when they do
+   not (the source changed between the two statements, which share no snapshot), that
+   column explains nothing for that finding.
    A query that fails or runs into the statement timeout costs the explanations of that
    column and is logged (`scan.explanation_skipped`); the asset's checks and findings stand.
 6. **The sentence** names the share and the counts, the column and the value, and both
@@ -113,7 +116,8 @@ Core (`core/tests/test_explain.py`): `test_binomial_tail`,
 `test_only_findings_cost_queries`, `test_a_cluster_in_a_sample_and_under_hostile_names`,
 `test_a_python_checks_failing_values_are_found_again`, `test_missing_values_are_explained`,
 `test_more_failing_values_than_are_looked_up_get_no_explanation`,
-`test_a_failing_explanation_query_costs_only_the_explanation`.
+`test_a_failing_explanation_query_costs_only_the_explanation`,
+`test_counts_that_differ_from_the_checks_get_no_explanation`.
 Postgres (`core/tests/test_postgres.py`): `test_failures_cluster_alike`.
 
 ## Out of scope
