@@ -4,6 +4,7 @@ a scan attaches to its findings."""
 from __future__ import annotations
 
 import csv
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -32,6 +33,10 @@ def test_binomial_tail() -> None:
     assert binomial_tail(5, 5, 0.0) == 0.0 and binomial_tail(5, 5, 1.0) == 1.0
     assert binomial_tail(600, 1000, 0.5) < 1e-9  # no overflow on large counts
     assert binomial_tail(50_000, 100_000, 0.5) == pytest.approx(0.5, abs=0.01)
+    # Far in the tail every term underflows: the sum must still stop at once.
+    started = time.monotonic()
+    assert binomial_tail(5_000_000, 10_000_000, 0.2) == 0.0
+    assert time.monotonic() - started < 0.5
 
 
 def test_a_segment_with_most_failures_and_a_higher_rate_explains() -> None:
@@ -158,3 +163,65 @@ def test_a_python_checks_failing_values_are_found_again(tmp_path: Path, shop_now
     found = finding(report, "sah.semantic_format", "email").explanation
     assert found is not None and (found.column, found.value) == ("channel", "import")
     assert found.failed == 40 and found.failed_in_segment == 40
+
+
+def test_missing_values_are_explained(tmp_path: Path, shop_now: datetime) -> None:
+    """The most common finding: every row without a creation time came through one channel."""
+    rows: list[list[object]] = []
+    for i in range(4000):
+        imported = i % 4 == 0
+        missing = imported and i % 8 == 0
+        rows.append([i, "" if missing else "2026-09-01 10:00:00", "import" if imported else "web"])
+    write_table(tmp_path / "orders.csv", ["id", "created_at", "channel"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=shop_now))
+    found = finding(report, "sah.not_null", "created_at").explanation
+    assert found is not None and (found.column, found.value) == ("channel", "import")
+    assert (found.failed_in_segment, found.failed, found.rows) == (500, 500, 4000)
+    assert found.lift == pytest.approx(4.0)
+
+
+def test_more_failing_values_than_are_looked_up_get_no_explanation(
+    tmp_path: Path, shop_now: datetime
+) -> None:
+    """600 distinct invalid addresses spread evenly over the channels, spelled with their
+    channel. Looking up the first 500 by spelling would find them in the channels that sort
+    first and call that the cause."""
+    channels = ["a-web", "b-shop", "c-import", "d-partner"]
+    rows: list[list[object]] = []
+    for i in range(15_000):
+        channel = channels[i % 4]
+        bad = i % 25 == 0
+        rows.append([i, f"zz {channel} {i:05d} at example" if bad else f"user{i}@example.org", channel])
+    write_table(tmp_path / "people.csv", ["id", "email", "channel"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=shop_now))
+    invalid = finding(report, "sah.semantic_format", "email")
+    assert invalid.failed == 600 and invalid.explanation is None
+    # With fewer of them (the first 400 rows' worth dropped) every failing value is looked up,
+    # and they are spread evenly: still no explanation, now because there is no cluster.
+    write_table(tmp_path / "people.csv", ["id", "email", "channel"], rows[5000:])
+    fewer = finding(
+        run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=shop_now)), "sah.semantic_format", "email"
+    )
+    assert fewer.failed == 400 and fewer.explanation is None
+
+
+def test_a_failing_explanation_query_costs_only_the_explanation(
+    shop: Path, shop_report: ScanReport, shop_now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A timeout in the extra queries leaves every check and finding of the asset as it was."""
+    from sahifa_core import scan as scan_module
+    from sahifa_core.connectors.base import Connector
+    from sahifa_core.errors import SourceError
+
+    plain = Connector.query
+
+    def failing(self: Connector, sql: str) -> list[tuple[object, ...]]:
+        if " AS v, SUM(CASE" in sql:
+            raise SourceError("canceling statement due to statement timeout")
+        return plain(self, sql)
+
+    monkeypatch.setattr(Connector, "query", failing)
+    report = run_scan(str(shop), ScanOptions(sample_rows=0, now=shop_now))
+    assert [f.check_id for f in report.findings] == [f.check_id for f in shop_report.findings]
+    assert not [f for f in report.findings if f.explanation]
+    assert scan_module.SEGMENT_COLUMNS == 8

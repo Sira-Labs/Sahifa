@@ -68,6 +68,10 @@ class NotNull(Check):
     def domain(self, spec: CheckSpec, ctx: Context) -> str:
         return "TRUE"
 
+    def fail(self, spec: CheckSpec, ctx: Context) -> str:
+        # The count below does not need it; splitting the failing rows by segment does (spec 030).
+        return f"{ctx.q(spec.column or '')} IS NULL"
+
     def n_expr(self, spec: CheckSpec, ctx: Context) -> str:
         return "count(*)"
 

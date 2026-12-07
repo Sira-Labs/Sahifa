@@ -65,7 +65,9 @@ def binomial_tail(k: int, n: int, p: float) -> float:
         )
         term = math.exp(log_term)
         total += term
-        if term < total * 1e-15:  # the terms fall off quickly past the mode
+        # Past the mode the terms only fall: stop when one no longer adds anything (also when
+        # it has underflowed to zero, which a comparison with the total alone would miss).
+        if i > n * p and term <= total * 1e-15:
             break
     return min(1.0, total)
 

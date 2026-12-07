@@ -40,8 +40,11 @@ the stored findings and the API is S6-2.
 1. **Which findings.** After an asset's checks are evaluated, the scan looks at its findings
    (checks that score and fail), the most severe first, at most 10 per asset, whose failing
    rows can be found again in one pass over the sample: checks evaluated in SQL with a row
-   predicate, and checks evaluated on grouped values that can name their failing values (the
-   500 most frequent are looked up).
+   predicate (missing values among them), and checks evaluated on grouped values that can
+   name their failing values, when there are at most 500 distinct ones. With more, or when
+   the values were read only in part, there is no explanation: a part of the failing values
+   is the part that sorts first, and a segment that goes with the spelling would be named as
+   the cause.
 2. **Which segments.** The asset's columns with 2 to 20 distinct values, all known to the
    profile, text, integer or boolean, not personal data; the 8 with the fewest values. A check
    is not split by its own column.
@@ -56,6 +59,8 @@ the stored findings and the API is S6-2.
 5. **One explanation.** Per column the segment with the largest support; over the columns
    again the largest support, then the largest lift. Rows without a value in the segment
    column are a segment like any other ("no value").
+   A query that fails or runs into the statement timeout costs the explanations of that
+   column and is logged (`scan.explanation_skipped`); the asset's checks and findings stand.
 6. **The sentence** names the share and the counts, the column and the value, and both
    failure rates. The value is shown as it is: segment columns are not personal data.
 
@@ -74,6 +79,10 @@ the stored findings and the API is S6-2.
 - **Not explained:** checks counted another way than row by row (duplicate rows), checks with
   a query of their own (foreign keys, uniqueness: their failure test is a subquery that would
   run per row here), and checks on the profile (freshness, the baselines of sprint 5).
+- **An independent review before the merge** found four faults in the first version, all
+  fixed: a wrong explanation from the first 500 of more failing values, a failing explanation
+  query discarding the asset's results, missing values left unexplained, and a probability
+  that took seconds on very large counts.
 - **The faulty shop gets two faults that come from one place**: the customers with a broken
   IBAN are French, and the orders shipped before they were ordered are cancelled. Both are
   set after every random draw, so the other faults stay on the rows they were on.
@@ -88,6 +97,8 @@ the stored findings and the API is S6-2.
       produces do not.
 - [x] A cluster is found through a sample, under a column name and a value that would break
       naive SQL, and for a check evaluated on values whose failing value holds a quote.
+- [x] Missing values are explained; more than 500 distinct failing values get no
+      explanation; a failing explanation query leaves the asset's findings as they were.
 - [x] DuckDB and Postgres name the same segments with the same counts.
 - [x] A scan without findings runs no more queries than before; `make lint` and `make test`
       pass.
@@ -100,7 +111,9 @@ Core (`core/tests/test_explain.py`): `test_binomial_tail`,
 `test_a_segment_without_a_value_can_explain`, `test_the_clearest_of_several_columns_is_named`,
 `test_the_faulty_shop_names_where_two_faults_come_from`, `test_the_clean_shop_explains_nothing`,
 `test_only_findings_cost_queries`, `test_a_cluster_in_a_sample_and_under_hostile_names`,
-`test_a_python_checks_failing_values_are_found_again`.
+`test_a_python_checks_failing_values_are_found_again`, `test_missing_values_are_explained`,
+`test_more_failing_values_than_are_looked_up_get_no_explanation`,
+`test_a_failing_explanation_query_costs_only_the_explanation`.
 Postgres (`core/tests/test_postgres.py`): `test_failures_cluster_alike`.
 
 ## Out of scope

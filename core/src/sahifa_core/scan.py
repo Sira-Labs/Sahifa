@@ -374,7 +374,7 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
 EXPLAINED_PER_ASSET = 10
 SEGMENT_COLUMNS = 8
 SEGMENT_VALUES = 20
-# Failing values of a check on grouped values that are looked up again, most frequent first.
+# A check on grouped values is explained when it has at most this many distinct failing values.
 FAILING_VALUES = 500
 
 
@@ -404,12 +404,15 @@ def _predicates(
             return None  # counted another way than row by row (duplicates)
         return domain, f"({domain}) AND ({fail})"
     if c.evaluation == "python" and s.column:
-        failing = c.failing_values(s, values_cache.get(s.column, []))
-        if not failing:
+        values = values_cache.get(s.column, [])
+        failing = c.failing_values(s, values)
+        # All failing values or none: the first few hundred of more are those that sort first,
+        # and a segment that goes with the spelling would be taken for the cause.
+        if not failing or len(failing) > FAILING_VALUES or len(values) >= MAX_GROUPS:
             return None
         q = ctx.q(s.column)
         try:
-            listed = ctx.d.literal_list(failing[:FAILING_VALUES])
+            listed = ctx.d.literal_list(failing)
         except UnsafeValueError:
             return None
         return f"{q} IS NOT NULL", f"{q} IS NOT NULL AND {ctx.d.as_text(q)} IN {listed}"
@@ -445,9 +448,15 @@ def explain_findings(
         counts = ", ".join(
             f"{ctx.d.sum_case(failed)}, {ctx.d.sum_case(domain)}" for _s, domain, failed in about
         )
-        rows = ctx.src.query(
-            ctx.rel.query(f"SELECT {value} AS v, {counts} FROM {ctx.rel.ref} AS s GROUP BY {value}")
-        )
+        try:
+            rows = ctx.src.query(
+                ctx.rel.query(f"SELECT {value} AS v, {counts} FROM {ctx.rel.ref} AS s GROUP BY {value}")
+            )
+        except SahifaError as e:
+            # An explanation is an addition: a query that fails or times out costs that column's
+            # explanations, never the asset's results.
+            log.warning("scan.explanation_skipped %s.%s: %s", ctx.asset.ref.label, column, str(e)[:200])
+            continue
         for i, (s, _domain, _failed) in enumerate(about):
             segments = [
                 Segment(

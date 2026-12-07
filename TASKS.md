@@ -389,12 +389,17 @@ databases and files, and get in by invitation link; staging serves demos.
         rate, five failing rows, and more than chance (one in a thousand over the column's
         segments). The one with the largest share of the failing rows is named.
       - Explained are checks with a row predicate and checks on values that can name their
-        failing values (invalid formats). Not yet: foreign keys, uniqueness, duplicates,
+        failing values (invalid formats, up to 500 distinct). Not yet: foreign keys, uniqueness, duplicates,
         baselines.
       - The faulty shop's broken IBANs are French customers' and its orders shipped before
         ordered are cancelled ones, set after every random draw.
       - The report carries the explanation; the finding view, the stored findings and the
         API show it with S6-2.
+      - An independent review before the merge found four faults, all fixed: with more than
+        500 distinct failing values the first 500 by spelling gave a confident, wrong
+        explanation (now none); a failing explanation query discarded the table's results
+        (now it is logged and skipped); missing values were not explained; the probability
+        took seconds on millions of failing rows.
 
 ## Maintenance (nightly runs)
 
