@@ -31,7 +31,7 @@ from ..schemas import (
     Page,
 )
 from ..services import audit
-from ..services.findings import SEVERITIES, TRANSITIONS
+from ..services.findings import SEVERITIES, TRANSITIONS, explanation_of
 from .checks import title_of
 
 router = APIRouter(prefix="/api/findings", tags=["findings"])
@@ -92,6 +92,7 @@ def _out(f: Finding, c: Check, a: Asset, latest: FindingOccurrence | None) -> Fi
             low=latest.low,
             high=latest.high,
             dimension=latest.dimension,
+            explanation=explanation_of(latest.evidence),  # type: ignore[arg-type]
         ),
     )
 
@@ -223,6 +224,7 @@ async def get_finding(
                 examples=list(o.evidence.get("examples", [])),
                 sql=o.evidence.get("sql"),
                 next_step=o.next_step,
+                explanation=explanation_of(o.evidence),  # type: ignore[arg-type]
             )
             for o, s in occurrences
         ],

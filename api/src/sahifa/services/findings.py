@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from pydantic import ValidationError
 from sahifa_core.checks import BY_TYPE
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
@@ -20,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.models import Check, Finding, FindingEvent, FindingOccurrence
+from ..schemas import ExplanationOut
 from .checks import SCANNER, label_of
 
 # action → (allowed from, to); spec 009.
@@ -74,6 +76,8 @@ def occurrence_of(scan_id: uuid.UUID, f: dict[str, Any], finding_id: uuid.UUID |
             "sql": f.get("sql"),
             # Spec 013: past the per-asset cap, a failing check gets no example query.
             "examples_skipped": bool(f.get("examples_skipped")),
+            # Spec 031: where the failing rows cluster, as the scan found it; absent when not.
+            **({"explanation": f["explanation"]} if f.get("explanation") else {}),
         },
     )
 
@@ -246,3 +250,28 @@ async def record_findings(
             db.add(_event(f, "auto_resolved", before))
     await db.flush()
     return out
+
+
+def explanation_of(evidence: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The explanation stored with an occurrence's evidence, or None: for an occurrence from
+    before spec 031, a finding without a cluster, or a stored object that is not a whole
+    explanation (a field missing, of another type, or a count that cannot be). Nothing is
+    shown in part, and no stored row can fail the route that lists it."""
+    stored = (evidence or {}).get("explanation")
+    if not isinstance(stored, dict):
+        return None
+    metrics: dict[str, float] = {}
+    for name in ("support", "lift"):
+        number = stored.get(name)
+        # A whole-number metric arrives from JSON as an integer; text or a boolean is no number.
+        if isinstance(number, bool) or not isinstance(number, int | float):
+            return None
+        try:
+            metrics[name] = float(number)
+        except OverflowError:
+            return None
+    try:
+        found = ExplanationOut.model_validate({**stored, **metrics})
+    except ValidationError:
+        return None
+    return found.model_dump()

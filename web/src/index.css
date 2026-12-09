@@ -1126,6 +1126,16 @@ summary {
   font-style: italic;
   color: var(--muted);
 }
+.explanation {
+  display: grid;
+  gap: 6px;
+  border-left: 3px solid var(--line);
+  padding-left: 12px;
+  min-width: 0;
+}
+.explanation .value {
+  overflow-wrap: anywhere;
+}
 .next-step {
   border-left: 3px solid var(--accent);
   padding-left: 12px;

@@ -251,6 +251,22 @@ export type CheckResult = {
   examples_skipped?: boolean;
 };
 
+/** Where a finding's failing rows cluster (spec 030): the rows with `value` in `column`.
+ * `support` is their share of the failing rows, `lift` their failure rate against the table's. */
+export type Explanation = {
+  column: string;
+  value: string | null;
+  /** The scan kept the first characters of a long value: `value` is that part. */
+  value_truncated?: boolean;
+  failed_in_segment: number;
+  failed: number;
+  rows_in_segment: number;
+  rows: number;
+  support: number;
+  lift: number;
+  text: string;
+};
+
 export type Finding = {
   /** Present on rows from `GET /api/scans/{id}/findings`. */
   id?: string;
@@ -275,6 +291,7 @@ export type Finding = {
   sql: string | null;
   /** Spec 013: no example query, past the per-table cap of failing checks. */
   examples_skipped?: boolean;
+  explanation?: Explanation | null;
 };
 
 export type HealthItem = { type: string; asset: string; column: string | null; summary: string };
@@ -409,6 +426,7 @@ export type StoredFinding = InWorkspace & {
     low: number;
     high: number;
     dimension: Dimension;
+    explanation?: Explanation | null;
   } | null;
 };
 
@@ -425,6 +443,7 @@ export type FindingOccurrence = {
   examples: ValueCount[];
   sql: string | null;
   next_step: string;
+  explanation?: Explanation | null;
 };
 
 export type FindingEvent = {

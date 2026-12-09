@@ -37,6 +37,8 @@ def pretty(report: dict) -> str:  # type: ignore[type-arg]
     lines.append("")
     for f in report["findings"]:
         lines.append(f"{SEV_MARK[f['severity']]} {f['severity']:<8} {f['summary']}  ({f['check_type']})")
+        if f.get("explanation"):
+            lines.append(f"{'':<11}{f['explanation']['text']}")
     if not report["findings"]:
         lines.append("No findings from active checks.")
     for h in report["health"]:
