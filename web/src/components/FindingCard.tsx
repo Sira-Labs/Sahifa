@@ -3,6 +3,7 @@ import { assetColumn, formatCount, formatFailedShare, titleCase } from "../forma
 import type { Finding } from "../types";
 import { SeverityChip, StatusChip } from "./Chips";
 import { Examples } from "./Examples";
+import { ExplanationNote } from "./ExplanationNote";
 import { SqlBlock } from "./SqlBlock";
 
 /** One finding: what is wrong, where, how much (failed of evaluated with the interval), example
@@ -42,6 +43,7 @@ export function FindingCard({ finding, scanId }: { finding: Finding; scanId: str
           </dd>
         </div>
       </dl>
+      <ExplanationNote explanation={finding.explanation} />
       <Examples items={finding.examples} skipped={finding.examples_skipped} />
       {finding.sql && <SqlBlock sql={finding.sql} />}
       {finding.next_step && (

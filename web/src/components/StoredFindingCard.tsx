@@ -8,6 +8,7 @@ import type { FindingAction, FindingChange, FindingEvent, FindingStatus, StoredF
 import { VIEWER_REASON, allows } from "../workspace";
 import { SeverityChip, StatusChip } from "./Chips";
 import { Examples } from "./Examples";
+import { ExplanationNote } from "./ExplanationNote";
 import { SqlBlock } from "./SqlBlock";
 
 export const NOTE_MAX = 1000;
@@ -110,6 +111,7 @@ function FindingHistory({ id }: { id: string }) {
                   </span>
                 </p>
                 <p className="break-anywhere">{o.summary}</p>
+                <ExplanationNote explanation={o.explanation} />
                 <Examples items={o.examples} />
                 {o.sql && <SqlBlock sql={o.sql} />}
                 {o.next_step && (
@@ -250,6 +252,7 @@ export function StoredFindingCard({
           </div>
         )}
       </dl>
+      <ExplanationNote explanation={finding.latest?.explanation} />
 
       {muting ? (
         <form className="action-form stack-sm" aria-label="Mute this finding" onSubmit={submitMute}>

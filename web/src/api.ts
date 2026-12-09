@@ -10,6 +10,7 @@ import type {
   Connection,
   ConnectionCreate,
   ConnectionTest,
+  Explanation,
   Finding,
   FindingAction,
   FindingChange,
@@ -213,6 +214,7 @@ type RawFinding = Partial<Finding> & {
     check_id?: string;
     title?: string;
     examples_skipped?: boolean;
+    explanation?: Explanation | null;
   } | null;
 };
 
@@ -242,6 +244,7 @@ export function normalizeFinding(raw: RawFinding): Finding {
     examples: raw.examples ?? evidence.examples ?? [],
     sql: raw.sql ?? evidence.sql ?? null,
     examples_skipped: raw.examples_skipped ?? evidence.examples_skipped ?? false,
+    explanation: raw.explanation ?? evidence.explanation ?? null,
   };
 }
 
