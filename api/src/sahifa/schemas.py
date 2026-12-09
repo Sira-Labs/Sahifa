@@ -233,6 +233,8 @@ class ExplanationOut(BaseModel):
     support: float = Field(ge=0, le=1, allow_inf_nan=False)
     lift: float = Field(ge=0, allow_inf_nan=False)
     text: str
+    # The scan keeps the first characters of a long value; then `value` is that part.
+    value_truncated: bool = False
 
 
 class FindingLatest(BaseModel):

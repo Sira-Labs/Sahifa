@@ -33,7 +33,8 @@ the report's JSON.
 | `GET /api/findings/{id}` | each of `occurrences_list` |
 | `GET /api/scans/{id}/report` | each finding and check result, since spec 030 |
 
-Fields: `column`, `value` (null for the rows without a value), `failed_in_segment`, `failed`,
+Fields: `column`, `value` (null for the rows without a value), `value_truncated` (the scan
+kept the first 200 characters of a longer value), `failed_in_segment`, `failed`,
 `rows_in_segment`, `rows`, `support`, `lift`, `text`. Stored in the occurrence's `evidence`
 under `explanation`, when the scan found one. No migration.
 
@@ -64,7 +65,7 @@ rows have `country = FR`.", and two facts: **Support** "92.0 % · 23 of 25 faili
    rendered as text, never as HTML, and breaks anywhere so a long value does not widen the
    card. Lift has one decimal below ten and none from ten on.
    The scan keeps the first 200 characters of a segment's value; its sentence shows the
-   value without line breaks and control characters, marks a value that was cut with "…",
+   value without line breaks and control characters, marks a value that was cut with "…" (as the page does, from `value_truncated`),
    and names empty text as such.
 5. **Access** is the finding's: whoever may read the finding reads its explanation. Evidence
    is not logged (spec 009), and the explanation is part of it.

@@ -256,6 +256,8 @@ export type CheckResult = {
 export type Explanation = {
   column: string;
   value: string | null;
+  /** The scan kept the first characters of a long value: `value` is that part. */
+  value_truncated?: boolean;
   failed_in_segment: number;
   failed: number;
   rows_in_segment: number;

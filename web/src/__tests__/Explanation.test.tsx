@@ -56,6 +56,14 @@ describe("where failing rows cluster (spec 031)", () => {
     expect(document.body.textContent).not.toMatch(/NaN|Infinity/);
   });
 
+  it("marks a value the scan cut, and no other", () => {
+    const { unmount } = render(<ExplanationNote explanation={{ ...EXPLANATION, value: "x".repeat(200), value_truncated: true }} />);
+    expect(screen.getByText(`country = ${"x".repeat(200)}…`)).toBeTruthy();
+    unmount();
+    render(<ExplanationNote explanation={{ ...EXPLANATION, value: "x".repeat(200), value_truncated: false }} />);
+    expect(screen.getByText(`country = ${"x".repeat(200)}`)).toBeTruthy();
+  });
+
   it("shows nothing for a finding without an explanation", () => {
     const { container } = render(
       <>

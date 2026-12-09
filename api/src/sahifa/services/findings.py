@@ -260,11 +260,18 @@ def explanation_of(evidence: dict[str, Any] | None) -> dict[str, Any] | None:
     stored = (evidence or {}).get("explanation")
     if not isinstance(stored, dict):
         return None
+    metrics: dict[str, float] = {}
+    for name in ("support", "lift"):
+        number = stored.get(name)
+        # A whole-number metric arrives from JSON as an integer; text or a boolean is no number.
+        if isinstance(number, bool) or not isinstance(number, int | float):
+            return None
+        try:
+            metrics[name] = float(number)
+        except OverflowError:
+            return None
     try:
-        # Whole numbers arrive from JSON as integers; a float for a count is not one.
-        found = ExplanationOut.model_validate(
-            {**stored, "support": float(stored["support"]), "lift": float(stored["lift"])}
-        )
-    except (ValidationError, KeyError, TypeError, ValueError):
+        found = ExplanationOut.model_validate({**stored, **metrics})
+    except ValidationError:
         return None
     return found.model_dump()

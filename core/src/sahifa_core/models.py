@@ -260,6 +260,8 @@ class Explanation(BaseModel):
 
     column: str
     value: str | None
+    # A long value is kept in part; then `value` is its first characters.
+    value_truncated: bool = False
     failed_in_segment: int
     failed: int
     rows_in_segment: int

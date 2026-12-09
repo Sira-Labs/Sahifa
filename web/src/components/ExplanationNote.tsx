@@ -25,6 +25,7 @@ export function ExplanationNote({ explanation }: { explanation: Explanation | nu
         <strong className="num">{formatPercent(e.support)}</strong> of the failing rows have{" "}
         <code className="value">
           {e.column} = {segmentValue(e.value)}
+          {e.value_truncated ? "…" : ""}
         </code>
         .
       </p>

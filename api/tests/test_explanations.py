@@ -57,19 +57,21 @@ def test_the_explanation_is_stored_with_the_occurrence_when_there_is_one() -> No
     scan_id = uuid.uuid4()
     with_one = occurrence_of(scan_id, core_finding(explanation=EXPLANATION), None)
     assert with_one.evidence["explanation"] == EXPLANATION
-    assert explanation_of(with_one.evidence) == EXPLANATION
+    assert explanation_of(with_one.evidence) == {**EXPLANATION, "value_truncated": False}
     for absent in (core_finding(), core_finding(explanation=None)):
         assert "explanation" not in occurrence_of(scan_id, absent, None).evidence
 
 
 def test_a_stored_explanation_that_is_not_whole_is_left_out() -> None:
-    assert set(EXPLANATION) == set(ExplanationOut.model_fields)
+    assert set(EXPLANATION) | {"value_truncated"} == set(ExplanationOut.model_fields)
     assert explanation_of(None) is None and explanation_of({}) is None
     assert explanation_of({"explanation": "country = FR"}) is None
     partial = {k: v for k, v in EXPLANATION.items() if k != "lift"}
     assert explanation_of({"explanation": partial}) is None
     extra = {**EXPLANATION, "note": "ignored"}
-    assert explanation_of({"explanation": extra}) == EXPLANATION
+    assert explanation_of({"explanation": extra}) == {**EXPLANATION, "value_truncated": False}
+    cut = {**EXPLANATION, "value_truncated": True}
+    assert explanation_of({"explanation": cut}) == cut
     assert explanation_of({"explanation": {**EXPLANATION, "value": None}})["value"] is None  # type: ignore[index]
     # A whole-number lift comes back from JSON as an integer.
     assert explanation_of({"explanation": {**EXPLANATION, "lift": 6, "support": 1}})["lift"] == 6.0  # type: ignore[index]
@@ -89,6 +91,11 @@ def test_a_stored_explanation_that_is_not_whole_is_left_out() -> None:
         {"failed": 0},
         {"failed_in_segment": -1},
         {"lift": float("inf")},
+        {"support": True},
+        {"support": "0.92"},
+        {"lift": "6"},
+        {"lift": 10**400},
+        {"value_truncated": "yes"},
         {"column": None},
     ],
 )
