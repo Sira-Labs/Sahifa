@@ -401,6 +401,16 @@ databases and files, and get in by invitation link; staging serves demos.
         (now it is logged and skipped); missing values were not explained; the probability
         took seconds on millions of failing rows.
 
+- [x] **S6-2 explanations where findings are read** — `docs/specs/031-explanations-shown.md`
+      (9 Dec)
+      - Stored in the occurrence's evidence, like examples and SQL: no migration, and old
+        occurrences simply have none.
+      - A finding across scans shows its latest occurrence's explanation on the card and each
+        occurrence's own in the history; a cluster can move between scans.
+      - The page rebuilds sentence and facts from the numbers; the stored sentence serves the
+        command line and readers of the JSON.
+      - A stored explanation that lacks a field is treated as none.
+
 ## Maintenance (nightly runs)
 
 - [x] **CI red on every PR: vulnerable API dependencies and a core test that expired**

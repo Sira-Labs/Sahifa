@@ -10,7 +10,10 @@ All notable changes to this project are documented here. The format follows
 - **Where failing rows cluster** (spec 030). When most failing rows of a finding have one
   value in another column, and rows with that value fail at least twice as often as the
   table, the scan report says so: "100 % of the failing rows (10 of 10) have country = FR".
-  The finding pages show it with the next update.
+  A finding shows it under its summary with the share of the failing rows in the segment
+  (support) and how much more often its rows fail (lift): on a scan's findings, on the
+  finding across scans and each of its occurrences, in the API (`explanation`) and in the
+  summary `sahifa scan` prints (spec 031).
 - **A check for days with rows missing** (`sah.volume_trend`, spec 029). For a table with a
   feed timestamp, each scan counts the rows per day and compares the last complete day with
   the same weekday of the weeks before. Approve the check and a day with fewer rows than the

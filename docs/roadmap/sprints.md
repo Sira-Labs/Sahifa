@@ -192,7 +192,7 @@ Goal: every finding says where its failing rows cluster.
 | ID | Story | Prio | Done when |
 |---|---|---|---|
 | S6-1 | Where failures cluster: MacroBase DIFF and Data X-Ray style explanations over the asset's columns | M | a finding in the faulty shop names the segment it comes from (e.g. "92 % of invalid IBANs have country = FR") ✅ spec 030 (one column at a time; shown in the views with S6-2) |
-| S6-2 | Explanations in the finding view, the report and the API | M | the explanation shows with its support and lift |
+| S6-2 | Explanations in the finding view, the report and the API | M | the explanation shows with its support and lift ✅ spec 031 |
 | S6-3 | Time-series hand-off to `tabayyun_core` for time-series candidates (ADR-0011) | S | a time-series candidate opens in Tabayyun with its series |
 
 ## Sprint 7 — more sources and contracts (R2)
