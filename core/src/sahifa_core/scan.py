@@ -490,6 +490,8 @@ def explanation_of(found: Cluster) -> Explanation:
     value = None if segment.value is None else segment.value[:SEGMENT_VALUE_SHOWN]
     printable = "".join(ch if ch.isprintable() else " " for ch in value or "")
     shown = "no value" if value is None else printable if printable.strip() else "empty text"
+    if segment.value is not None and len(segment.value) > SEGMENT_VALUE_SHOWN:
+        shown += "…"  # the sentence must not pass a part off as the whole value
     return Explanation(
         column=segment.column,
         value=value,

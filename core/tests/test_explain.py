@@ -263,6 +263,8 @@ def test_a_long_or_unprintable_value_is_kept_short_and_on_one_line() -> None:
 
     long = explained("x" * 5000)
     assert long.value == "x" * SEGMENT_VALUE_SHOWN and len(long.text) < SEGMENT_VALUE_SHOWN + 250
+    assert f"note = {'x' * SEGMENT_VALUE_SHOWN}…;" in long.text  # marked as cut
+    assert "…" not in explained("x" * SEGMENT_VALUE_SHOWN).text
     broken = explained("line one\nline two\x1b[31m")
     assert broken.value == "line one\nline two\x1b[31m"  # the value as it is, for the page
     assert (

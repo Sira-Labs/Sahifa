@@ -64,7 +64,8 @@ rows have `country = FR`.", and two facts: **Support** "92.0 % · 23 of 25 faili
    rendered as text, never as HTML, and breaks anywhere so a long value does not widen the
    card. Lift has one decimal below ten and none from ten on.
    The scan keeps the first 200 characters of a segment's value; its sentence shows the
-   value without line breaks and control characters, and names empty text as such.
+   value without line breaks and control characters, marks a value that was cut with "…",
+   and names empty text as such.
 5. **Access** is the finding's: whoever may read the finding reads its explanation. Evidence
    is not logged (spec 009), and the explanation is part of it.
 
