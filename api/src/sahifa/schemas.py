@@ -217,6 +217,22 @@ class FindingAsset(BaseModel):
     connection_id: uuid.UUID
 
 
+class ExplanationOut(BaseModel):
+    """Where a finding's failing rows cluster (specs 030 and 031): the rows with `value` in
+    `column`. `support` is their share of the failing rows, `lift` their failure rate against
+    the table's."""
+
+    column: str
+    value: str | None
+    failed_in_segment: int
+    failed: int
+    rows_in_segment: int
+    rows: int
+    support: float
+    lift: float
+    text: str
+
+
 class FindingLatest(BaseModel):
     """The finding's most recent occurrence."""
 
@@ -228,6 +244,7 @@ class FindingLatest(BaseModel):
     low: float
     high: float
     dimension: str
+    explanation: ExplanationOut | None = None
 
 
 class FindingOut(InWorkspace):
@@ -256,6 +273,7 @@ class OccurrenceOut(BaseModel):
     examples: list[dict[str, Any]]
     sql: str | None
     next_step: str
+    explanation: ExplanationOut | None = None
 
 
 class FindingEventOut(BaseModel):

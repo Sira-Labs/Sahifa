@@ -25,6 +25,7 @@ from ..jobs import start_scan
 from ..logging import get_logger
 from ..schemas import DemoScanIn, Items, Page, ScanIn, ScanOut, ScanScore
 from ..services import audit
+from ..services.findings import explanation_of
 from ..services.uploads import clean_file_name, content_matches
 from ..settings import Settings
 
@@ -340,6 +341,7 @@ async def list_findings(
                 "examples": f.evidence.get("examples", []),
                 "sql": f.evidence.get("sql"),
                 "examples_skipped": bool(f.evidence.get("examples_skipped")),
+                "explanation": explanation_of(f.evidence),
             }
             for f, finding_status in rows
         ]

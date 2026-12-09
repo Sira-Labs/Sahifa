@@ -74,6 +74,8 @@ def occurrence_of(scan_id: uuid.UUID, f: dict[str, Any], finding_id: uuid.UUID |
             "sql": f.get("sql"),
             # Spec 013: past the per-asset cap, a failing check gets no example query.
             "examples_skipped": bool(f.get("examples_skipped")),
+            # Spec 031: where the failing rows cluster, as the scan found it; absent when not.
+            **({"explanation": f["explanation"]} if f.get("explanation") else {}),
         },
     )
 
@@ -246,3 +248,25 @@ async def record_findings(
             db.add(_event(f, "auto_resolved", before))
     await db.flush()
     return out
+
+
+EXPLANATION_FIELDS = (
+    "column",
+    "value",
+    "failed_in_segment",
+    "failed",
+    "rows_in_segment",
+    "rows",
+    "support",
+    "lift",
+    "text",
+)
+
+
+def explanation_of(evidence: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The explanation stored with an occurrence's evidence, or None: for an occurrence from
+    before spec 031, a finding without a cluster, or a stored object that lacks a field."""
+    stored = (evidence or {}).get("explanation")
+    if not isinstance(stored, dict) or any(name not in stored for name in EXPLANATION_FIELDS):
+        return None
+    return {name: stored[name] for name in EXPLANATION_FIELDS}
