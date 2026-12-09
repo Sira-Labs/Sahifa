@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from pydantic import ValidationError
 from sahifa_core.checks import BY_TYPE
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
@@ -20,6 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db.models import Check, Finding, FindingEvent, FindingOccurrence
+from ..schemas import ExplanationOut
 from .checks import SCANNER, label_of
 
 # action → (allowed from, to); spec 009.
@@ -250,23 +252,19 @@ async def record_findings(
     return out
 
 
-EXPLANATION_FIELDS = (
-    "column",
-    "value",
-    "failed_in_segment",
-    "failed",
-    "rows_in_segment",
-    "rows",
-    "support",
-    "lift",
-    "text",
-)
-
-
 def explanation_of(evidence: dict[str, Any] | None) -> dict[str, Any] | None:
     """The explanation stored with an occurrence's evidence, or None: for an occurrence from
-    before spec 031, a finding without a cluster, or a stored object that lacks a field."""
+    before spec 031, a finding without a cluster, or a stored object that is not a whole
+    explanation (a field missing, of another type, or a count that cannot be). Nothing is
+    shown in part, and no stored row can fail the route that lists it."""
     stored = (evidence or {}).get("explanation")
-    if not isinstance(stored, dict) or any(name not in stored for name in EXPLANATION_FIELDS):
+    if not isinstance(stored, dict):
         return None
-    return {name: stored[name] for name in EXPLANATION_FIELDS}
+    try:
+        # Whole numbers arrive from JSON as integers; a float for a count is not one.
+        found = ExplanationOut.model_validate(
+            {**stored, "support": float(stored["support"]), "lift": float(stored["lift"])}
+        )
+    except (ValidationError, KeyError, TypeError, ValueError):
+        return None
+    return found.model_dump()

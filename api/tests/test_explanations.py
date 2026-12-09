@@ -11,7 +11,8 @@ from httpx import AsyncClient
 from sahifa_core.synth import CLUSTER_COUNTRY, write_shop
 from sqlalchemy.engine import Engine
 
-from sahifa.services.findings import EXPLANATION_FIELDS, explanation_of, occurrence_of
+from sahifa.schemas import ExplanationOut
+from sahifa.services.findings import explanation_of, occurrence_of
 
 from .conftest import needs_db
 from .test_checks import asset_id, connect, scan, sql
@@ -61,8 +62,8 @@ def test_the_explanation_is_stored_with_the_occurrence_when_there_is_one() -> No
         assert "explanation" not in occurrence_of(scan_id, absent, None).evidence
 
 
-def test_a_stored_explanation_that_lacks_a_field_is_left_out() -> None:
-    assert set(EXPLANATION) == set(EXPLANATION_FIELDS)
+def test_a_stored_explanation_that_is_not_whole_is_left_out() -> None:
+    assert set(EXPLANATION) == set(ExplanationOut.model_fields)
     assert explanation_of(None) is None and explanation_of({}) is None
     assert explanation_of({"explanation": "country = FR"}) is None
     partial = {k: v for k, v in EXPLANATION.items() if k != "lift"}
@@ -70,6 +71,30 @@ def test_a_stored_explanation_that_lacks_a_field_is_left_out() -> None:
     extra = {**EXPLANATION, "note": "ignored"}
     assert explanation_of({"explanation": extra}) == EXPLANATION
     assert explanation_of({"explanation": {**EXPLANATION, "value": None}})["value"] is None  # type: ignore[index]
+    # A whole-number lift comes back from JSON as an integer.
+    assert explanation_of({"explanation": {**EXPLANATION, "lift": 6, "support": 1}})["lift"] == 6.0  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"lift": None},
+        {"text": None},
+        {"value": 5},
+        {"rows": 1000.5},
+        {"support": "x"},
+        {"support": 1.5},
+        {"rows_in_segment": 0},
+        {"rows": 0},
+        {"failed": 0},
+        {"failed_in_segment": -1},
+        {"lift": float("inf")},
+        {"column": None},
+    ],
+)
+def test_a_stored_explanation_of_the_wrong_kind_is_left_out(broken: dict[str, Any]) -> None:
+    """Such a row must not fail the route that lists it, nor put a division by zero on a page."""
+    assert explanation_of({"explanation": {**EXPLANATION, **broken}}) is None
 
 
 @needs_db

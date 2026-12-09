@@ -57,10 +57,14 @@ rows have `country = FR`.", and two facts: **Support** "92.0 % · 23 of 25 faili
    latest occurrence on the card and each occurrence's own in the history: the cluster of
    last week's failing rows need not be this week's.
 3. **Older occurrences** (from before this change) have none and show none. A stored object
-   that lacks one of the fields is treated as none, not shown in part.
+   that is not a whole explanation (a field missing or of another type, a count of zero
+   where there must be rows) is treated as none on every route: nothing is shown in part,
+   and no stored row can fail the route that lists it.
 4. **Rendering.** The value is text from a column that is not personal data (spec 030); it is
    rendered as text, never as HTML, and breaks anywhere so a long value does not widen the
    card. Lift has one decimal below ten and none from ten on.
+   The scan keeps the first 200 characters of a segment's value; its sentence shows the
+   value without line breaks and control characters, and names empty text as such.
 5. **Access** is the finding's: whoever may read the finding reads its explanation. Evidence
    is not logged (spec 009), and the explanation is part of it.
 
@@ -89,11 +93,13 @@ rows have `country = FR`.", and two facts: **Support** "92.0 % · 23 of 25 faili
 ## Test cases
 
 API (`api/tests/test_explanations.py`): `test_the_explanation_is_stored_with_the_occurrence_when_there_is_one`,
-`test_a_stored_explanation_that_lacks_a_field_is_left_out`, `test_explanations_through_the_api`.
+`test_a_stored_explanation_that_is_not_whole_is_left_out`,
+`test_a_stored_explanation_of_the_wrong_kind_is_left_out`, `test_explanations_through_the_api`.
 Web (`web/src/__tests__/Explanation.test.tsx`): the lift's format, the note's sentence and
 facts, the segment without a value and a value with markup, nothing without an explanation,
 both shapes of a finding row, the scan's findings page, the stored finding with its history.
-Core (`core/tests/test_cli.py`): `test_pretty_names_where_failing_rows_cluster`.
+Core (`core/tests/test_cli.py`): `test_pretty_names_where_failing_rows_cluster`;
+(`core/tests/test_explain.py`): `test_a_long_or_unprintable_value_is_kept_short_and_on_one_line`.
 
 ## Out of scope
 

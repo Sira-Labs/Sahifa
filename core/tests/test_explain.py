@@ -252,3 +252,24 @@ def test_counts_that_differ_from_the_checks_get_no_explanation(
     for f in shop_report.findings:
         if f.explanation:
             assert f.explanation.failed == f.failed
+
+
+def test_a_long_or_unprintable_value_is_kept_short_and_on_one_line() -> None:
+    from sahifa_core.explain import Cluster
+    from sahifa_core.scan import SEGMENT_VALUE_SHOWN, explanation_of
+
+    def explained(value: str | None):  # type: ignore[no-untyped-def]
+        return explanation_of(Cluster(Segment("note", value, 40, 100), failed=50, rows=1000))
+
+    long = explained("x" * 5000)
+    assert long.value == "x" * SEGMENT_VALUE_SHOWN and len(long.text) < SEGMENT_VALUE_SHOWN + 250
+    broken = explained("line one\nline two\x1b[31m")
+    assert broken.value == "line one\nline two\x1b[31m"  # the value as it is, for the page
+    assert (
+        "\n" not in broken.text
+        and "\x1b" not in broken.text
+        and "note = line one line two [31m;" in broken.text
+    )
+    assert "have note = empty text;" in explained("").text and explained("").value == ""
+    assert "have note = empty text;" in explained("   ").text
+    assert "have note = no value;" in explained(None).text and explained(None).value is None

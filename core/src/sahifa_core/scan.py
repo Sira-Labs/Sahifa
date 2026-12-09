@@ -374,6 +374,8 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
 EXPLAINED_PER_ASSET = 10
 SEGMENT_COLUMNS = 8
 SEGMENT_VALUES = 20
+# Characters of a segment's value that are kept in the report.
+SEGMENT_VALUE_SHOWN = 200
 # A check on grouped values is explained when it has at most this many distinct failing values.
 FAILING_VALUES = 500
 
@@ -483,10 +485,14 @@ def explain_findings(
 
 def explanation_of(found: Cluster) -> Explanation:
     segment = found.segment
-    shown = "no value" if segment.value is None else segment.value[:200]
+    # The value is kept and shown up to a length, and in the sentence without characters that
+    # would break a line or reach a terminal as control codes.
+    value = None if segment.value is None else segment.value[:SEGMENT_VALUE_SHOWN]
+    printable = "".join(ch if ch.isprintable() else " " for ch in value or "")
+    shown = "no value" if value is None else printable if printable.strip() else "empty text"
     return Explanation(
         column=segment.column,
-        value=segment.value,
+        value=value,
         failed_in_segment=segment.failed,
         failed=found.failed,
         rows_in_segment=segment.rows,

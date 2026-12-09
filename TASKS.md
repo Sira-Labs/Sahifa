@@ -409,7 +409,10 @@ databases and files, and get in by invitation link; staging serves demos.
         occurrence's own in the history; a cluster can move between scans.
       - The page rebuilds sentence and facts from the numbers; the stored sentence serves the
         command line and readers of the JSON.
-      - A stored explanation that lacks a field is treated as none.
+      - A stored explanation that is not whole (a field missing or of another type, a zero
+        count) is treated as none on every route. An independent review before the merge
+        asked for that, and for the segment's value to be kept to 200 characters and shown
+        without control characters.
 
 ## Maintenance (nightly runs)
 

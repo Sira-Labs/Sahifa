@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Generic, Literal, TypeVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sahifa_core.models import SourceAccess
 
 T = TypeVar("T")
@@ -222,14 +222,16 @@ class ExplanationOut(BaseModel):
     `column`. `support` is their share of the failing rows, `lift` their failure rate against
     the table's."""
 
+    model_config = ConfigDict(strict=True)
+
     column: str
     value: str | None
-    failed_in_segment: int
-    failed: int
-    rows_in_segment: int
-    rows: int
-    support: float
-    lift: float
+    failed_in_segment: int = Field(ge=0)
+    failed: int = Field(gt=0)
+    rows_in_segment: int = Field(gt=0)
+    rows: int = Field(gt=0)
+    support: float = Field(ge=0, le=1, allow_inf_nan=False)
+    lift: float = Field(ge=0, allow_inf_nan=False)
     text: str
 
 

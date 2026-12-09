@@ -2,7 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { normalizeFinding } from "../api";
-import { ExplanationNote, formatLift } from "../components/ExplanationNote";
+import { ExplanationNote, formatLift, segmentValue } from "../components/ExplanationNote";
 import type { Explanation, StoredFinding } from "../types";
 import { SCAN_ID, makeFinding, makeReport, renderApp, stubFetch } from "./helpers";
 
@@ -43,6 +43,17 @@ describe("where failing rows cluster (spec 031)", () => {
     render(<ExplanationNote explanation={{ ...EXPLANATION, value: "<img src=x onerror=alert(1)>" }} />);
     expect(screen.getByText("country = <img src=x onerror=alert(1)>")).toBeTruthy();
     expect(document.querySelector("img")).toBeNull();
+  });
+
+  it("names empty text, and leaves the rates out when a count is missing", () => {
+    expect(segmentValue("")).toBe("empty text");
+    expect(segmentValue("  ")).toBe("empty text");
+    expect(segmentValue(null)).toBe("no value");
+    expect(segmentValue("FR")).toBe("FR");
+    render(<ExplanationNote explanation={{ ...EXPLANATION, rows_in_segment: 0 }} />);
+    const lift = screen.getByText("Lift").nextElementSibling!;
+    expect(lift.textContent).toBe("6.1×");
+    expect(document.body.textContent).not.toMatch(/NaN|Infinity/);
   });
 
   it("shows nothing for a finding without an explanation", () => {
