@@ -166,6 +166,15 @@ timeout and the application name `sahifa/<scan id>`, so it is visible in the sou
 `pg_stat_activity`. Grant Sahifa a login with `SELECT` only: `docs/guides/read-only-login.md`. In
 prod the api refuses to start when a `SAHIFA_CONN_*` value carries a placeholder password.
 
+A source can also be files on S3 or an Iceberg table (spec 032):
+`SAHIFA_CONN_LAKE=s3://bucket/exports/?credentials=LAKE` or
+`SAHIFA_CONN_ORDERS=iceberg:s3://bucket/warehouse/shop/orders?credentials=LAKE`, with the keys
+in `LAKE_ACCESS_KEY_ID` and `LAKE_SECRET_ACCESS_KEY` on the api and the worker. The source
+names the variables; a key written into it is refused, and in prod so is a placeholder secret.
+Give the key `s3:GetObject` and `s3:ListBucket` on that location only (for an Iceberg table:
+wherever its metadata and data files lie, which can be outside the table's folder). The image carries the
+DuckDB extensions this needs, so a scan downloads nothing.
+
 ## Schema migrations
 
 The api image runs the packaged Alembic migrations to `head` on every start, before serving,

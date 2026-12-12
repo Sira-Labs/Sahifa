@@ -414,6 +414,46 @@ databases and files, and get in by invitation link; staging serves demos.
         asked for that, and for the segment's value to be kept to 200 characters and shown
         without control characters.
 
+- [ ] **S6-3 time-series hand-off to `tabayyun_core`** (ADR-0011): not started.
+      Owner: publish the `tabayyun_core` wheel from the Tabayyun repository (it is not on
+      PyPI, checked 12 Dec); this blocks S6-3 only. Assumed until then: the story is skipped
+      and assets stay marked "time series detected" without a link.
+
+- [ ] **S7-1 Snowflake** and **S7-2 BigQuery**: not started.
+      Owner: a Snowflake trial account and a BigQuery project with a read-only service
+      account, as references in the CI and staging secrets; this blocks S7-1, S7-2 and gate
+      G3. Assumed until then: both are skipped and sprint 7 continues with S7-3 to S7-5.
+
+- [x] **S7-3 S3 and Iceberg through DuckDB** — `docs/specs/032-s3-and-iceberg.md` (12 Dec)
+      - The source names the environment variables that hold the keys (`?credentials=LAKE`),
+        not the keys: the same "by reference" as `SAHIFA_CONN_*`, and one install can read
+        several buckets with different keys. Any other option is refused, so a key cannot be
+        pasted into a source.
+      - `iceberg:` as a prefix, not guessed from the folder: looking for a `metadata/` folder
+        would cost a listing on every source and misread a folder of Parquet files that
+        happens to have one.
+      - An Iceberg table is named by where it lies; catalogs (REST, Glue) come with the
+        warehouse connectors. The connector finds the newest metadata file itself, by
+        version number: DuckDB's guess orders the names by spelling and reads `v9` where
+        `v10` exists (review). Two files with the highest version are not guessed at.
+      - The key's DuckDB secret is scoped to the source (the whole bucket for a table, whose
+        metadata points at data files anywhere in it), so two sources with different keys do
+        not read each other's buckets.
+      - Access report `unknown`, not `read_only`: reading objects does not show what the
+        key's policy allows. The advice names the two permissions Sahifa needs.
+      - The extensions are installed when the image is built, so a scan needs no download;
+        the build fails when one is missing, and CI builds the image.
+      - Tests run against a local S3 server (`moto`) with tables written by `pyiceberg`,
+        both development dependencies only: no account and no network.
+      - Each object is a table and a location names at most 200; a partitioned data set
+        belongs in a table format.
+      - An independent review before the merge found four faults, all fixed: two sources in
+        one place with different keys were both read with the first one's keys (now
+        refused); a table whose metadata spells its files `s3a://` got no keys; an object
+        named `csv` crashed the scan; names differing only in case collided in DuckDB. It
+        also asked that a writable local file next to an S3 source is still reported and
+        that a login in a refused URL is not repeated.
+
 ## Maintenance (nightly runs)
 
 - [x] **CI red on every PR: vulnerable API dependencies and a core test that expired**
