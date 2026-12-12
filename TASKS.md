@@ -374,6 +374,10 @@ databases and files, and get in by invitation link; staging serves demos.
       - A table loaded once a night is judged a day later (yesterday counts as possibly still
         filling until today has rows); a per-table setting can close that with the check
         editor.
+      - A listed object whose name holds `?`, `*` or `[` stops the scan with a message
+        instead of being left out: DuckDB takes `?…` in a name as settings of the request,
+        so an object's name could send a signed request to a host of its choosing (review).
+        Refusing is loud; leaving it out would drop a table without a word.
       - An independent review before the merge found four faults, all fixed: a row dated
         ahead of the scan made an empty day the one judged; a day without rows was never
         reported on an uneven feed; the sample's size decided whether the check applied; a

@@ -460,6 +460,25 @@ def test_names_that_differ_only_in_case(s3: str) -> None:
         assert sorted(a.name for a in src.list_assets()) == ["A", "a_csv"]
 
 
+def test_a_listed_name_is_never_read_as_a_pattern_or_as_settings(s3: str) -> None:
+    client = _client(s3)
+    client.put_object(Bucket="lake", Key="pat/orders1.csv", Body=b"id\n1\n")
+    client.put_object(Bucket="lake", Key="pat/orders[1].csv", Body=b"id\n1\n2\n")
+    with pytest.raises(UsageError, match="cannot be read by name") as e:
+        open_source("s3://lake/pat/?credentials=LAKE")
+    assert "orders[1]" not in str(e.value)
+    with open_source("s3://lake/pat/orders1*?credentials=LAKE") as src:  # narrowed: fine
+        assert [a.name for a in src.list_assets()] == ["orders1"]
+    hostile = "orders.csv?s3_endpoint=127.0.0.1:9&s3_use_ssl=false&s3_region=x.csv"
+    client.put_object(Bucket="lake", Key=f"evil/{hostile}", Body=b"id\n1\n")
+    client.put_object(Bucket="lake", Key="evil/cities.csv", Body=b"id\n1\n")
+    with pytest.raises(UsageError, match="cannot be read by name") as e:
+        open_source("s3://lake/evil/?credentials=LAKE")
+    assert "s3_endpoint" not in str(e.value)
+    with open_source("s3://lake/evil/cities.csv?credentials=LAKE") as src:
+        assert [a.name for a in src.list_assets()] == ["cities"]
+
+
 def test_names_beyond_ascii_keep_their_case(s3: str) -> None:
     client = _client(s3)
     client.put_object(Bucket="lake", Key="umlaut/Ärzte.csv", Body=b"id\n1\n")

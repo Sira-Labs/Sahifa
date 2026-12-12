@@ -29,6 +29,8 @@ FILE_READERS: dict[str, str] = {
     ".ndjson": "read_json_auto",
 }
 SUPPORTED_EXTENSIONS = frozenset(FILE_READERS)
+# Characters DuckDB does not take literally in the name of an object it is asked to read.
+UNREADABLE_BY_NAME = "?*["
 # Objects one S3 location may name: each becomes a table of the scan.
 REMOTE_OBJECTS_MAX = 200
 
@@ -261,7 +263,7 @@ class DuckDBConnector(Connector):
         if not rows:
             raise SourceError(f"no Iceberg table at {location}: no metadata/*.metadata.json there")
         newest = newest_metadata([str(r[0]) for r in rows])
-        if newest is None:
+        if newest is None or any(ch in newest for ch in UNREADABLE_BY_NAME):
             raise UsageError(
                 f"cannot tell the newest version of the Iceberg table at {location}; name its "
                 f"metadata file: iceberg:<table>/metadata/<file>.metadata.json"
@@ -287,6 +289,16 @@ class DuckDBConnector(Connector):
         except duckdb.Error as e:
             raise SourceError(f"cannot list {location}: {_clean(str(e))}") from e
         found = [str(r[0]) for r in rows if _suffix(str(r[0])) in SUPPORTED_EXTENSIONS]
+        # A listed name is data, but DuckDB reads `*` and `[` in it as a pattern again and what
+        # follows `?` as settings of the request (an endpoint, for one): such an object would
+        # be read as another, or the signed request sent where its name says. They are refused
+        # rather than left out, so that no table goes missing without a word.
+        odd = [f for f in found if any(ch in f for ch in UNREADABLE_BY_NAME)]
+        if odd:
+            raise UsageError(
+                f"{len(odd)} object(s) at {location} have ?, * or [ in their names and cannot be read "
+                f"by name; rename them or narrow the pattern to leave them out"
+            )
         if not found:
             raise UsageError(f"no CSV, Parquet or JSON objects found at {location}")
         if len(found) > REMOTE_OBJECTS_MAX:

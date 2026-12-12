@@ -84,7 +84,11 @@ once.
 5. Objects: a single object needs a supported file type (a name without a dot has none: an
    object called `csv` is not a CSV file); a prefix or pattern is listed with
    DuckDB's `glob`, other file types are left out, no data object is a `UsageError`, more
-   than 200 is a `UsageError` asking for a narrower pattern or a table format. Each object
+   than 200 is a `UsageError` asking for a narrower pattern or a table format. A listed
+   object whose name holds `?`, `*` or `[` is a `UsageError` too: DuckDB would read such a
+   name as a pattern again, or what follows `?` as settings of the request (an endpoint),
+   so whoever can write an object could point a signed request elsewhere. The message does
+   not repeat the name. The same holds for a table's listed metadata files. Each object
    becomes a view named after the object, like a local file.
 6. Iceberg: one view over `iceberg_scan(<metadata file>)`, kind `table`, named after the
    table's folder. A source that names the folder is read at its newest metadata file: the
@@ -131,6 +135,8 @@ once.
 - [x] Sources whose scopes overlap cannot name different keys; a table's `s3a://` paths get
       its keys; an object without a file type is not read as one; names differing in case do
       not collide; a writable local file next to an S3 source is still reported.
+- [x] A listed object with `?`, `*` or `[` in its name is refused, never read as a pattern
+      or as request settings.
 - [x] The newest metadata file is told by number; an ambiguous table asks for the file; a
       local Iceberg table is checked like local files; no refused option value is repeated.
 
