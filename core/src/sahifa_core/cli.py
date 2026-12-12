@@ -93,7 +93,9 @@ def main(argv: list[str] | None = None) -> int:
 
     scan = sub.add_parser("scan", help="profile, check and score a source")
     scan.add_argument(
-        "source", nargs="+", help="files, directories, globs, duckdb:///file or postgresql:// URL"
+        "source",
+        nargs="+",
+        help="files, folders, globs, duckdb:///file, postgresql:// URL, s3://bucket/path, iceberg:<table>",
     )
     scan.add_argument("--sample-rows", type=int, default=100_000)
     scan.add_argument("--all-rows", action="store_true", help="read every row (no sampling)")

@@ -1,4 +1,5 @@
-"""DuckDB connector: uploaded and local files, and `.duckdb` databases (ADR-0002)."""
+"""DuckDB connector: uploaded and local files, `.duckdb` databases (ADR-0002), and objects
+on S3 and Iceberg tables (spec 032)."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from ..errors import SourceError, UsageError
 from ..models import AssetInfo, AssetRef, ColumnInfo, ForeignKey, LogicalType, SourceAccess
 from ..sql import DuckDBDialect
 from .base import Connector, Relation
+from .remote import GLOB_CHARS, RemoteSource, S3Access, newest_metadata, shown, table_folder, table_name
 
 FILE_READERS: dict[str, str] = {
     ".csv": "read_csv",
@@ -27,6 +29,8 @@ FILE_READERS: dict[str, str] = {
     ".ndjson": "read_json_auto",
 }
 SUPPORTED_EXTENSIONS = frozenset(FILE_READERS)
+# Objects one S3 location may name: each becomes a table of the scan.
+REMOTE_OBJECTS_MAX = 200
 
 
 def logical_type(physical: str) -> LogicalType:
@@ -72,8 +76,8 @@ def expand_paths(paths: list[str]) -> list[Path]:
     """Files named directly, every supported file in a named directory, or a glob's matches."""
     files: list[Path] = []
     for raw in paths:
-        if raw.startswith(("s3://", "gs://", "http://", "https://")):
-            raise UsageError(f"remote paths are not supported yet (planned for R2): {raw}")
+        if raw.startswith(("gs://", "http://", "https://")):
+            raise UsageError(f"of remote stores only S3 is read (s3://bucket/path): {shown(raw)}")
         p = Path(raw).expanduser()
         if any(ch in raw for ch in "*?["):
             files.extend(
@@ -111,6 +115,7 @@ class DuckDBConnector(Connector):
         names: dict[str, str] | None = None,
         memory_limit: str = "1GB",
         threads: int = 2,
+        remote: list[RemoteSource] | None = None,
     ) -> None:
         super().__init__()
         self.dialect = DuckDBDialect()
@@ -122,9 +127,8 @@ class DuckDBConnector(Connector):
                 self.label = database.name
             else:
                 self.con = duckdb.connect(":memory:")
-                self.label = ", ".join(f.name for f in (files or [])[:3]) + (
-                    f" and {len(files or []) - 3} more" if len(files or []) > 3 else ""
-                )
+                shown = [f.name for f in files or []] + [r.location for r in remote or []]
+                self.label = ", ".join(shown[:3]) + (f" and {len(shown) - 3} more" if len(shown) > 3 else "")
             self.con.execute(f"SET memory_limit = {self.dialect.literal(memory_limit)}")
             self.con.execute(f"SET threads = {int(threads)}")
             # Without ICU, timestamps with time zone stay in local time.
@@ -134,30 +138,163 @@ class DuckDBConnector(Connector):
             raise SourceError(f"cannot open DuckDB: {e}") from e
         self._database = database
         self._files = list(files or [])
+        self._remote = list(remote or [])
+        self._used: set[str] = set()  # lower case: DuckDB's names do not tell case apart
+        self._scopes: list[tuple[str, S3Access]] = []
         if files:
             self._register_files(files, names or {})
+        for number, source in enumerate(self._remote):
+            self._register_remote(source, number)
 
     def _register_files(self, files: list[Path], names: dict[str, str]) -> None:
-        used: set[str] = set()
         for f in files:
-            stem = names.get(str(f), f.stem)
-            name = stem if stem not in used else f"{stem}_{f.suffix.lstrip('.')}"
-            used.add(name)
-            reader = FILE_READERS[f.suffix.lower()]
-            path = self.dialect.literal(str(f.resolve()))
-            if reader == "read_csv":
-                # sample_size=-1: detect types on every row, so a late "N/A" makes the column
-                # text instead of failing the scan halfway through.
-                delim = ", delim = '\t'" if f.suffix.lower() == ".tsv" else ""
-                source = f"read_csv({path}, auto_detect = true, sample_size = -1{delim})"
-            else:
-                source = f"{reader}({path})"
-            ref = AssetRef(name=name, kind="file")
-            try:
-                self.con.execute(f"CREATE VIEW {self.dialect.ident(name)} AS SELECT * FROM {source}")
-            except duckdb.Error as e:
-                raise SourceError(f"cannot read {f.name}: {e}") from e
-            self._views[name] = ref
+            self._view_of_file(names.get(str(f), f.stem), f.suffix.lower(), str(f.resolve()), f.name)
+
+    def _view_of_file(self, stem: str, suffix: str, location: str, shown: str) -> None:
+        """A view over one file, local or on S3, named after it (with its type when taken)."""
+        name = stem if stem.lower() not in self._used else f"{stem}_{suffix.lstrip('.')}"
+        reader = FILE_READERS[suffix]
+        path = self.dialect.literal(location)
+        if reader == "read_csv":
+            # sample_size=-1: detect types on every row, so a late "N/A" makes the column
+            # text instead of failing the scan halfway through.
+            delim = ", delim = '\t'" if suffix == ".tsv" else ""
+            source = f"read_csv({path}, auto_detect = true, sample_size = -1{delim})"
+        else:
+            source = f"{reader}({path})"
+        self._view(name, source, "file", shown)
+
+    def _view(self, name: str, source: str, kind: Literal["file", "table"], shown: str) -> None:
+        if name.lower() in self._used:
+            raise UsageError(f"two sources would both be called {name!r}; scan them separately")
+        self._used.add(name.lower())
+        try:
+            self.con.execute(f"CREATE VIEW {self.dialect.ident(name)} AS SELECT * FROM {source}")
+        except duckdb.Error as e:
+            raise SourceError(f"cannot read {shown}: {_clean(str(e))}") from e
+        self._views[name] = AssetRef(name=name, kind=kind)
+
+    # -- S3 and Iceberg (spec 032) ------------------------------------------------------------
+
+    def _extension(self, name: str) -> None:
+        """Load a DuckDB extension, fetching it once where it is not installed yet."""
+        try:
+            self.con.execute(f"LOAD {name}")
+            return
+        except duckdb.Error:
+            pass
+        try:
+            self.con.execute(f"INSTALL {name}")
+            self.con.execute(f"LOAD {name}")
+        except duckdb.Error as e:
+            raise SourceError(
+                f"DuckDB's {name} extension is not installed and could not be fetched. Sahifa's API image "
+                f"carries it; elsewhere run `INSTALL {name}` in DuckDB once with network access. "
+                f"({_clean(str(e))[:200]})"
+            ) from e
+
+    def _secret(self, access: S3Access, scopes: list[str], number: int) -> None:
+        """Tell DuckDB how to reach one source's bucket. The statement holds the keys, so it is
+        run directly and never logged, and an error names the place, not the statement."""
+        lit = self.dialect.literal
+        scope = ", ".join(lit(x) for x in scopes)
+        settings = [f"TYPE s3, SCOPE ({scope}), REGION {lit(access.region)}"]
+        if access.key_id and access.secret:
+            settings.append(f"KEY_ID {lit(access.key_id)}, SECRET {lit(access.secret)}")
+            if access.session_token:
+                settings.append(f"SESSION_TOKEN {lit(access.session_token)}")
+        else:
+            settings.append("PROVIDER config")  # a public bucket: no keys, no signing
+        if access.endpoint:
+            settings.append(f"ENDPOINT {lit(access.endpoint)}")
+        if access.url_style:
+            settings.append(f"URL_STYLE {lit(access.url_style)}")
+        settings.append(f"USE_SSL {'true' if access.use_ssl else 'false'}")
+        try:
+            self.con.execute(
+                f"CREATE OR REPLACE TEMPORARY SECRET sahifa_s3_{int(number)} ({', '.join(settings)})"
+            )
+        except duckdb.Error as e:
+            raise SourceError(f"cannot set up S3 access for {scopes[0]} ({type(e).__name__})") from e
+
+    def _reach(self, source: RemoteSource, access: S3Access, number: int) -> None:
+        """Set up one source's access, once per place. DuckDB picks keys by the place an object
+        lies in, so two sources whose places overlap cannot have different access: one would
+        be read with the other's keys."""
+        for scope, other in self._scopes:
+            if scope.startswith(source.scope) or source.scope.startswith(scope):
+                if other != access:
+                    raise UsageError(
+                        f"two sources at {source.scope} name different credentials or settings; "
+                        f"scan them separately"
+                    )
+                if scope == source.scope and not source.iceberg:
+                    return
+        self._scopes.append((source.scope, access))
+        self._secret(access, source.scopes, number)
+
+    def _register_remote(self, source: RemoteSource, number: int) -> None:
+        if source.access is not None:
+            self._extension("httpfs")
+            self._reach(source, source.access, number)
+        if source.iceberg:
+            self._extension("iceberg")
+            scan = f"iceberg_scan({self.dialect.literal(self._metadata_file(source.location))})"
+            self._view(table_name(source.location), scan, "table", source.location)
+            return
+        for location in self._objects(source.location):
+            leaf = location.rsplit("/", 1)[-1]
+            suffix = _suffix(location)
+            self._view_of_file(leaf[: -len(suffix)], suffix, location, location)
+
+    def _metadata_file(self, location: str) -> str:
+        """The metadata file an Iceberg source is read at: the one it names, else the newest
+        in the table's folder. DuckDB's own guess orders the files by spelling, which reads
+        version 9 where version 10 exists; so the version is told here, by number."""
+        if location.endswith(".metadata.json"):
+            return location
+        pattern = f"{location.rstrip('/')}/metadata/*.metadata.json"
+        try:
+            rows = self.con.execute(f"SELECT file FROM glob({self.dialect.literal(pattern)})").fetchall()
+        except duckdb.Error as e:
+            raise SourceError(f"cannot list {location}: {_clean(str(e))}") from e
+        if not rows:
+            raise SourceError(f"no Iceberg table at {location}: no metadata/*.metadata.json there")
+        newest = newest_metadata([str(r[0]) for r in rows])
+        if newest is None:
+            raise UsageError(
+                f"cannot tell the newest version of the Iceberg table at {location}; name its "
+                f"metadata file: iceberg:<table>/metadata/<file>.metadata.json"
+            )
+        return newest
+
+    def _objects(self, location: str) -> list[str]:
+        """The objects a location names: itself, a glob's matches, or what lies directly under
+        a prefix that ends in `/`; only file types Sahifa reads."""
+        if not location.endswith("/") and not any(ch in location for ch in GLOB_CHARS):
+            leaf = location.rsplit("/", 1)[-1]
+            if _suffix(location) not in SUPPORTED_EXTENSIONS:
+                raise UsageError(
+                    f"unsupported file type: {leaf}. For a folder end the location with /, "
+                    f"for an Iceberg table start it with iceberg:"
+                )
+            return [location]
+        pattern = f"{location}*" if location.endswith("/") else location
+        try:
+            rows = self.con.execute(
+                f"SELECT file FROM glob({self.dialect.literal(pattern)}) ORDER BY 1"
+            ).fetchall()
+        except duckdb.Error as e:
+            raise SourceError(f"cannot list {location}: {_clean(str(e))}") from e
+        found = [str(r[0]) for r in rows if _suffix(str(r[0])) in SUPPORTED_EXTENSIONS]
+        if not found:
+            raise UsageError(f"no CSV, Parquet or JSON objects found at {location}")
+        if len(found) > REMOTE_OBJECTS_MAX:
+            raise UsageError(
+                f"{location} names {len(found):,} objects; a scan reads at most {REMOTE_OBJECTS_MAX}. "
+                f"Narrow the pattern, or scan a table format such as Iceberg"
+            )
+        return found
 
     def list_assets(self) -> list[AssetRef]:
         if self._database is None:
@@ -254,18 +391,38 @@ class DuckDBConnector(Connector):
     def access_report(self) -> SourceAccess:
         """Whether this process could change the files or the `.duckdb` file it reads (spec 021):
         the file itself, or its folder, where a file could be replaced or deleted."""
-        paths = [self._database] if self._database is not None else self._files
+        paths = [self._database] if self._database is not None else list(self._files)
+        # An Iceberg table in a local folder is files like any other: its folder is checked.
+        paths += [Path(table_folder(r.location)) for r in self._remote if r.access is None]
         folders = sorted({p.parent for p in paths})
         writable = [p.name for p in paths if _writable(p)]
         writable += [f"{f}/" for f in folders if _writable(f)]
-        return files_access(
+        local = files_access(
             readable=sum(1 for p in paths if os.access(p, os.R_OK)),
             unreadable=sum(1 for p in paths if not os.access(p, os.R_OK)),
             writable=writable,
         )
+        if not any(r.access is not None for r in self._remote) or local.verdict == "can_write":
+            return local
+        # What a key may do is the bucket's policy, which reading objects does not show.
+        return SourceAccess(
+            verdict="unknown",
+            readable=len(self._views),
+            reason="Sahifa cannot see what its S3 key may do beyond reading these objects.",
+            advice="Give Sahifa a key whose policy allows s3:GetObject and s3:ListBucket where "
+            "this data lies (for an Iceberg table: its metadata and data files) and nothing else.",
+        )
 
     def close(self) -> None:
         self.con.close()
+
+
+def _suffix(location: str) -> str:
+    """The file type of an object, in lower case with its dot; empty when the name has none
+    (an object called `csv` is not a CSV file)."""
+    leaf = location.rsplit("/", 1)[-1]
+    stem, dot, suffix = leaf.rpartition(".")
+    return f".{suffix.lower()}" if dot and stem else ""
 
 
 def _clean(message: str) -> str:
