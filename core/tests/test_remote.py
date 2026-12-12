@@ -460,6 +460,15 @@ def test_names_that_differ_only_in_case(s3: str) -> None:
         assert sorted(a.name for a in src.list_assets()) == ["A", "a_csv"]
 
 
+def test_names_beyond_ascii_keep_their_case(s3: str) -> None:
+    client = _client(s3)
+    client.put_object(Bucket="lake", Key="umlaut/Ärzte.csv", Body=b"id\n1\n")
+    client.put_object(Bucket="lake", Key="umlaut/ärzte.csv", Body=b"id\n1\n2\n")
+    with open_source("s3://lake/umlaut/?credentials=LAKE") as src:
+        assert sorted(a.name for a in src.list_assets()) == ["Ärzte", "ärzte"]
+        assert src.query(f"SELECT count(*) FROM {src.dialect.ident('ärzte')}")[0][0] == 2
+
+
 def test_a_writable_local_file_is_still_reported(shop_on_s3: str, tmp_path: Path) -> None:
     local = tmp_path / "local.csv"
     local.write_text("id\n1\n")

@@ -95,7 +95,8 @@ once.
    metadata file to be named. To pin a version, name the metadata file. An Iceberg table in
    a local folder takes no options.
 7. Two sources that would give the same table name are refused (`UsageError`). Names are
-   compared without regard to case, as DuckDB does; of two files with one name the second
+   compared without regard to the case of A to Z, as DuckDB does (`Ä` and `ä` are two
+   names); of two files with one name the second
    gets its type added (`a` and `a_csv`), as for local files.
 8. Locations and object names reach SQL only as literals and identifiers rendered by
    `sql.py`.

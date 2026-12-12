@@ -139,7 +139,7 @@ class DuckDBConnector(Connector):
         self._database = database
         self._files = list(files or [])
         self._remote = list(remote or [])
-        self._used: set[str] = set()  # lower case: DuckDB's names do not tell case apart
+        self._used: set[str] = set()  # folded as DuckDB compares names, see `_fold`
         self._scopes: list[tuple[str, S3Access]] = []
         if files:
             self._register_files(files, names or {})
@@ -152,7 +152,7 @@ class DuckDBConnector(Connector):
 
     def _view_of_file(self, stem: str, suffix: str, location: str, shown: str) -> None:
         """A view over one file, local or on S3, named after it (with its type when taken)."""
-        name = stem if stem.lower() not in self._used else f"{stem}_{suffix.lstrip('.')}"
+        name = stem if _fold(stem) not in self._used else f"{stem}_{suffix.lstrip('.')}"
         reader = FILE_READERS[suffix]
         path = self.dialect.literal(location)
         if reader == "read_csv":
@@ -165,9 +165,9 @@ class DuckDBConnector(Connector):
         self._view(name, source, "file", shown)
 
     def _view(self, name: str, source: str, kind: Literal["file", "table"], shown: str) -> None:
-        if name.lower() in self._used:
+        if _fold(name) in self._used:
             raise UsageError(f"two sources would both be called {name!r}; scan them separately")
-        self._used.add(name.lower())
+        self._used.add(_fold(name))
         try:
             self.con.execute(f"CREATE VIEW {self.dialect.ident(name)} AS SELECT * FROM {source}")
         except duckdb.Error as e:
@@ -415,6 +415,15 @@ class DuckDBConnector(Connector):
 
     def close(self) -> None:
         self.con.close()
+
+
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+
+
+def _fold(name: str) -> str:
+    """A name as DuckDB compares it: without regard to the case of A to Z only, so `A` and
+    `a` are one name, `Ä` and `ä` two."""
+    return name.translate(_ASCII_LOWER)
 
 
 def _suffix(location: str) -> str:
