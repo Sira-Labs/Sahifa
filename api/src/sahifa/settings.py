@@ -13,7 +13,7 @@ from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -28,6 +28,7 @@ AuthMode = Literal["oidc", "dev", "proxy"]
 ScanExecution = Literal["inline", "queue"]
 SESSION_SECRET_MIN = 32
 CLIENT_SECRET_MIN = 16
+S3_SECRET_MIN = 16
 
 
 class Settings(BaseSettings):
@@ -225,7 +226,27 @@ def prod_problems(settings: Settings) -> list[str]:
     for name, url in connection_env().items():
         if url.startswith(("postgres://", "postgresql://")) and _placeholder_password(url):
             problems.append(f"{name} (missing, short or placeholder password)")
+        problems += _s3_problems(name, url)
     return problems
+
+
+def _s3_problems(name: str, url: str) -> list[str]:
+    """An S3 source (spec 032) whose secret key is a placeholder. A source that cannot be read
+    at all is not a reason to refuse the start: its connection test says what is wrong."""
+    if not url.startswith(("s3://", "iceberg:")):
+        return []  # before the import: most installs have no such source
+    from sahifa_core.connectors.remote import DEFAULT_CREDENTIALS
+    from sahifa_core.connectors.remote import parse as parse_remote
+    from sahifa_core.errors import UsageError
+
+    try:
+        access = parse_remote(url).access
+    except UsageError:
+        return []
+    if access is None or access.secret is None or not _placeholder_secret(access.secret, S3_SECRET_MIN):
+        return []
+    prefix = dict(parse_qsl(urlsplit(url).query)).get("credentials", DEFAULT_CREDENTIALS)
+    return [f"{prefix}_SECRET_ACCESS_KEY of {name} (short or placeholder)"]
 
 
 @lru_cache

@@ -19,7 +19,7 @@
 > *Ṣaḥīfa* (صحيفة): a written sheet; the charter of Medina.
 
 Sahifa is a self-hostable platform that assesses the quality of whole data stores: Postgres
-databases, and CSV, Parquet and JSON files (SAP HANA and Datasphere, warehouses and lakehouse tables follow). It
+databases, CSV, Parquet and JSON files, local or on S3, and Iceberg tables (SAP HANA and Datasphere, warehouses and lakehouse tables follow). It
 profiles every table and column, generates checks from the profile, scores six quality
 dimensions (completeness, validity, accuracy, consistency, uniqueness, currentness; mapped to
 ISO/IEC 25012) with a **95 % interval that says how sure each score is**, and explains every

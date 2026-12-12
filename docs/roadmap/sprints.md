@@ -193,7 +193,7 @@ Goal: every finding says where its failing rows cluster.
 |---|---|---|---|
 | S6-1 | Where failures cluster: MacroBase DIFF and Data X-Ray style explanations over the asset's columns | M | a finding in the faulty shop names the segment it comes from (e.g. "92 % of invalid IBANs have country = FR") ✅ spec 030 (one column at a time; shown in the views with S6-2) |
 | S6-2 | Explanations in the finding view, the report and the API | M | the explanation shows with its support and lift ✅ spec 031 |
-| S6-3 | Time-series hand-off to `tabayyun_core` for time-series candidates (ADR-0011) | S | a time-series candidate opens in Tabayyun with its series |
+| S6-3 | Time-series hand-off to `tabayyun_core` for time-series candidates (ADR-0011) | S | a time-series candidate opens in Tabayyun with its series ⏸ waits for the `tabayyun_core` wheel (owner, see TASKS.md) |
 
 ## Sprint 7 — more sources and contracts (R2)
 
@@ -203,7 +203,7 @@ Goal: Sahifa scans where companies keep their data.
 |---|---|---|---|
 | S7-1 | Snowflake connector with pushdown, sampling and read-only sessions | M | the shop loaded into Snowflake gives the same findings as DuckDB (gate G3) |
 | S7-2 | BigQuery connector with pushdown, sampling and a cost estimate before a first scan | M | the same parity test passes on BigQuery |
-| S7-3 | S3 and Iceberg through DuckDB, with credentials by reference | S | an Iceberg table on S3 scans like a local Parquet file |
+| S7-3 | S3 and Iceberg through DuckDB, with credentials by reference | S | an Iceberg table on S3 scans like a local Parquet file ✅ spec 032 (the table is named by its location; catalogs later) |
 | S7-4 | SAP HANA, BW/4HANA and Datasphere through the optional `sahifa-connector-hana` package (ADR-0014) | S | a HANA trial schema scans read-only |
 | S7-5 | ODCS v3 contracts: infer from checks, export, import as manual checks (ADR-0013) | S | an exported contract re-imports to the same checks |
 

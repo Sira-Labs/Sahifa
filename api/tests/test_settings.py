@@ -32,6 +32,26 @@ def test_prod_refuses_placeholder_source(monkeypatch: pytest.MonkeyPatch) -> Non
     assert problems == ["SAHIFA_CONN_SHOP (missing, short or placeholder password)"]
 
 
+def test_prod_refuses_placeholder_s3_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SAHIFA_CONN_LAKE", "s3://lake/raw/?credentials=LAKE")
+    monkeypatch.setenv("LAKE_ACCESS_KEY_ID", "AKIAEXAMPLEKEY")
+    monkeypatch.setenv("LAKE_SECRET_ACCESS_KEY", "changeme")
+    ok = Settings(env="prod", database_url=STRONG, access_gate="basic-auth-at-proxy")
+    assert prod_problems(ok) == ["LAKE_SECRET_ACCESS_KEY of SAHIFA_CONN_LAKE (short or placeholder)"]
+    monkeypatch.setenv("LAKE_SECRET_ACCESS_KEY", "long-" * 5)  # made up, and long enough
+    assert prod_problems(ok) == []
+
+
+def test_prod_accepts_public_and_unreadable_s3_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SAHIFA_CONN_OPEN", "s3://open-data/files/")
+    monkeypatch.setenv("SAHIFA_CONN_ODD", "s3://lake/raw/?credentials=MISSING")
+    monkeypatch.setenv("SAHIFA_CONN_TABLE", "iceberg:/sources/warehouse/orders")
+    ok = Settings(env="prod", database_url=STRONG, access_gate="basic-auth-at-proxy")
+    assert prod_problems(ok) == []
+
+
 def test_prod_ok() -> None:
     assert prod_problems(Settings(env="prod", database_url=STRONG, access_gate="basic-auth-at-proxy")) == []
 

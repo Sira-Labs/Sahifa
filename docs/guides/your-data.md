@@ -38,6 +38,8 @@ Sahifa does not keep a copy of your tables.
   findings, members, invitations and audit entries.
 - Logins to your sources are not in the database: they are settings of the install
   (`SAHIFA_CONN_*` in `.env`), and never appear in pages, reports or logs.
+  The same holds for the keys of an S3 source: the source names the variables that hold
+  them.
 
 ## What leaves the machine
 

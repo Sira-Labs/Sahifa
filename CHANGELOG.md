@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Files on S3 and Iceberg tables as sources** (spec 032). `s3://bucket/path/` (every CSV,
+  Parquet and JSON object under it), a pattern such as `s3://bucket/path/*.parquet`, a single
+  object, and `iceberg:s3://bucket/warehouse/shop/orders` or `iceberg:/local/folder` scan like
+  local files, for `sahifa scan` and as a `SAHIFA_CONN_<NAME>` source. The keys stay in
+  environment variables the source names (`?credentials=LAKE` reads `LAKE_ACCESS_KEY_ID` and
+  `LAKE_SECRET_ACCESS_KEY`); a key written into a source is refused. S3-compatible stores work
+  with `endpoint=`. The API image carries DuckDB's `httpfs` and `iceberg` extensions.
 - **Where failing rows cluster** (spec 030). When most failing rows of a finding have one
   value in another column, and rows with that value fail at least twice as often as the
   table, the scan report says so: "100 % of the failing rows (10 of 10) have country = FR".

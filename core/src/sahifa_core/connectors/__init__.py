@@ -1,4 +1,5 @@
-"""Open a source from what the user typed: paths, a `duckdb://` URL or a `postgresql://` URL."""
+"""Open a source from what the user typed: paths, a `duckdb://` URL, a `postgresql://` URL,
+an `s3://` location or an `iceberg:` table."""
 
 from __future__ import annotations
 
@@ -8,6 +9,7 @@ from ..errors import UsageError
 from .base import Connector, Relation
 from .duckdb import SUPPORTED_EXTENSIONS, DuckDBConnector, expand_paths
 from .postgres import PostgresConnector
+from .remote import is_remote, parse
 
 __all__ = [
     "SUPPORTED_EXTENSIONS",
@@ -37,8 +39,9 @@ def open_source(
     """Open a read-only connector.
 
     `source` is one Postgres URL, one `duckdb:///path.duckdb` URL, or one or more paths to
-    files, directories or globs. `names` maps a file path to the asset name to show (uploads
-    keep their original names while being stored under random ones).
+    files, directories or globs, `s3://bucket/...` locations and `iceberg:` tables (spec 032).
+    `names` maps a file path to the asset name to show (uploads keep their original names
+    while being stored under random ones).
     """
     items = [source] if isinstance(source, str) else list(source)
     if not items:
@@ -57,4 +60,11 @@ def open_source(
         return DuckDBConnector(database=path, memory_limit=memory_limit)
     if len(items) == 1 and first.endswith(".duckdb") and Path(first).is_file():
         return DuckDBConnector(database=Path(first), memory_limit=memory_limit)
-    return DuckDBConnector(files=expand_paths(items), names=names, memory_limit=memory_limit)
+    remote = [parse(item) for item in items if is_remote(item)]
+    local = [item for item in items if not is_remote(item)]
+    return DuckDBConnector(
+        files=expand_paths(local) if local else None,
+        names=names,
+        memory_limit=memory_limit,
+        remote=remote,
+    )

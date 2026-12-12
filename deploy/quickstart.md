@@ -74,6 +74,24 @@ Sahifa gets read-only access. Then add to `.env`:
 SAHIFA_CONN_EXPORTS=/sources/exports
 ```
 
+**Files on S3, or an Iceberg table.** Name where the data is; the keys go into variables of
+their own, never into the source:
+
+```bash
+SAHIFA_CONN_LAKE=s3://my-bucket/exports/?credentials=LAKE&region=eu-central-1
+SAHIFA_CONN_ORDERS=iceberg:s3://my-bucket/warehouse/shop/orders?credentials=LAKE&region=eu-central-1
+LAKE_ACCESS_KEY_ID=<key id>
+LAKE_SECRET_ACCESS_KEY=<secret key>
+```
+
+A location that ends in `/` reads every CSV, Parquet and JSON object directly under it, a
+pattern such as `s3://my-bucket/exports/*.parquet` the objects it matches, `iceberg:` one
+table. For MinIO or another S3-compatible store add `&endpoint=http://minio:9000`. Give the
+key a policy that allows `s3:GetObject` and `s3:ListBucket` on that location and nothing
+else; for an Iceberg table that is wherever its metadata and data files lie, which can be
+outside the table's folder. The `LAKE_*` lines go into `.env` like the others. Details:
+`docs/specs/032-s3-and-iceberg.md`.
+
 Each `SAHIFA_CONN_<NAME>` becomes a connection named `<name>` in lower case.
 
 ## 4. Start
