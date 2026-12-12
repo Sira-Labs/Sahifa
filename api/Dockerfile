@@ -18,6 +18,10 @@ RUN cd api && uv export --no-dev --no-emit-project --no-emit-package sahifa-core
 RUN useradd --system --uid 10001 --create-home sahifa \
  && mkdir -p /data/uploads && chown -R sahifa /data
 USER sahifa
+# DuckDB's extensions for S3 and Iceberg sources (spec 032), fetched at build time into the
+# runtime user's home, so a scan needs no download and works without outbound access to
+# extensions.duckdb.org. Loading them here fails the build when one is missing.
+RUN python -c "import duckdb; c = duckdb.connect(); [c.execute(f'INSTALL {e}') and c.execute(f'LOAD {e}') for e in ('httpfs', 'iceberg')]"
 ENV SAHIFA_ENV=prod SAHIFA_DATA_DIR=/data
 # The commit this image was built from, reported by /api/version; declared last so a new
 # commit does not invalidate the cached layers above.
