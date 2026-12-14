@@ -26,7 +26,7 @@ from sahifa_core.errors import UsageError
 from sahifa_core.models import AssetRef, CheckSpec, CheckStatus, Dimension, Severity
 from sahifa_core.scan import ScanOptions, run_scan
 
-SCHEMA = json.loads((Path(__file__).parent / "data" / "odcs-json-schema-v3.1.0.json").read_text())
+SCHEMA = json.loads((Path(__file__).parent / "fixtures" / "odcs-json-schema-v3.1.0.json").read_text())
 ORDERS = AssetRef(name="orders", kind="table")
 COLUMNS = [
     ContractColumn("id", "BIGINT", "integer", key=True),
