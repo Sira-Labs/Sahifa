@@ -7,6 +7,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 from . import __version__
 from .errors import SahifaError, UsageError
@@ -86,6 +87,35 @@ def access_command(source: list[str], *, as_json: bool) -> int:
     return ACCESS_EXIT[report.verdict]
 
 
+def file_name(label: str) -> str:
+    """An asset label as a file name: what is not a letter, digit, dot, dash or underscore
+    becomes an underscore."""
+    safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in label).strip(".")
+    return safe[:120] or "table"
+
+
+def saved_checks(source: str | list[str], paths: list[Path]) -> dict[str, list[Any]]:
+    """The checks of the given contracts (files, or folders of `*.odcs.yaml`) as the saved
+    manual checks of a scan of `source`. What a contract asks for and Sahifa cannot check is
+    said on stderr."""
+    from .connectors import open_source
+    from .contract import load_yaml, saved_from_contracts
+
+    files: list[Path] = []
+    for path in paths:
+        found = sorted(path.glob("*.odcs.yaml")) if path.is_dir() else [path]
+        if not found or not all(f.is_file() for f in found):
+            raise UsageError(f"no contract at {path}")
+        files += found
+    docs = [load_yaml(f.read_bytes()) for f in files]
+    with open_source(source, application_name="sahifa/contract") as src:
+        assets = {ref.label: (ref, [c.name for c in src.describe(ref).columns]) for ref in src.list_assets()}
+    saved, skipped = saved_from_contracts(docs, assets)
+    for item in skipped:
+        print(f"sahifa: skipped {item.where}: {item.reason}", file=sys.stderr)
+    return dict(saved)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sahifa", description="Assess the quality of a data store.")
     parser.add_argument("--version", action="version", version=f"sahifa {__version__}")
@@ -107,6 +137,22 @@ def main(argv: list[str] | None = None) -> int:
     out.add_argument("--json", action="store_true", help="print the report as JSON")
     out.add_argument("--pretty", action="store_true", help="print a summary (default)")
     scan.add_argument("--out", type=Path, help="also write the JSON report to this file")
+    scan.add_argument(
+        "--contract",
+        type=Path,
+        action="append",
+        default=[],
+        help="an ODCS contract, or a folder of *.odcs.yaml: its checks are scanned as manual checks",
+    )
+
+    contract = sub.add_parser("contract", help="scan a source and write each table's ODCS contract")
+    contract.add_argument("source", nargs="+", help="as for scan")
+    contract.add_argument("--out", type=Path, required=True, help="folder for <table>.odcs.yaml")
+    contract.add_argument("--sample-rows", type=int, default=100_000)
+    contract.add_argument("--all-rows", action="store_true", help="read every row (no sampling)")
+    contract.add_argument("--seed", type=int, default=42)
+    contract.add_argument("--workers", type=int, default=2)
+    contract.add_argument("--contract", type=Path, action="append", default=[], help="as for scan")
 
     synth = sub.add_parser("synth", help="write the demo shop dataset")
     synth.add_argument("directory", type=Path)
@@ -193,14 +239,17 @@ def main(argv: list[str] | None = None) -> int:
 
     from .scan import ScanOptions, run_scan
 
+    source = args.source if len(args.source) > 1 else args.source[0]
     try:
+        saved = saved_checks(source, args.contract) if args.contract else None
         report = run_scan(
-            args.source if len(args.source) > 1 else args.source[0],
+            source,
             ScanOptions(
                 sample_rows=0 if args.all_rows else args.sample_rows,
                 seed=args.seed,
                 workers=max(1, args.workers),
             ),
+            saved=saved,
         )
     except UsageError as e:
         print(f"sahifa: {e}", file=sys.stderr)
@@ -208,6 +257,15 @@ def main(argv: list[str] | None = None) -> int:
     except SahifaError as e:
         print(f"sahifa: {e}", file=sys.stderr)
         return 3
+    if args.command == "contract":
+        from .contract import contracts_of, dump_yaml
+
+        args.out.mkdir(parents=True, exist_ok=True)
+        for label, doc in contracts_of(report).items():
+            path = args.out / f"{file_name(label)}.odcs.yaml"
+            path.write_text(dump_yaml(doc), encoding="utf-8")
+            print(path)
+        return 0
     data = report.model_dump(mode="json")
     if args.out:
         args.out.write_text(json.dumps(data, indent=2, ensure_ascii=False))

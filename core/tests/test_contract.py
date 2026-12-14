@@ -1,0 +1,507 @@
+"""ODCS v3 contracts (spec 033): export, import, and the round trip."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from jsonschema import Draft201909Validator
+
+from sahifa_core import contract
+from sahifa_core.cli import file_name, main
+from sahifa_core.contract import (
+    ContractColumn,
+    contracts_of,
+    dump_yaml,
+    export_contract,
+    import_contract,
+    load_yaml,
+    params_problem,
+    saved_from_contracts,
+)
+from sahifa_core.errors import UsageError
+from sahifa_core.models import AssetRef, CheckSpec, CheckStatus, Dimension, Severity
+from sahifa_core.scan import ScanOptions, run_scan
+
+SCHEMA = json.loads((Path(__file__).parent / "data" / "odcs-json-schema-v3.1.0.json").read_text())
+ORDERS = AssetRef(name="orders", kind="table")
+COLUMNS = [
+    ContractColumn("id", "BIGINT", "integer", key=True),
+    ContractColumn("email", "VARCHAR", "text", semantic_type="email"),
+    ContractColumn("status", "VARCHAR", "text"),
+    ContractColumn("ordered_at", "TIMESTAMP", "timestamp"),
+    ContractColumn("shipped_at", "TIMESTAMP", "timestamp"),
+    ContractColumn("payload", "BLOB", "binary"),
+]
+NAMES = [c.name for c in COLUMNS]
+
+
+def spec(check_type: str, column: str | None = None, **more: Any) -> CheckSpec:
+    columns = more.pop("columns", [])
+    params = more.pop("params", {})
+    values = {
+        "id": contract.spec_id(check_type, ORDERS, column, columns, params),
+        "type": check_type,
+        "asset": ORDERS,
+        "column": column,
+        "columns": columns,
+        "params": params,
+        "dimension": Dimension.VALIDITY,
+        "severity": Severity.HIGH,
+        "kind": "rule",
+        "status": CheckStatus.ACTIVE,
+    }
+    return CheckSpec(**(values | more))
+
+
+def valid(doc: dict[str, Any]) -> None:
+    errors = sorted(Draft201909Validator(SCHEMA).iter_errors(doc), key=str)
+    assert not errors, errors[0].message
+
+
+def essence(specs: list[CheckSpec]) -> list[tuple[Any, ...]]:
+    return sorted(
+        (
+            s.id,
+            s.type,
+            s.column,
+            tuple(s.columns),
+            json.dumps(s.params, sort_keys=True),
+            s.severity,
+            s.max_fail_ratio,
+        )
+        for s in specs
+    )
+
+
+# -- export -----------------------------------------------------------------------------------
+
+
+def test_the_contract_of_a_table() -> None:
+    checks = [
+        spec("sah.not_null", "id"),
+        spec("sah.unique", "id", severity=Severity.CRITICAL),
+        spec("sah.not_null", "email", max_fail_ratio=0.02),
+        spec("sah.accepted_values", "status", params={"values": ["open", "paid"]}, status=CheckStatus.LOCKED),
+        spec("sah.range", "id", params={"min": 1, "max": 900, "measured": {"x": 1}}),
+        spec("sah.row_count"),
+        spec("sah.column_order", columns=["ordered_at", "shipped_at"]),
+        spec("sah.freshness", "ordered_at", params={"max_age_hours": 48, "age_hours": 3.5}),
+        spec("sah.whitespace", "status", status=CheckStatus.PROPOSED),
+        spec("sah.not_blank", "status", status=CheckStatus.RETIRED),
+        spec("sah.not_null", "gone"),
+    ]
+    doc = export_contract(ORDERS, COLUMNS, checks, contract_id="sahifa-test")
+    valid(doc)
+    assert (doc["apiVersion"], doc["kind"], doc["id"], doc["status"]) == (
+        "v3.1.0",
+        "DataContract",
+        "sahifa-test",
+        "active",
+    )
+    (table,) = doc["schema"]
+    assert (table["name"], table["physicalType"]) == ("orders", "table")
+    by_name = {p["name"]: p for p in table["properties"]}
+    assert list(by_name) == NAMES
+    assert by_name["id"] | {"quality": None} == {
+        "name": "id",
+        "physicalType": "BIGINT",
+        "logicalType": "integer",
+        "required": True,
+        "unique": True,
+        "primaryKey": True,
+        "quality": None,
+    }
+    assert "logicalType" not in by_name["payload"] and "quality" not in by_name["payload"]
+    assert by_name["email"]["customProperties"] == [{"property": "sahifaSemanticType", "value": "email"}]
+    assert "required" not in by_name["email"]  # two in a hundred may be missing
+    (nulls,) = by_name["email"]["quality"]
+    assert (nulls["metric"], nulls["mustBeLessOrEqualTo"], nulls["unit"]) == ("nullValues", 2.0, "percent")
+    (accepted,) = by_name["status"]["quality"]  # the proposed and the retired check are not in it
+    assert accepted["arguments"] == {"validValues": ["open", "paid"]}
+    assert (accepted["type"], accepted["metric"], accepted["mustBe"]) == ("library", "invalidValues", 0)
+    in_range = next(r for r in by_name["id"]["quality"] if r["type"] == "custom")
+    assert in_range["engine"] == "sahifa"
+    assert in_range["implementation"] == {
+        "type": "sah.range",
+        "params": {"min": 1, "max": 900},
+        "maxFailRatio": 0.0,
+    }
+    assert in_range["dimension"] == "conformity" and in_range["severity"] == "high"
+    assert [
+        r.get("metric", r["implementation"]["type"] if "implementation" in r else None)
+        for r in table["quality"]
+    ] == [
+        "sah.column_order",
+        "rowCount",
+    ]
+    assert table["quality"][0]["implementation"]["columns"] == ["ordered_at", "shipped_at"]
+    assert doc["slaProperties"] == [
+        {"property": "latency", "value": 48, "unit": "h", "element": "orders.ordered_at"}
+    ]
+    assert '"age_hours"' not in json.dumps(doc) and "measured" not in json.dumps(doc)
+
+
+def test_yaml_keeps_the_contract(shop_report) -> None:  # type: ignore[no-untyped-def]
+    for doc in contracts_of(shop_report).values():
+        assert load_yaml(dump_yaml(doc)) == doc
+
+
+def test_every_contract_of_the_shop_is_valid_odcs(shop_report) -> None:  # type: ignore[no-untyped-def]
+    docs = contracts_of(shop_report)
+    assert sorted(docs) == sorted(a.ref.label for a in shop_report.assets)
+    for doc in docs.values():
+        valid(doc)
+        assert doc["schema"][0]["properties"]
+
+
+def test_every_generated_check_has_a_parameter_form(shop_report, clean_report) -> None:  # type: ignore[no-untyped-def]
+    """A new check type, or a new parameter, must be added to `contract.PARAMS`."""
+    for report in (shop_report, clean_report):
+        for s in report.checks:
+            assert params_problem(s.type, contract.clean_params(s.params)) is None, (s.type, sorted(s.params))
+
+
+# -- round trip -------------------------------------------------------------------------------
+
+
+def exported(report) -> list[CheckSpec]:  # type: ignore[no-untyped-def]
+    return [s for s in report.checks if s.status.scores]
+
+
+def test_an_exported_contract_imports_to_the_same_checks(shop_report) -> None:  # type: ignore[no-untyped-def]
+    labels = [a.ref.label for a in shop_report.assets]
+    back: list[CheckSpec] = []
+    for asset in shop_report.assets:
+        doc = load_yaml(dump_yaml(contracts_of(shop_report)[asset.ref.label]))
+        read = import_contract(doc, asset.ref, columns=[c.profile.name for c in asset.columns], assets=labels)
+        assert read.skipped == []
+        assert {(s.origin, s.status) for s in read.specs} == {("manual", CheckStatus.ACTIVE)}
+        back += read.specs
+        again = export_contract(
+            asset.ref,
+            [
+                ContractColumn(
+                    c.profile.name,
+                    c.profile.physical_type,
+                    c.profile.logical_type.value,
+                    c.profile.semantic_type,
+                    c.profile.role.value == "key",
+                )
+                for c in asset.columns
+            ],
+            read.specs,
+            contract_id=doc["id"],
+        )
+        assert again == doc
+    want = [s.model_copy(update={"params": contract.clean_params(s.params)}) for s in exported(shop_report)]
+    assert essence(back) == essence(want)
+    assert {s.type for s in back} >= {"sah.not_null", "sah.unique", "sah.foreign_key", "sah.row_count"}
+
+
+def test_a_scan_with_its_own_contracts_finds_the_same(shop, shop_report, shop_now, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    docs = [load_yaml(dump_yaml(d)) for d in contracts_of(shop_report).values()]
+    assets = {a.ref.label: (a.ref, [c.profile.name for c in a.columns]) for a in shop_report.assets}
+    saved, skipped = saved_from_contracts(docs, assets)
+    assert skipped == []
+    again = run_scan(str(shop), ScanOptions(sample_rows=0, now=shop_now), saved=saved)
+
+    def results(report) -> list[tuple[str, int, int]]:  # type: ignore[no-untyped-def]
+        keys = {s.id for s in exported(shop_report)}
+        return sorted(
+            (r.spec.id, r.evaluated, r.failed) for a in report.assets for r in a.checks if r.spec.id in keys
+        )
+
+    assert results(again) == results(shop_report)
+    assert {s.origin for s in again.checks if s.id in {x.id for x in exported(shop_report)}} == {"manual"}
+    assert sorted((f.check_id, f.failed) for f in again.findings) == sorted(
+        (f.check_id, f.failed) for f in shop_report.findings
+    )
+
+
+def test_the_command_line_writes_and_reads_contracts(shop, tmp_path, capsys) -> None:  # type: ignore[no-untyped-def]
+    out = tmp_path / "contracts"
+    assert main(["contract", str(shop), "--out", str(out), "--all-rows"]) == 0
+    written = sorted(p.name for p in out.iterdir())
+    assert "orders.odcs.yaml" in written and len(written) == len(capsys.readouterr().out.split())
+    valid(load_yaml((out / "orders.odcs.yaml").read_text()))
+    assert main(["scan", str(shop), "--all-rows", "--json", "--contract", str(out)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert {c["origin"] for c in report["checks"]} >= {"manual"}
+    assert main(["scan", str(shop), "--contract", str(tmp_path / "none")]) == 2
+    (tmp_path / "other.odcs.yaml").write_text(
+        dump_yaml(export_contract(AssetRef(name="elsewhere"), [], [], contract_id="x"))
+    )
+    assert main(["scan", str(shop), "--contract", str(tmp_path / "other.odcs.yaml")]) == 2
+    assert "does not describe exactly one table" in capsys.readouterr().err
+
+
+def test_file_names_are_safe() -> None:
+    assert file_name("sales.orders") == "sales.orders"
+    assert file_name("../../etc/passwd") == "_.._etc_passwd"
+    assert file_name("a b/c\\d") == "a_b_c_d"
+    assert file_name("...") == "table"
+
+
+# -- contracts Sahifa did not write -----------------------------------------------------------
+
+
+def foreign(properties: list[dict[str, Any]], quality: list[Any] | None = None) -> dict[str, Any]:
+    table: dict[str, Any] = {"name": "orders", "properties": properties}
+    if quality is not None:
+        table["quality"] = quality
+    return {
+        "apiVersion": "v3.0.2",
+        "kind": "DataContract",
+        "id": "x",
+        "version": "1",
+        "status": "active",
+        "schema": [table],
+    }
+
+
+def test_standard_rules_become_checks() -> None:
+    doc = foreign(
+        [
+            {"name": "id", "required": True, "unique": True},
+            {
+                "name": "email",
+                "quality": [
+                    {"metric": "nullValues", "mustBeLessThan": 5, "unit": "percent", "severity": "low"}
+                ],
+            },
+            {
+                "name": "status",
+                "required": True,
+                "quality": [
+                    {
+                        "type": "library",
+                        "rule": "invalidValues",
+                        "arguments": {"validValues": ["paid", "open", 3]},
+                        "mustBe": 0,
+                    },
+                    {"type": "library", "metric": "nullValues", "mustBeLessOrEqualTo": 1, "unit": "percent"},
+                    {"type": "library", "metric": "duplicateValues", "mustBe": 0},
+                ],
+            },
+        ],
+        [{"type": "library", "metric": "rowCount", "mustBeGreaterThan": 0}],
+    )
+    read = import_contract(doc, ORDERS, columns=NAMES)
+    assert read.skipped == []
+    got = {(s.type, s.column): s for s in read.specs}
+    assert sorted(got) == [
+        ("sah.accepted_values", "status"),
+        ("sah.not_null", "email"),
+        ("sah.not_null", "id"),
+        ("sah.not_null", "status"),
+        ("sah.row_count", None),
+        ("sah.unique", "id"),
+        ("sah.unique", "status"),
+    ]
+    assert got["sah.accepted_values", "status"].params == {"values": ["3", "open", "paid"]}
+    assert got["sah.not_null", "email"].max_fail_ratio == 0.05
+    assert got["sah.not_null", "email"].severity == Severity.LOW
+    assert got["sah.not_null", "status"].max_fail_ratio == 0.01  # the rule, not the flag
+    assert got["sah.unique", "id"].severity == Severity.CRITICAL  # the check's own
+    assert got["sah.unique", "id"].id == "sah.unique:orders:id"
+    assert {s.dimension for s in read.specs} == {
+        Dimension.COMPLETENESS,
+        Dimension.UNIQUENESS,
+        Dimension.VALIDITY,
+    }
+
+
+@pytest.mark.parametrize(
+    ("rule", "on", "reason"),
+    [
+        (
+            {"type": "sql", "query": "SELECT count(*) FROM orders", "mustBe": 0},
+            "id",
+            "sql rules are not read yet",
+        ),
+        ({"type": "text", "description": "must be good"}, "id", "a text rule cannot be checked"),
+        ({"type": "custom", "engine": "soda", "implementation": "x"}, "id", "another engine"),
+        (
+            {"metric": "nullValues", "mustBeLessThan": 10, "unit": "rows"},
+            "id",
+            "only mustBe 0 or a limit in percent",
+        ),
+        (
+            {"metric": "nullValues", "mustBeLessThan": 150, "unit": "percent"},
+            "id",
+            "only mustBe 0 or a limit in percent",
+        ),
+        (
+            {"metric": "duplicateValues", "mustBeLessThan": 5, "unit": "percent"},
+            "id",
+            "only mustBe 0 is read",
+        ),
+        ({"metric": "missingValues", "mustBe": 0}, "id", "the metric 'missingValues' is not read"),
+        (
+            {"metric": "invalidValues", "arguments": {"pattern": "^a"}, "mustBe": 0},
+            "id",
+            "only invalidValues with validValues",
+        ),
+        (
+            {"metric": "invalidValues", "arguments": {"validValues": [{"a": 1}]}, "mustBe": 0},
+            "id",
+            "texts or numbers",
+        ),
+        ({"metric": "rowCount", "mustBeGreaterThan": 100}, None, "only rowCount greater than 0"),
+        ({"metric": "nullValues", "mustBe": 0}, None, "on the whole table is not read"),
+        ({"metric": "nullValues", "mustBe": False}, "id", "only mustBe 0 or a limit in percent"),
+        ("nonsense", "id", "not a rule"),
+        ({}, "id", "a rule without a known type"),
+    ],
+)
+def test_what_cannot_be_checked_is_skipped_with_the_reason(rule: Any, on: str | None, reason: str) -> None:
+    doc = foreign([{"name": "id", "quality": [rule]}] if on else [{"name": "id"}], None if on else [rule])
+    read = import_contract(doc, ORDERS, columns=NAMES)
+    assert read.specs == []
+    (skipped,) = read.skipped
+    assert reason in skipped.reason
+    assert skipped.where == ("column id, rule 1" if on else "table, rule 1")
+
+
+def carried(check: dict[str, Any], *, library: bool = False) -> dict[str, Any]:
+    if library:
+        return {
+            "metric": "nullValues",
+            "mustBe": 0,
+            "customProperties": [{"property": "sahifaCheck", "value": check}],
+        }
+    return {"type": "custom", "engine": "sahifa", "implementation": check}
+
+
+@pytest.mark.parametrize(
+    ("check", "on", "reason"),
+    [
+        ({"type": "sah.nope", "params": {}}, "id", "not a check of this Sahifa version"),
+        ({"type": ["sah.range"]}, "id", "not a check of this Sahifa version"),
+        ({"type": "sah.range", "params": {"min": 1}}, "id", "takes the parameters max, min"),
+        ({"type": "sah.range", "params": {"min": 1, "max": 2, "more": 3}}, "id", "takes the parameters"),
+        ({"type": "sah.range", "params": {"min": [1], "max": 2}}, "id", "takes the parameters"),
+        ({"type": "sah.range", "params": "min"}, "id", "not a mapping"),
+        ({"type": "sah.length", "params": {"min": "0 OR 1=1", "max": 5}}, "id", "takes the parameters"),
+        ({"type": "sah.length", "params": {"min": True, "max": 5}}, "id", "takes the parameters"),
+        (
+            {"type": "sah.outliers", "params": {"median": 1, "mad": float("nan"), "z": 6}},
+            "id",
+            "takes the parameters",
+        ),
+        (
+            {"type": "sah.semantic_format", "params": {"semantic_type": "no_such"}},
+            "id",
+            "takes the parameters",
+        ),
+        ({"type": "sah.not_null", "params": {"x": 1}}, "id", "takes the parameters none"),
+        ({"type": "sah.not_null", "maxFailRatio": 1.5}, "id", "tolerance is not between 0 and 1"),
+        ({"type": "sah.not_null", "maxFailRatio": "0"}, "id", "tolerance is not between 0 and 1"),
+        ({"type": "sah.not_null"}, None, "is a check of one column"),
+        ({"type": "sah.not_null", "columns": ["id", "email"]}, "id", "is a check of one column"),
+        ({"type": "sah.row_count"}, "id", "is a check of the whole table"),
+        ({"type": "sah.column_order", "columns": ["ordered_at"]}, None, "names its columns"),
+        (
+            {"type": "sah.column_order", "columns": ["ordered_at", "nope"]},
+            None,
+            "a column the table does not have",
+        ),
+        ({"type": "sah.column_order", "columns": "ordered_at,shipped_at"}, None, "not a list of names"),
+        (
+            {
+                "type": "sah.foreign_key",
+                "params": {"parent": "ghosts", "parent_column": "id", "inferred": False},
+            },
+            "id",
+            "parent table is not in this source",
+        ),
+        ("sah.not_null", "id", "is not a mapping"),
+    ],
+)
+def test_a_wrong_sahifa_rule_is_never_imported(check: Any, on: str | None, reason: str) -> None:
+    doc = foreign(
+        [{"name": "id", "quality": [carried(check)]}] if on else [{"name": "id"}],
+        None if on else [carried(check)],
+    )
+    read = import_contract(doc, ORDERS, columns=NAMES, assets=["orders", "customers"])
+    assert read.specs == []
+    assert reason in read.skipped[0].reason
+
+
+def test_a_rule_on_a_column_the_table_lacks_is_skipped() -> None:
+    doc = foreign([{"name": "nope", "required": True}, {"quality": []}, "x"])
+    read = import_contract(doc, ORDERS, columns=NAMES)
+    assert read.specs == []
+    assert [s.reason for s in read.skipped] == [
+        "a column the table does not have",
+        "a property without a name",
+        "a property without a name",
+    ]
+
+
+def test_the_key_is_built_here_not_taken_from_the_contract() -> None:
+    check = {
+        "type": "sah.metric_anomaly",
+        "params": {"measure": "mean", "rate": 0.01},
+        "id": "evil",
+        "key": "evil",
+    }
+    read = import_contract(foreign([{"name": "id", "quality": [carried(check)]}]), ORDERS, columns=NAMES)
+    assert [s.id for s in read.specs] == ["sah.metric_anomaly:orders:id:mean"]
+    library = carried({"type": "sah.not_blank", "params": {}}, library=True)
+    read = import_contract(foreign([{"name": "id", "quality": [library]}]), ORDERS, columns=NAMES)
+    assert [s.type for s in read.specs] == ["sah.not_blank"]  # the check it names, not the metric
+
+
+# -- what is not a contract -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ({"kind": "Other"}, "kind is not DataContract"),
+        ({"apiVersion": "v2.2.2"}, "only ODCS v3"),
+        ({"apiVersion": 3}, "only ODCS v3"),
+        ({"schema": []}, "has no schema"),
+        ({"schema": "orders"}, "has no schema"),
+        ({"schema": [{"name": "a"}, {"name": "b"}]}, "does not describe orders"),
+        ({"schema": [{"name": "orders", "properties": {}}]}, "properties are not a list"),
+    ],
+)
+def test_what_is_not_a_contract_for_this_table_is_refused(change: dict[str, Any], said: str) -> None:
+    with pytest.raises(UsageError, match=said):
+        import_contract(foreign([]) | change, ORDERS, columns=NAMES)
+
+
+def test_the_schema_object_is_found_by_name() -> None:
+    doc = foreign([]) | {
+        "schema": [
+            {"name": "customers"},
+            {"name": "x", "physicalName": "orders", "properties": [{"name": "id", "unique": True}]},
+        ]
+    }
+    assert [s.id for s in import_contract(doc, ORDERS, columns=NAMES).specs] == ["sah.unique:orders:id"]
+
+
+@pytest.mark.parametrize(
+    ("text", "said"),
+    [
+        ("a: &x [1, 2]\nb: *x\n", "must not use YAML aliases"),
+        ("- 1\n- 2\n", "is a YAML mapping"),
+        ("a: [1, 2\n", "not valid YAML"),
+        ("a: !!python/object/apply:os.system ['true']\n", "not valid YAML"),
+        ("x" * 1_000_001, "at most 1 MB"),
+        ("", "is a YAML mapping"),
+    ],
+)
+def test_the_loader_refuses(text: str, said: str) -> None:
+    with pytest.raises(UsageError, match=said):
+        load_yaml(text)
+
+
+def test_json_is_read_too() -> None:
+    doc = foreign([{"name": "id", "required": True}])
+    assert load_yaml(json.dumps(doc)) == doc
