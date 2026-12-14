@@ -351,6 +351,27 @@ def test_an_iceberg_table_by_its_metadata_file(orders_table: tuple[str, Path], s
     )
 
 
+def test_a_local_iceberg_table_is_read(tmp_path: Path) -> None:
+    """A table written to a local folder, data files and all: its rows are read."""
+    import pyarrow as pa
+    from pyiceberg.catalog.sql import SqlCatalog
+
+    catalog = SqlCatalog(
+        "local", uri=f"sqlite:///{tmp_path}/catalog.db", warehouse=f"file://{tmp_path}/warehouse"
+    )
+    catalog.create_namespace("shop")
+    rows = pa.table({"id": pa.array(range(40), pa.int64()), "city": pa.array(["Berlin", "Paris"] * 20)})
+    table = catalog.create_table("shop.cities", schema=rows.schema)
+    table.append(rows)
+    table.append(rows)  # a second version: the newest holds both appends
+    folder = table.location().removeprefix("file://")
+    with open_source(f"iceberg:{folder}") as src:
+        (asset,) = src.list_assets()
+        assert (asset.name, asset.kind) == ("cities", "table")
+        ident = src.dialect.ident("cities")
+        assert src.query(f"SELECT count(*), count(DISTINCT city) FROM {ident}")[0] == (80, 2)
+
+
 def test_a_local_iceberg_table(orders_table: tuple[str, Path], s3: str, tmp_path: Path) -> None:
     """The table's files copied from S3 into a folder: read at the newest version, its folder
     checked like other files; a second metadata file of the same version is not guessed at."""

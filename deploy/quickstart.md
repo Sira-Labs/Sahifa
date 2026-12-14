@@ -89,7 +89,7 @@ pattern such as `s3://my-bucket/exports/*.parquet` the objects it matches, `iceb
 table. For MinIO or another S3-compatible store add `&endpoint=http://minio:9000`. Give the
 key a policy that allows `s3:GetObject` and `s3:ListBucket` on that location and nothing
 else; for an Iceberg table that is wherever its metadata and data files lie, which can be
-outside the table's folder. The `LAKE_*` lines go into `.env` like the others. Details:
+outside the table's folder but must be in the same bucket. The `LAKE_*` lines go into `.env` like the others. Details:
 `docs/specs/032-s3-and-iceberg.md`.
 
 Each `SAHIFA_CONN_<NAME>` becomes a connection named `<name>` in lower case.
