@@ -174,6 +174,13 @@ async def import_contract(
             )
             out.created += 1
             continue
+        # Column names are joined by commas in a key: a stored check on other columns that
+        # comes to the same key is another check, and is not overwritten.
+        if (check.column_name, list(check.columns or [])) != (spec.column, named):
+            out.skipped.append(
+                ContractSkipped(where=spec.id, reason="a stored check on other columns has the same key")
+            )
+            continue
         before = contract.clean_params(check.params or {})
         same = (
             before == spec.params

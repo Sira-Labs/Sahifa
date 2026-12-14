@@ -9,6 +9,7 @@ import pytest
 import yaml
 from httpx import AsyncClient
 from sahifa_core.synth import write_shop
+from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 from .conftest import needs_db
@@ -273,3 +274,27 @@ async def test_rules_that_do_not_fit_the_table_are_skipped_not_stored(
     ]
     assert (await client.get("/api/checks", params={"asset_id": aid})).json() == before
     await scan(client, cid)  # and the next scan runs as before
+
+
+async def test_a_stored_check_on_other_columns_is_not_overwritten_through_its_key(
+    client: AsyncClient, owner: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, aid = await shop(client, monkeypatch, tmp_path)
+    # A stored check whose key an import would come to with another column.
+    sql_text = (
+        "UPDATE checks SET column_name = 'status' WHERE asset_id = :a AND key = 'sah.not_null:orders:id'"
+    )
+    with owner.begin() as conn:
+        conn.execute(text("SELECT set_config('sahifa.system', 'on', true)"))
+        assert conn.execute(text(sql_text), {"a": aid}).rowcount == 1
+    doc = {
+        "apiVersion": "v3.1.0",
+        "kind": "DataContract",
+        "schema": [{"name": "orders", "properties": [{"name": "id", "required": True}]}],
+    }
+    out = (await client.post(f"/api/assets/{aid}/contract", content=yaml.safe_dump(doc))).json()
+    assert (out["created"], out["updated"]) == (0, 0)
+    assert out["skipped"] == [
+        {"where": "sah.not_null:orders:id", "reason": "a stored check on other columns has the same key"}
+    ]
+    assert (await check_by_key(client, aid, "sah.not_null:orders:id"))["column"] == "status"

@@ -957,3 +957,17 @@ def test_range_ends_with_offsets_in_order_by_the_wall_clock_are_read() -> None:
         foreign([{"name": "ordered_at", "quality": [carried(check)]}]), ORDERS, columns=COLUMNS
     )
     assert read.skipped == [] and len(read.specs) == 1
+
+
+def test_a_second_contract_does_not_replace_a_check_under_the_same_key() -> None:
+    columns = [ContractColumn(n, "DATE", "date") for n in ("a,b", "c", "a", "b,c")]
+    table = {"orders": (ORDERS, columns)}
+
+    def doc(pair: list[str]) -> dict[str, Any]:
+        return foreign(
+            [{"name": c.name} for c in columns], [carried({"type": "sah.column_order", "columns": pair})]
+        )
+
+    saved, skipped = saved_from_contracts([doc(["a,b", "c"]), doc(["a", "b,c"]), doc(["a,b", "c"])], table)
+    assert [s.columns for s in saved["orders"]] == [["a,b", "c"]]
+    assert [s.reason for s in skipped] == ["another contract's rule has the same key"]

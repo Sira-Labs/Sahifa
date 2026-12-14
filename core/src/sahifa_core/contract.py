@@ -900,7 +900,14 @@ def saved_from_contracts(
             raise UsageError(f"{shown} does not describe exactly one table of this source")
         ref, columns = tables[matching[0]]
         read = import_contract(doc, ref, columns=columns, assets=parents)
-        kept = {s.id: s for s in saved.get(ref.label, [])} | {s.id: s for s in read.specs}
+        kept = {s.id: s for s in saved.get(ref.label, [])}
+        for spec in read.specs:
+            other = kept.get(spec.id)
+            # A later contract may state the same check again, not another one under its key.
+            if other is not None and (other.column, other.columns) != (spec.column, spec.columns):
+                skipped.append(Skipped(f"{ref.label}, {spec.id}", "another contract's rule has the same key"))
+                continue
+            kept[spec.id] = spec
         saved[ref.label] = list(kept.values())
         skipped += [Skipped(f"{ref.label}, {s.where}", s.reason) for s in read.skipped]
     return saved, skipped
