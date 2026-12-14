@@ -407,7 +407,14 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
     for c, s in py_specs:
         col = s.column or ""
         if col not in values_cache:
-            values_cache[col] = grouped_values(ctx, col)
+            try:
+                values_cache[col] = grouped_values(ctx, col)
+            except SahifaError as e:
+                if not _manual(s):
+                    raise
+                cannot_run(s, e)
+                failed.add(s.id)
+                continue
         try:
             counts[s.id] = c.evaluate_values(s, values_cache[col])
         except Exception as e:

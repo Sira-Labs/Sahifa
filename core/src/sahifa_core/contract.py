@@ -301,8 +301,9 @@ def _in_order(check_type: str, params: Mapping[str, Any]) -> bool:
         return True
     low, high = params["min"], params["max"]
     if isinstance(low, str):
-        # As the check compares them (`Dialect.timestamp`): the wall-clock time, offsets dropped.
-        first, last = (datetime.fromisoformat(v).replace(tzinfo=None) for v in (low, high))
+        # As the check compares them (`Dialect.timestamp`): the wall-clock time to the second,
+        # offsets dropped.
+        first, last = (datetime.fromisoformat(v).replace(tzinfo=None, microsecond=0) for v in (low, high))
         return first <= last
     return bool(low <= high)
 
