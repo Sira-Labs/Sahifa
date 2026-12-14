@@ -118,6 +118,16 @@ def _number(v: Any) -> bool:
     return math.isfinite(v) and abs(v) <= LARGEST
 
 
+def _finite(v: Any) -> bool:
+    """Any number a database can hold as a double: an end of a range is only compared with."""
+    if isinstance(v, bool) or not isinstance(v, int | float):
+        return False
+    try:
+        return math.isfinite(float(v))
+    except OverflowError:
+        return False
+
+
 def _whole(v: Any) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and abs(v) <= LARGEST
 
@@ -211,7 +221,7 @@ PARAMS: dict[str, tuple[Form, ...]] = {
     "sah.accepted_values": ({"values": _texts},),
     "sah.length": ({"min": lambda v: _whole(v) and v >= 0, "max": lambda v: _whole(v) and v >= 0},),
     # A range of numbers, or of dates and times: both ends of one kind.
-    "sah.range": ({"min": _number, "max": _number}, {"min": _moment, "max": _moment}),
+    "sah.range": ({"min": _finite, "max": _finite}, {"min": _moment, "max": _moment}),
     "sah.outliers": (
         {
             "median": _number,
@@ -261,7 +271,7 @@ def kind_problem(check_type: str, params: Mapping[str, Any], kinds: list[str]) -
     if allowed is not None and not all(k in allowed for k in kinds):
         return f"{check_type} does not run on a column of this type"
     if check_type == "sah.range":
-        numbers = _number(params["min"])
+        numbers = _finite(params["min"])
         if any((k in NUMERIC) != numbers for k in kinds):
             return "the range's ends are not of the column's type"
     if check_type == "sah.column_order" and len({k in NUMERIC for k in kinds}) > 1:

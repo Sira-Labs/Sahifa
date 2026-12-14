@@ -36,6 +36,7 @@ COLUMNS = [
     ContractColumn("shipped_at", "TIMESTAMP", "timestamp"),
     ContractColumn("payload", "BLOB", "binary"),
     ContractColumn("amount", "DOUBLE", "decimal"),
+    ContractColumn("weight", "DOUBLE", "decimal"),
 ]
 NAMES = [c.name for c in COLUMNS]
 
@@ -739,6 +740,7 @@ def test_a_range_of_large_numbers_and_one_value_comes_back() -> None:
     checks = [
         spec("sah.range", "id", params={"min": 5, "max": 10_000_000_000_000_000}),
         spec("sah.range", "amount", params={"min": 2.5, "max": 2.5}),
+        spec("sah.range", "weight", params={"min": -1e301, "max": 1.5e308}),
         spec("sah.range", "ordered_at", params={"min": "2026-01-01T00:00:00", "max": "2026-12-31T23:59:59"}),
     ]
     doc = load_yaml(dump_yaml(export_contract(ORDERS, COLUMNS, checks, contract_id="x")))
