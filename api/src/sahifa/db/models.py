@@ -45,7 +45,18 @@ ASSET_KINDS = ("table", "view", "file")
 CHECK_KINDS = ("rule", "baseline", "manual")
 CHECK_ORIGINS = ("generated", "manual", "suggested", "declared")
 CHECK_STATUSES = ("proposed", "active", "locked", "retired")
-CHECK_ACTIONS = ("created", "regenerated", "approve", "reject", "lock", "unlock", "retire", "restore")
+CHECK_ACTIONS = (
+    "created",
+    "regenerated",
+    "approve",
+    "reject",
+    "lock",
+    "unlock",
+    "retire",
+    "restore",
+    # A data contract was imported (spec 033).
+    "imported",
+)
 FINDING_STATUSES = ("open", "acknowledged", "resolved", "muted")
 # The scanner's actions (past tense), then people's (imperative), as for check events.
 FINDING_ACTIONS = (

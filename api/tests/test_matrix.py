@@ -48,6 +48,10 @@ EMAILS = {
 TARGET = "target@example.org"  # a person who has signed in, for the member routes
 SECRET_REF = "SAHIFA_CONN_MATRIX"
 CSV = ("orders.csv", b"id,amount\n1,10\n2,20\n", "text/csv")
+# A contract that asks for nothing (spec 033): the import is allowed or refused, no check changes.
+EMPTY_CONTRACT = (
+    b"apiVersion: v3.1.0\nkind: DataContract\nid: m\nversion: '1'\nstatus: active\nschema:\n- name: t\n"
+)
 
 # The operations that are not in the matrix: public ones, tested by spec 006, and the session
 # ones, tested below.
@@ -334,6 +338,22 @@ OPS: tuple[Op, ...] = (
         "object",
         200,
         lambda w: (f"/api/checks/{w.fresh()['check']}/lock", {"json": {"version": 1}}),
+    ),
+    Op(
+        "GET",
+        "/api/assets/{asset_id}/contract",
+        "viewer",
+        "object",
+        200,
+        lambda w: (f"/api/assets/{w.tree['asset']}/contract", {}),
+    ),
+    Op(
+        "POST",
+        "/api/assets/{asset_id}/contract",
+        "editor",
+        "object",
+        200,
+        lambda w: (f"/api/assets/{w.tree['asset']}/contract", {"content": EMPTY_CONTRACT}),
     ),
     Op(
         "GET",
