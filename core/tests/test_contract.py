@@ -10,6 +10,7 @@ import pytest
 from jsonschema import Draft201909Validator
 
 from sahifa_core import contract
+from sahifa_core import scan as scan_module
 from sahifa_core.cli import main
 from sahifa_core.contract import (
     ContractColumn,
@@ -22,7 +23,7 @@ from sahifa_core.contract import (
     params_problem,
     saved_from_contracts,
 )
-from sahifa_core.errors import UsageError
+from sahifa_core.errors import SourceError, UsageError
 from sahifa_core.models import AssetRef, CheckSpec, CheckStatus, Dimension, Severity
 from sahifa_core.scan import ScanOptions, run_scan
 
@@ -944,6 +945,37 @@ def test_a_manual_check_that_cannot_run_costs_only_itself(shop, shop_report, sho
     mine = {s.id for s in broken}
     untouched = {r.spec.id: (r.evaluated, r.failed) for r in before.checks if r.spec.id not in mine}
     assert {r.spec.id: (r.evaluated, r.failed) for r in asset.checks if r.spec.id in untouched} == untouched
+
+
+def test_a_manual_check_whose_values_cannot_be_grouped_costs_only_itself(  # type: ignore[no-untyped-def]
+    shop, shop_report, shop_now, monkeypatch
+) -> None:
+    """Reading a column's values for a check evaluated in Python is inside the boundary too."""
+    orders = next(a.ref for a in shop_report.assets if a.ref.name == "orders")
+    grouped = scan_module.grouped_values
+
+    def failing(ctx, column):  # type: ignore[no-untyped-def]
+        if ctx.asset.ref.label == orders.label and column == "id":
+            raise SourceError("the query took too long")
+        return grouped(ctx, column)
+
+    monkeypatch.setattr(scan_module, "grouped_values", failing)
+    check = manual("sah.semantic_format", orders, "id", params={"semantic_type": "email"})
+    report = run_scan(str(shop), ScanOptions(sample_rows=0, now=shop_now), saved={orders.label: [check]})
+    asset = next(a for a in report.assets if a.ref.name == "orders")
+    before = next(a for a in shop_report.assets if a.ref.name == "orders")
+    assert asset.error is None
+    assert {u.spec.id: u.reason for u in asset.unevaluated}.get(check.id) == "cannot_run"
+    untouched = {r.spec.id: (r.evaluated, r.failed) for r in before.checks if r.spec.id != check.id}
+    assert untouched
+    assert {r.spec.id: (r.evaluated, r.failed) for r in asset.checks if r.spec.id in untouched} == untouched
+
+
+def test_date_ends_are_compared_to_the_second_as_the_check_renders_them() -> None:
+    same_second = {"min": "2026-01-01T00:00:00.900", "max": "2026-01-01T00:00:00.100"}
+    assert params_problem("sah.range", same_second) is None
+    later = {"min": "2026-01-01T00:00:01.100", "max": "2026-01-01T00:00:00.900"}
+    assert "min is above max" in (params_problem("sah.range", later) or "")
 
 
 def test_text_that_looks_like_a_number_in_either_yaml_stays_text() -> None:
