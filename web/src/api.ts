@@ -7,6 +7,7 @@ import type {
   AuditEntry,
   AuditFilters,
   CheckAction,
+  ContractImport,
   Connection,
   ConnectionCreate,
   ConnectionTest,
@@ -353,6 +354,15 @@ export const api = {
     apiGet<MeasureHistory>(`/api/assets/${enc(assetId)}/measures${query({ column })}`),
   columnThresholds: (assetId: string, column: string) =>
     apiGet<MeasureThresholds>(`/api/assets/${enc(assetId)}/measures/thresholds${query({ column })}`),
+  /** Where the asset's ODCS contract is downloaded (spec 033). */
+  contractUrl: (assetId: string) => `/api/assets/${enc(assetId)}/contract`,
+  /** Import a contract's rules as manual checks of the asset; the body is the YAML as it is. */
+  importContract: (assetId: string, text: string) =>
+    request<ContractImport>(`/api/assets/${enc(assetId)}/contract`, {
+      method: "POST",
+      headers: { "Content-Type": "application/yaml" },
+      body: text,
+    }),
   listChecks: (assetId: string) => apiGet<StoredCheck[]>(`/api/checks${query({ asset_id: assetId })}`),
   changeCheck: (check: Pick<StoredCheck, "id" | "version">, action: CheckAction) =>
     apiSend<StoredCheck>("POST", `/api/checks/${enc(check.id)}/${action}`, { version: check.version }),

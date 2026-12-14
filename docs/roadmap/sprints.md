@@ -204,8 +204,8 @@ Goal: Sahifa scans where companies keep their data.
 | S7-1 | Snowflake connector with pushdown, sampling and read-only sessions | M | the shop loaded into Snowflake gives the same findings as DuckDB (gate G3) |
 | S7-2 | BigQuery connector with pushdown, sampling and a cost estimate before a first scan | M | the same parity test passes on BigQuery |
 | S7-3 | S3 and Iceberg through DuckDB, with credentials by reference | S | an Iceberg table on S3 scans like a local Parquet file ✅ spec 032 (the table is named by its location; catalogs later) |
-| S7-4 | SAP HANA, BW/4HANA and Datasphere through the optional `sahifa-connector-hana` package (ADR-0014) | S | a HANA trial schema scans read-only |
-| S7-5 | ODCS v3 contracts: infer from checks, export, import as manual checks (ADR-0013) | S | an exported contract re-imports to the same checks |
+| S7-4 | SAP HANA, BW/4HANA and Datasphere through the optional `sahifa-connector-hana` package (ADR-0014) | S | a HANA trial schema scans read-only ⏸ waits for a HANA instance to test against (owner, see TASKS.md) |
+| S7-5 | ODCS v3 contracts: infer from checks, export, import as manual checks (ADR-0013) | S | an exported contract re-imports to the same checks ✅ spec 033 (one contract per table; `sql` rules with sprint 8) |
 
 ## Sprint 8 — rule packs, custom SQL, alerts (R2)
 

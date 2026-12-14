@@ -482,3 +482,17 @@ class AuditEntry(BaseModel):
     summary: str
     before: dict[str, Any] | None
     after: dict[str, Any] | None
+
+
+class ContractSkipped(BaseModel):
+    """A rule or property of an imported contract that did not become a check (spec 033)."""
+
+    where: str
+    reason: str
+
+
+class ContractImportOut(BaseModel):
+    created: int = 0
+    updated: int = 0
+    unchanged: int = 0
+    skipped: list[ContractSkipped] = Field(default_factory=list)

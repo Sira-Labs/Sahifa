@@ -322,7 +322,7 @@ export type AssetReport = {
   error: string | null;
 };
 
-export type UnevaluatedCheck = { spec: CheckSpec; reason: "column_missing" | "parent_missing" | "unknown_type" };
+export type UnevaluatedCheck = { spec: CheckSpec; reason: "column_missing" | "parent_missing" | "unknown_type" | "cannot_run" | "personal_column" };
 
 export type SourceInfo = { kind: "duckdb" | "postgres"; label: string };
 
@@ -518,3 +518,11 @@ export type HistoryPoint = {
   checks: number;
   dimensions: Partial<Record<Dimension, DimensionScore>>;
 };
+
+/** What importing a data contract did (spec 033). */
+export interface ContractImport {
+  created: number;
+  updated: number;
+  unchanged: number;
+  skipped: { where: string; reason: string }[];
+}

@@ -339,7 +339,9 @@ class UnevaluatedCheck(BaseModel):
     """A saved check that could not run this scan, kept so the owner sees a stale lock (spec 007)."""
 
     spec: CheckSpec
-    reason: Literal["column_missing", "parent_missing", "unknown_type"]
+    # `cannot_run`: a manual check (from a contract) whose parameters do not fit the table.
+    # `personal_column`: a manual check on the values of a column that holds personal data.
+    reason: Literal["column_missing", "parent_missing", "unknown_type", "cannot_run", "personal_column"]
 
 
 class ColumnReport(BaseModel):
