@@ -161,6 +161,9 @@ API (`api/tests/test_settings.py`): `test_prod_refuses_placeholder_s3_secret`,
 
 - Iceberg through a catalog (REST, Glue, Unity): the table is named by where it lies. With
   the warehouse connectors of sprint 7.
+- An Iceberg table whose data files lie in another bucket than the table: the keys are set
+  for the table's bucket only, so those files are read without them and the scan fails
+  unless that bucket is public. Keep a table's files in one bucket.
 - Delta Lake and Hudi tables; Google Cloud Storage and Azure Blob Storage: later R2 stories,
   on the same mechanism.
 - Credentials from an instance role or a web identity: only static keys and session tokens
