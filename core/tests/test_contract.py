@@ -364,6 +364,23 @@ def test_standard_rules_become_checks() -> None:
             "only rowCount greater than 0",
         ),
         (
+            # Nor does a tolerance in the carried check.
+            {
+                "type": "library",
+                "metric": "rowCount",
+                "mustBeGreaterThan": 0,
+                "mustBeLessThan": 100,
+                "customProperties": [
+                    {
+                        "property": "sahifaCheck",
+                        "value": {"type": "sah.row_count", "params": {}, "maxFailRatio": 0.02},
+                    }
+                ],
+            },
+            None,
+            "only rowCount greater than 0",
+        ),
+        (
             # The check it carries does not let the second limit through.
             {
                 "type": "library",
@@ -412,7 +429,7 @@ def test_standard_rules_become_checks() -> None:
                 "customProperties": [{"property": "sahifaCheck", "value": {"type": ["x"]}}],
             },
             "id",
-            "not a check of this Sahifa version",
+            "carries a check its metric does not stand for",
         ),
         (
             {
@@ -673,7 +690,10 @@ def test_the_key_is_built_here_not_taken_from_the_contract() -> None:
     assert [s.id for s in read.specs] == ["sah.metric_anomaly:orders:id:mean"]
     library = carried({"type": "sah.not_blank", "params": {}}, library=True)
     read = import_contract(foreign([{"name": "status", "quality": [library]}]), ORDERS, columns=COLUMNS)
-    assert [s.type for s in read.specs] == ["sah.not_blank"]  # the check it names, not the metric
+    assert read.specs == []  # a standard rule carries the check its metric stands for, no other
+    assert [s.reason for s in read.skipped] == [
+        "it carries a check its metric does not stand for"
+    ]  # the check it names, not the metric
 
 
 # -- what is not a contract -------------------------------------------------------------------

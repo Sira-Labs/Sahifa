@@ -677,15 +677,16 @@ def _edited(rule: Mapping[str, Any], column: str | None, carried: Mapping[str, A
     say what the carried check does (a person edited the file), else None. The standard
     fields are what other tools read, so they win."""
     check_type = carried.get("type")
-    if rule.get("type", "library") != "library" or not isinstance(check_type, str):
-        return None
-    was = carried.get("maxFailRatio", 0.0)
-    if (
-        check_type not in LIBRARY_METRIC
-        or not _share(was)
-        or (check_type != "sah.accepted_values" and was > 0 and check_type != "sah.not_null")
+    if _kind(rule) != "library":
+        return None  # a custom rule of Sahifa's engine: the check it holds is all there is
+    # A standard rule carries the check its metric stands for, or it is not one Sahifa wrote.
+    if not isinstance(check_type, str) or LIBRARY_METRIC.get(check_type) != rule.get(
+        "metric", rule.get("rule")
     ):
-        return None  # not a check the standard fields can say; the import's own checks decide
+        return "it carries a check its metric does not stand for"
+    was = carried.get("maxFailRatio", 0.0)
+    if not _share(was):
+        return "its tolerance is not between 0 and 1"
     read = _foreign(rule, column)
     if isinstance(read, str):
         return f"its standard fields were changed to something Sahifa does not read ({read})"
