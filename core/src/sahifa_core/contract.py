@@ -301,10 +301,9 @@ def _in_order(check_type: str, params: Mapping[str, Any]) -> bool:
         return True
     low, high = params["min"], params["max"]
     if isinstance(low, str):
-        try:
-            return bool(datetime.fromisoformat(low) <= datetime.fromisoformat(high))
-        except (TypeError, ValueError):  # one with a time zone, one without
-            return False
+        # As the check compares them (`Dialect.timestamp`): the wall-clock time, offsets dropped.
+        first, last = (datetime.fromisoformat(v).replace(tzinfo=None) for v in (low, high))
+        return first <= last
     return bool(low <= high)
 
 
@@ -526,6 +525,9 @@ def _core_schema() -> None:
     )
     for name, pattern, first in forms:
         _Loader.add_implicit_resolver(f"tag:yaml.org,2002:{name}", re.compile(pattern), first)
+        # The dumper keeps PyYAML's YAML 1.1 forms and gets these on top: it quotes every
+        # text that either reading would take for something else (`0o10`, `1e3`, `yes`).
+        _Dumper.add_implicit_resolver(f"tag:yaml.org,2002:{name}", re.compile(pattern), first)
     _Loader.add_constructor("tag:yaml.org,2002:int", _whole_number)
     _Loader.add_constructor("tag:yaml.org,2002:float", _real_number)
     _Loader.add_constructor("tag:yaml.org,2002:bool", _truth)

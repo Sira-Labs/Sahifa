@@ -364,6 +364,20 @@ def test_standard_rules_become_checks() -> None:
             "only rowCount greater than 0",
         ),
         (
+            # The check it carries does not let the second limit through.
+            {
+                "type": "library",
+                "metric": "rowCount",
+                "mustBeGreaterThan": 0,
+                "mustBeLessThan": 100,
+                "customProperties": [
+                    {"property": "sahifaCheck", "value": {"type": "sah.row_count", "params": {}}}
+                ],
+            },
+            None,
+            "only rowCount greater than 0",
+        ),
+        (
             {"metric": "nullValues", "mustBeLessThan": 5, "unit": "percent"},
             "id",
             "only mustBe 0 or mustBeLessOrEqualTo",
@@ -484,7 +498,11 @@ def carried(check: dict[str, Any], *, library: bool = False) -> dict[str, Any]:
             "min is above max",
         ),
         (
-            {"type": "sah.range", "params": {"min": "2026-01-01T00:00:00+00:00", "max": "2026-02-01"}},
+            # Compared as the check does, by the wall clock: 03:00 is after 02:00.
+            {
+                "type": "sah.range",
+                "params": {"min": "2026-01-01T03:00:00+03:00", "max": "2026-01-01T02:00:00+00:00"},
+            },
             "ordered_at",
             "min is above max",
         ),
@@ -906,3 +924,36 @@ def test_a_manual_check_that_cannot_run_costs_only_itself(shop, shop_report, sho
     mine = {s.id for s in broken}
     untouched = {r.spec.id: (r.evaluated, r.failed) for r in before.checks if r.spec.id not in mine}
     assert {r.spec.id: (r.evaluated, r.failed) for r in asset.checks if r.spec.id in untouched} == untouched
+
+
+def test_text_that_looks_like_a_number_in_either_yaml_stays_text() -> None:
+    texts = [
+        "0o10",
+        "1e3",
+        "1E3",
+        "0x1F",
+        "010",
+        "~",
+        ".5",
+        "+1",
+        "-0",
+        "1_000",
+        "on",
+        "null",
+        "true",
+        ".inf",
+        "1.",
+        "0o8",
+    ]
+    doc = {"a": [*texts, ""], "counts": dict.fromkeys(texts, 1)}
+    assert load_yaml(dump_yaml(doc)) == doc
+    numbers = {"n": [8, 1000.0, 0.5, True, None, -1]}
+    assert load_yaml(dump_yaml(numbers)) == numbers
+
+
+def test_range_ends_with_offsets_in_order_by_the_wall_clock_are_read() -> None:
+    check = {"type": "sah.range", "params": {"min": "2026-01-01T00:00:00+00:00", "max": "2026-02-01"}}
+    read = import_contract(
+        foreign([{"name": "ordered_at", "quality": [carried(check)]}]), ORDERS, columns=COLUMNS
+    )
+    assert read.skipped == [] and len(read.specs) == 1
