@@ -518,3 +518,11 @@ export type HistoryPoint = {
   checks: number;
   dimensions: Partial<Record<Dimension, DimensionScore>>;
 };
+
+/** What importing a data contract did (spec 033). */
+export interface ContractImport {
+  created: number;
+  updated: number;
+  unchanged: number;
+  skipped: { where: string; reason: string }[];
+}

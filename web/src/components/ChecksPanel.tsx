@@ -5,6 +5,7 @@ import { formatParams } from "../format";
 import type { AssetReport, CheckAction, CheckStatus, StoredCheck } from "../types";
 import { VIEWER_REASON, allows } from "../workspace";
 import { SeverityChip, StatusChip } from "./Chips";
+import { ContractSection } from "./ContractSection";
 
 const TABS: { id: CheckStatus; label: string; empty: string }[] = [
   { id: "proposed", label: "Proposed", empty: "No proposed checks. New baselines appear here after a scan." },
@@ -194,6 +195,7 @@ export function ChecksPanel({ scanId, label, asset }: { scanId: string; label: s
               </ul>
             )}
           </div>
+          {assetId && <ContractSection assetId={assetId} readOnly={readOnly} />}
         </>
       )}
     </section>
