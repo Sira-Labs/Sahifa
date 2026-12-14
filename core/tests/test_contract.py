@@ -10,12 +10,13 @@ import pytest
 from jsonschema import Draft201909Validator
 
 from sahifa_core import contract
-from sahifa_core.cli import file_name, main
+from sahifa_core.cli import main
 from sahifa_core.contract import (
     ContractColumn,
     contracts_of,
     dump_yaml,
     export_contract,
+    file_name,
     import_contract,
     load_yaml,
     params_problem,

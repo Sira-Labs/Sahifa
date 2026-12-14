@@ -87,13 +87,6 @@ def access_command(source: list[str], *, as_json: bool) -> int:
     return ACCESS_EXIT[report.verdict]
 
 
-def file_name(label: str) -> str:
-    """An asset label as a file name: what is not a letter, digit, dot, dash or underscore
-    becomes an underscore."""
-    safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in label).strip(".")
-    return safe[:120] or "table"
-
-
 def saved_checks(source: str | list[str], paths: list[Path]) -> dict[str, list[Any]]:
     """The checks of the given contracts (files, or folders of `*.odcs.yaml`) as the saved
     manual checks of a scan of `source`. What a contract asks for and Sahifa cannot check is
@@ -258,11 +251,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"sahifa: {e}", file=sys.stderr)
         return 3
     if args.command == "contract":
-        from .contract import contracts_of, dump_yaml
+        from .contract import contracts_of, dump_yaml, file_name
 
         args.out.mkdir(parents=True, exist_ok=True)
+        written: set[str] = set()
         for label, doc in contracts_of(report).items():
-            path = args.out / f"{file_name(label)}.odcs.yaml"
+            name = file_name(label)
+            while name in written:  # two labels can come to one file name
+                name += "_"
+            written.add(name)
+            path = args.out / f"{name}.odcs.yaml"
             path.write_text(dump_yaml(doc), encoding="utf-8")
             print(path)
         return 0

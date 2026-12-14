@@ -197,6 +197,13 @@ def spec_id(
 # -- export -------------------------------------------------------------------------------------
 
 
+def file_name(label: str) -> str:
+    """An asset label as a file name: what is not a letter, digit, dot, dash or underscore
+    becomes an underscore."""
+    safe = "".join(ch if ch.isascii() and (ch.isalnum() or ch in "._-") else "_" for ch in label).strip(".")
+    return safe[:120] or "table"
+
+
 def contract_id(label: str) -> str:
     """A stable id for the contract of an asset known only by its label (the command line)."""
     return f"sahifa-{uuid.uuid5(uuid.NAMESPACE_URL, 'sahifa:asset:' + label)}"
