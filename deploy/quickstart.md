@@ -91,7 +91,9 @@ key a policy that allows `s3:GetObject` and `s3:ListBucket` on that location and
 else; for an Iceberg table that is wherever its metadata and data files lie. Its data
 files can be outside the table's folder but must be in the same bucket; where the metadata is
 not in the folder's `metadata/`, name the metadata file
-(`iceberg:s3://my-bucket/path/<file>.metadata.json`). The `LAKE_*` lines go into `.env` like the others. Details:
+(`iceberg:s3://my-bucket/path/<file>.metadata.json?credentials=LAKE&region=eu-central-1`). A
+named metadata file is read as it is: later versions of the table are not picked up until the
+source names the new file. Name the folder wherever you can, and Sahifa reads the newest. The `LAKE_*` lines go into `.env` like the others. Details:
 `docs/specs/032-s3-and-iceberg.md`.
 
 Each `SAHIFA_CONN_<NAME>` becomes a connection named `<name>` in lower case.
