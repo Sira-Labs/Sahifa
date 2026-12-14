@@ -9,6 +9,7 @@ import { useShowsWorkspaces, useWorkspaceFilter } from "../workspace";
 
 const KINDS: { value: string; label: string }[] = [
   { value: "check.", label: "Checks" },
+  { value: "contract.", label: "Contracts" },
   { value: "finding.", label: "Findings" },
   { value: "schedule.", label: "Schedules" },
   { value: "scan.", label: "Scans" },

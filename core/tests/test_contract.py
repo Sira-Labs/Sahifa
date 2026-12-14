@@ -35,6 +35,7 @@ COLUMNS = [
     ContractColumn("ordered_at", "TIMESTAMP", "timestamp"),
     ContractColumn("shipped_at", "TIMESTAMP", "timestamp"),
     ContractColumn("payload", "BLOB", "binary"),
+    ContractColumn("amount", "DOUBLE", "decimal"),
 ]
 NAMES = [c.name for c in COLUMNS]
 
@@ -60,6 +61,19 @@ def spec(check_type: str, column: str | None = None, **more: Any) -> CheckSpec:
 def valid(doc: dict[str, Any]) -> None:
     errors = sorted(Draft201909Validator(SCHEMA).iter_errors(doc), key=str)
     assert not errors, errors[0].message
+
+
+def columns_of(asset) -> list[ContractColumn]:  # type: ignore[no-untyped-def]
+    return [
+        ContractColumn(
+            c.profile.name,
+            c.profile.physical_type,
+            c.profile.logical_type.value,
+            c.profile.semantic_type,
+            c.profile.role.value == "key",
+        )
+        for c in asset.columns
+    ]
 
 
 def essence(specs: list[CheckSpec]) -> list[tuple[Any, ...]]:
@@ -173,29 +187,15 @@ def exported(report) -> list[CheckSpec]:  # type: ignore[no-untyped-def]
 
 
 def test_an_exported_contract_imports_to_the_same_checks(shop_report) -> None:  # type: ignore[no-untyped-def]
-    labels = [a.ref.label for a in shop_report.assets]
+    labels = {a.ref.label: [c.profile.name for c in a.columns] for a in shop_report.assets}
     back: list[CheckSpec] = []
     for asset in shop_report.assets:
         doc = load_yaml(dump_yaml(contracts_of(shop_report)[asset.ref.label]))
-        read = import_contract(doc, asset.ref, columns=[c.profile.name for c in asset.columns], assets=labels)
+        read = import_contract(doc, asset.ref, columns=columns_of(asset), assets=labels)
         assert read.skipped == []
         assert {(s.origin, s.status) for s in read.specs} == {("manual", CheckStatus.ACTIVE)}
         back += read.specs
-        again = export_contract(
-            asset.ref,
-            [
-                ContractColumn(
-                    c.profile.name,
-                    c.profile.physical_type,
-                    c.profile.logical_type.value,
-                    c.profile.semantic_type,
-                    c.profile.role.value == "key",
-                )
-                for c in asset.columns
-            ],
-            read.specs,
-            contract_id=doc["id"],
-        )
+        again = export_contract(asset.ref, columns_of(asset), read.specs, contract_id=doc["id"])
         assert again == doc
     want = [s.model_copy(update={"params": contract.clean_params(s.params)}) for s in exported(shop_report)]
     assert essence(back) == essence(want)
@@ -204,7 +204,7 @@ def test_an_exported_contract_imports_to_the_same_checks(shop_report) -> None:  
 
 def test_a_scan_with_its_own_contracts_finds_the_same(shop, shop_report, shop_now, tmp_path) -> None:  # type: ignore[no-untyped-def]
     docs = [load_yaml(dump_yaml(d)) for d in contracts_of(shop_report).values()]
-    assets = {a.ref.label: (a.ref, [c.profile.name for c in a.columns]) for a in shop_report.assets}
+    assets = {a.ref.label: (a.ref, columns_of(a)) for a in shop_report.assets}
     saved, skipped = saved_from_contracts(docs, assets)
     assert skipped == []
     again = run_scan(str(shop), ScanOptions(sample_rows=0, now=shop_now), saved=saved)
@@ -280,7 +280,7 @@ def test_standard_rules_become_checks() -> None:
                     {
                         "type": "library",
                         "rule": "invalidValues",
-                        "arguments": {"validValues": ["paid", "open", 3]},
+                        "arguments": {"validValues": ["paid", "open", "3"]},
                         "mustBe": 0,
                     },
                     {"type": "library", "metric": "nullValues", "mustBeLessOrEqualTo": 1, "unit": "percent"},
@@ -290,7 +290,7 @@ def test_standard_rules_become_checks() -> None:
         ],
         [{"type": "library", "metric": "rowCount", "mustBeGreaterThan": 0}],
     )
-    read = import_contract(doc, ORDERS, columns=NAMES)
+    read = import_contract(doc, ORDERS, columns=COLUMNS)
     assert read.skipped == []
     got = {(s.type, s.column): s for s in read.specs}
     assert sorted(got) == [
@@ -349,7 +349,12 @@ def test_standard_rules_become_checks() -> None:
         (
             {"metric": "invalidValues", "arguments": {"validValues": [{"a": 1}]}, "mustBe": 0},
             "id",
-            "texts or numbers",
+            "must be texts",
+        ),
+        (
+            {"metric": "invalidValues", "arguments": {"validValues": ["01", 2]}, "mustBe": 0},
+            "id",
+            "must be texts",
         ),
         ({"metric": "rowCount", "mustBeGreaterThan": 100}, None, "only rowCount greater than 0"),
         ({"metric": "nullValues", "mustBe": 0}, None, "on the whole table is not read"),
@@ -360,7 +365,7 @@ def test_standard_rules_become_checks() -> None:
 )
 def test_what_cannot_be_checked_is_skipped_with_the_reason(rule: Any, on: str | None, reason: str) -> None:
     doc = foreign([{"name": "id", "quality": [rule]}] if on else [{"name": "id"}], None if on else [rule])
-    read = import_contract(doc, ORDERS, columns=NAMES)
+    read = import_contract(doc, ORDERS, columns=COLUMNS)
     assert read.specs == []
     (skipped,) = read.skipped
     assert reason in skipped.reason
@@ -406,6 +411,135 @@ def carried(check: dict[str, Any], *, library: bool = False) -> dict[str, Any]:
         ({"type": "sah.row_count"}, "id", "is a check of the whole table"),
         ({"type": "sah.column_order", "columns": ["ordered_at"]}, None, "names its columns"),
         (
+            {"type": "sah.column_order", "columns": ["ordered_at", "shipped_at", "ordered_at"]},
+            None,
+            "each once",
+        ),
+        ({"type": "sah.column_order", "columns": ["ordered_at", "amount"]}, None, "two columns of one type"),
+        (
+            {"type": "sah.column_order", "columns": ["status", "email"]},
+            None,
+            "does not run on a column of this type",
+        ),
+        ({"type": "sah.duplicate_rows", "columns": ["status", "id", "status"]}, None, "each once"),
+        ({"type": "sah.range", "params": {"min": "abc", "max": "abd"}}, "id", "takes the parameters"),
+        ({"type": "sah.range", "params": {"min": 1, "max": "2026-01-01"}}, "id", "takes the parameters"),
+        ({"type": "sah.range", "params": {"min": "nan", "max": "inf"}}, "id", "takes the parameters"),
+        ({"type": "sah.range", "params": {"min": 10**400, "max": 1}}, "id", "takes the parameters"),
+        (
+            {"type": "sah.range", "params": {"min": "2026-01-01", "max": "2026-02-01"}},
+            "id",
+            "not of the column's type",
+        ),
+        ({"type": "sah.range", "params": {"min": 1, "max": 2}}, "ordered_at", "not of the column's type"),
+        (
+            {"type": "sah.range", "params": {"min": 1, "max": 2}},
+            "status",
+            "does not run on a column of this type",
+        ),
+        ({"type": "sah.outliers", "params": {"median": 1, "mad": 0, "z": 6}}, "id", "takes the parameters"),
+        (
+            {"type": "sah.outliers", "params": {"median": 1, "mad": 1e308, "z": 1e308}},
+            "id",
+            "takes the parameters",
+        ),
+        (
+            {"type": "sah.outliers", "params": {"median": 1, "mad": 1, "z": 6}},
+            "status",
+            "does not run on a column",
+        ),
+        ({"type": "sah.future_dates"}, "status", "does not run on a column of this type"),
+        (
+            {"type": "sah.freshness", "params": {"max_age_hours": 24}},
+            "id",
+            "does not run on a column of this type",
+        ),
+        ({"type": "sah.pattern", "params": {"patterns": []}}, "status", "takes the parameters"),
+        ({"type": "sah.pattern", "params": {"patterns": ["A{5+}{5+}"]}}, "status", "takes the parameters"),
+        ({"type": "sah.accepted_values", "params": {"values": []}}, "status", "takes the parameters"),
+        ({"type": "sah.accepted_values", "params": {"values": ["a\x00b"]}}, "status", "takes the parameters"),
+        (
+            {"type": "sah.accepted_values", "params": {"values": ["a\ud800"]}},
+            "status",
+            "takes the parameters",
+        ),
+        (
+            {"type": "sah.accepted_values", "params": {"values": ["a@example.org"]}},
+            "email",
+            "personal column",
+        ),
+        (
+            {"type": "sah.metric_anomaly", "params": {"measure": "mean", "rate": 1e-320}},
+            "id",
+            "takes the parameters",
+        ),
+        (
+            {"type": "sah.metric_anomaly", "params": {"measure": "mean", "rate": 0.01}},
+            "status",
+            "a mean needs a numeric",
+        ),
+        (
+            {"type": "sah.distribution_shift", "params": {"form": "values", "rows": 0, "counts": {"a": 1}}},
+            "status",
+            "takes the",
+        ),
+        (
+            {"type": "sah.distribution_shift", "params": {"form": "values", "rows": 5, "counts": {}}},
+            "status",
+            "takes the",
+        ),
+        (
+            {
+                "type": "sah.distribution_shift",
+                "params": {"form": "values", "rows": 5, "counts": {"a": -1, "b": 2}},
+            },
+            "status",
+            "takes the",
+        ),
+        (
+            {"type": "sah.distribution_shift", "params": {"form": "values", "rows": 5, "counts": {"a": 0}}},
+            "status",
+            "takes the",
+        ),
+        (
+            {
+                "type": "sah.distribution_shift",
+                "params": {"form": "numeric", "rows": 5, "quantiles": {"median": 1}},
+            },
+            "id",
+            "takes the",
+        ),
+        (
+            {
+                "type": "sah.distribution_shift",
+                "params": {
+                    "form": "numeric",
+                    "rows": 5,
+                    "quantiles": dict.fromkeys(("min", "p01", "p25", "p50", "p75", "p99", "max"), 1),
+                },
+            },
+            "status",
+            "a numeric baseline needs a numeric column",
+        ),
+        ({"type": "sah.schema_drift", "params": {"columns": []}}, None, "takes the parameters"),
+        (
+            {
+                "type": "sah.schema_drift",
+                "params": {"columns": [{"name": "a", "type": "INT"}, {"name": "a", "type": "INT"}]},
+            },
+            None,
+            "takes the parameters",
+        ),
+        (
+            {
+                "type": "sah.foreign_key",
+                "params": {"parent": "customers", "parent_column": "nope", "inferred": False},
+            },
+            "id",
+            "parent table does not have that column",
+        ),
+        ({"type": "sah.not_null", "maxFailRatio": 16**400}, "id", "tolerance is not between 0 and 1"),
+        (
             {"type": "sah.column_order", "columns": ["ordered_at", "nope"]},
             None,
             "a column the table does not have",
@@ -424,22 +558,23 @@ def carried(check: dict[str, Any], *, library: bool = False) -> dict[str, Any]:
 )
 def test_a_wrong_sahifa_rule_is_never_imported(check: Any, on: str | None, reason: str) -> None:
     doc = foreign(
-        [{"name": "id", "quality": [carried(check)]}] if on else [{"name": "id"}],
+        [{"name": on, "quality": [carried(check)]}] if on else [{"name": "id"}],
         None if on else [carried(check)],
     )
-    read = import_contract(doc, ORDERS, columns=NAMES, assets=["orders", "customers"])
+    read = import_contract(doc, ORDERS, columns=COLUMNS, assets={"orders": NAMES, "customers": ["id"]})
     assert read.specs == []
     assert reason in read.skipped[0].reason
 
 
 def test_a_rule_on_a_column_the_table_lacks_is_skipped() -> None:
-    doc = foreign([{"name": "nope", "required": True}, {"quality": []}, "x"])
-    read = import_contract(doc, ORDERS, columns=NAMES)
+    doc = foreign([{"name": "nope", "required": True}, {"quality": []}, "x", {"name": "", "required": True}])
+    read = import_contract(doc, ORDERS, columns=COLUMNS)
     assert read.specs == []
     assert [s.reason for s in read.skipped] == [
         "a column the table does not have",
-        "a property without a name",
-        "a property without a name",
+        "a property without a usable name",
+        "a property without a usable name",
+        "a property without a usable name",
     ]
 
 
@@ -450,10 +585,10 @@ def test_the_key_is_built_here_not_taken_from_the_contract() -> None:
         "id": "evil",
         "key": "evil",
     }
-    read = import_contract(foreign([{"name": "id", "quality": [carried(check)]}]), ORDERS, columns=NAMES)
+    read = import_contract(foreign([{"name": "id", "quality": [carried(check)]}]), ORDERS, columns=COLUMNS)
     assert [s.id for s in read.specs] == ["sah.metric_anomaly:orders:id:mean"]
     library = carried({"type": "sah.not_blank", "params": {}}, library=True)
-    read = import_contract(foreign([{"name": "id", "quality": [library]}]), ORDERS, columns=NAMES)
+    read = import_contract(foreign([{"name": "status", "quality": [library]}]), ORDERS, columns=COLUMNS)
     assert [s.type for s in read.specs] == ["sah.not_blank"]  # the check it names, not the metric
 
 
@@ -474,7 +609,7 @@ def test_the_key_is_built_here_not_taken_from_the_contract() -> None:
 )
 def test_what_is_not_a_contract_for_this_table_is_refused(change: dict[str, Any], said: str) -> None:
     with pytest.raises(UsageError, match=said):
-        import_contract(foreign([]) | change, ORDERS, columns=NAMES)
+        import_contract(foreign([]) | change, ORDERS, columns=COLUMNS)
 
 
 def test_the_schema_object_is_found_by_name() -> None:
@@ -484,7 +619,7 @@ def test_the_schema_object_is_found_by_name() -> None:
             {"name": "x", "physicalName": "orders", "properties": [{"name": "id", "unique": True}]},
         ]
     }
-    assert [s.id for s in import_contract(doc, ORDERS, columns=NAMES).specs] == ["sah.unique:orders:id"]
+    assert [s.id for s in import_contract(doc, ORDERS, columns=COLUMNS).specs] == ["sah.unique:orders:id"]
 
 
 @pytest.mark.parametrize(
@@ -506,3 +641,109 @@ def test_the_loader_refuses(text: str, said: str) -> None:
 def test_json_is_read_too() -> None:
     doc = foreign([{"name": "id", "required": True}])
     assert load_yaml(json.dumps(doc)) == doc
+
+
+def test_text_with_line_breaks_of_any_kind_survives_yaml() -> None:
+    doc = {"a": ["x\x85y", "x y", "x\ny", " lead", "007", "yes", "1:30", "2026-01-01", "ü"]}
+    assert load_yaml(dump_yaml(doc)) == doc
+
+
+def test_numbers_are_read_as_yaml_1_2_reads_them() -> None:
+    read = load_yaml("a: 1:30\nb: 12\nc: 1.5\nd: 190:20:30.15\n")
+    assert read == {"a": "1:30", "b": 12, "c": 1.5, "d": "190:20:30.15"}
+    assert load_yaml("a: " + "1:" * 200_000 + "1\n")["a"].startswith("1:1:")  # at once, not in minutes
+
+
+def test_an_edited_standard_rule_wins_over_the_check_it_carried() -> None:
+    checks = [
+        spec("sah.not_null", "email", max_fail_ratio=0.02),
+        spec("sah.accepted_values", "status", params={"values": ["open", "paid"]}),
+        spec("sah.unique", "id"),
+    ]
+    doc = export_contract(ORDERS, COLUMNS, checks, contract_id="x")
+    by_name = {p["name"]: p for p in doc["schema"][0]["properties"]}
+    same = import_contract(doc, ORDERS, columns=COLUMNS)
+    assert [(s.id, s.params, s.max_fail_ratio) for s in same.specs] == sorted(
+        (s.id, s.params, s.max_fail_ratio) for s in checks
+    )
+    by_name["email"]["quality"][0]["mustBeLessOrEqualTo"] = 50
+    by_name["status"]["quality"][0]["arguments"]["validValues"] = ["zzz"]
+    by_name["id"]["quality"][0]["mustBe"] = 7
+    read = import_contract(doc, ORDERS, columns=COLUMNS)
+    got = {s.type: s for s in read.specs}
+    assert got["sah.not_null"].max_fail_ratio == 0.5
+    assert got["sah.accepted_values"].params == {"values": ["zzz"]}
+    assert [(s.where, s.reason) for s in read.skipped] == [
+        (
+            "column id, rule 1",
+            "its standard fields were changed to something Sahifa does not read (only mustBe 0 is read)",
+        )
+    ]
+    assert got["sah.unique"].id == "sah.unique:orders:id"  # the flag `unique: true` still stands
+
+
+def test_a_stated_severity_is_told_apart_from_the_check_types_own() -> None:
+    doc = foreign(
+        [
+            {"name": "id", "required": True},
+            {"name": "status", "quality": [{"metric": "nullValues", "mustBe": 0, "severity": "low"}]},
+            {"name": "email", "quality": [{"metric": "nullValues", "mustBe": 0, "severity": "urgent"}]},
+        ]
+    )
+    read = import_contract(doc, ORDERS, columns=COLUMNS)
+    assert read.severity_given == {"sah.not_null:orders:status"}
+    own = contract.BY_TYPE["sah.not_null"].severity
+    assert {s.column: s.severity for s in read.specs} == {"id": own, "status": Severity.LOW, "email": own}
+
+
+def manual(check_type: str, asset: AssetRef, column: str | None = None, **more: Any) -> CheckSpec:
+    columns = more.pop("columns", [])
+    params = more.pop("params", {})
+    check = contract.BY_TYPE[check_type]
+    key = f"{check_type}:{asset.label}:{column or ','.join(columns)}:{len(more)}{sorted(params)}"
+    return CheckSpec(
+        id=key,
+        type=check_type,
+        asset=asset,
+        column=column,
+        columns=columns,
+        params=params,
+        dimension=check.dimension,
+        severity=check.severity,
+        kind=check.kind,
+        status=CheckStatus.ACTIVE,
+        origin="manual",
+    )
+
+
+def test_a_manual_check_that_cannot_run_costs_only_itself(shop, shop_report, shop_now) -> None:  # type: ignore[no-untyped-def]
+    """Whatever does not fit the table (here: put past the import by hand) is listed as
+    unevaluated; the table keeps its other results and the scan its end."""
+    orders = next(a.ref for a in shop_report.assets if a.ref.name == "orders")
+    quantiles = {"form": "numeric", "rows": 5, "quantiles": {"p50": 1}}
+    broken = [
+        manual("sah.range", orders, "status", params={"min": 1, "max": 2}),  # numbers on a text column
+        manual("sah.range", orders, "id", params={"min": "abc", "max": "abd"}),  # not numbers at all
+        manual("sah.outliers", orders, "status", params={"median": 1, "mad": 1, "z": 6}),
+        manual("sah.column_order", orders, columns=["id", "status", "id"]),
+        manual("sah.pattern", orders, "status", params={"patterns": []}),
+        manual("sah.freshness", orders, "status", params={"max_age_hours": 24}),
+        manual(
+            "sah.distribution_shift", orders, "status", params={"form": "values", "rows": 0, "counts": {}}
+        ),
+        manual("sah.distribution_shift", orders, "id", params=quantiles),
+        manual("sah.metric_anomaly", orders, "id", params={"measure": "mean", "rate": 1e-320}),
+        manual("sah.semantic_format", orders, "status", params={"semantic_type": "no_such"}),
+        manual("sah.length", orders, "status", params={}),
+    ]
+    report = run_scan(str(shop), ScanOptions(sample_rows=0, now=shop_now), saved={orders.label: broken})
+    asset = next(a for a in report.assets if a.ref.name == "orders")
+    before = next(a for a in shop_report.assets if a.ref.name == "orders")
+    assert asset.error is None
+    stopped = {u.spec.id: u.reason for u in asset.unevaluated}
+    ran = {r.spec.id for r in asset.checks}
+    assert all(stopped.get(s.id) == "cannot_run" or s.id in ran for s in broken)
+    assert len(stopped) >= 8
+    mine = {s.id for s in broken}
+    untouched = {r.spec.id: (r.evaluated, r.failed) for r in before.checks if r.spec.id not in mine}
+    assert {r.spec.id: (r.evaluated, r.failed) for r in asset.checks if r.spec.id in untouched} == untouched

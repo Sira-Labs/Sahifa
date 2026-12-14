@@ -221,6 +221,8 @@ def run_scan(
                     con.release(rel)
                 report, dims = asset_report(prof, evaluation.results)
                 report.unevaluated = evaluation.unevaluated
+                # A table whose checks could not run says so; it is not a table without faults.
+                report.error = prof.error
                 seconds, queries = _timing[label]
                 seconds += time.monotonic() - t
                 queries += con.queries - before
@@ -303,41 +305,122 @@ def missing_reason(s: CheckSpec, ctx: Context) -> str | None:
     return None
 
 
+def _trial(c: Check, s: CheckSpec, ctx: Context) -> None:
+    """Build a manual check's SQL and let the database bind it against no rows. Raises when
+    the check cannot run on this table."""
+    if c.evaluation != "sql":
+        return
+    counted = f"{c.n_expr(s, ctx)}, {'0' if c.own_query else c.k_expr(s, ctx)}"
+    ctx.src.query(ctx.rel.query(f"SELECT {counted} FROM {ctx.rel.ref} AS s WHERE 1 = 0"))
+    if c.own_query:
+        c.k_query(s, ctx)
+    c.examples_sql(s, ctx)
+
+
+def _manual(s: CheckSpec) -> bool:
+    return s.origin == "manual"
+
+
 def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetEvaluation:
     """Generate the asset's checks, reconcile them with the saved ones and evaluate the result.
 
     Retired checks are not evaluated. A saved check whose column (or parent table) is gone is
-    listed as unevaluated instead of failing the asset."""
+    listed as unevaluated instead of failing the asset. So is a manual check that cannot run:
+    its parameters come from a file a person wrote (spec 033), and whatever is wrong with
+    them must cost that check only, never the table's other results or the scan."""
     generated = [s for c in CATALOGUE for s in c.generate(ctx)]
     out = AssetEvaluation()
     specs: list[tuple[Check, CheckSpec]] = []
+    originals: dict[str, CheckSpec] = {}
+
+    def cannot_run(s: CheckSpec, e: Exception) -> None:
+        log.warning("check.cannot_run %s: %s: %s", s.id, type(e).__name__, str(e)[:200])
+        out.unevaluated.append(UnevaluatedCheck(spec=originals.get(s.id, s), reason="cannot_run"))
+
     for s in reconcile(generated, saved or []):
+        originals[s.id] = s
         reason = missing_reason(s, ctx)
         if reason is not None:
             out.specs.append(s)
             out.unevaluated.append(UnevaluatedCheck(spec=s, reason=reason))  # type: ignore[arg-type]
             continue
         # Evaluate a copy: profile checks note what they measured in their params.
-        specs.append((BY_TYPE[s.type], s.model_copy(deep=True)))
+        copy = s.model_copy(deep=True)
         out.specs.append(s)
+        if _manual(s) and s.status.scores:
+            try:
+                _trial(BY_TYPE[s.type], copy, ctx)
+            except Exception as e:
+                cannot_run(s, e)
+                continue
+        specs.append((BY_TYPE[s.type], copy))
     counts: dict[str, tuple[int, int, list[tuple[str, int]]]] = {}
     sql_specs = [(c, s) for c, s in specs if c.evaluation == "sql"]
+
+    def counted(some: list[tuple[Check, CheckSpec]]) -> tuple[Any, ...]:
+        exprs = [f"{c.n_expr(s, ctx)}, {'0' if c.own_query else c.k_expr(s, ctx)}" for c, s in some]
+        return ctx.src.query(ctx.rel.query(f"SELECT {', '.join(exprs)} FROM {ctx.rel.ref} AS s"))[0]
+
+    def own_count(c: Check, s: CheckSpec) -> int:
+        return int(ctx.src.query(c.k_query(s, ctx))[0][0] or 0)
+
     if sql_specs:
-        exprs = [f"{c.n_expr(s, ctx)}, {'0' if c.own_query else c.k_expr(s, ctx)}" for c, s in sql_specs]
-        row = ctx.src.query(ctx.rel.query(f"SELECT {', '.join(exprs)} FROM {ctx.rel.ref} AS s"))[0]
+        try:
+            row = counted(sql_specs)
+        except SahifaError:
+            # One query counts every check of the table. When it fails and manual checks are in
+            # it, each of those is run alone: the ones that fail on the rows (a text that is
+            # no number) are set aside, and the others are counted again without them.
+            stopped: set[str] = set()
+            for c, s in sql_specs:
+                if _manual(s):
+                    try:
+                        counted([(c, s)])
+                    except SahifaError as e:
+                        cannot_run(s, e)
+                        stopped.add(s.id)
+            if not stopped:
+                raise
+            specs = [(c, s) for c, s in specs if s.id not in stopped]
+            sql_specs = [(c, s) for c, s in sql_specs if s.id not in stopped]
+            row = counted(sql_specs) if sql_specs else ()
         for i, (c, s) in enumerate(sql_specs):
-            k = int(ctx.src.query(c.k_query(s, ctx))[0][0] or 0) if c.own_query else int(row[2 * i + 1] or 0)
+            if c.own_query:
+                try:
+                    k = own_count(c, s)
+                except SahifaError as e:
+                    if not _manual(s):
+                        raise
+                    cannot_run(s, e)
+                    continue
+            else:
+                k = int(row[2 * i + 1] or 0)
             counts[s.id] = (int(row[2 * i] or 0), k, [])
+        specs = [(c, s) for c, s in specs if c.evaluation != "sql" or s.id in counts]
     py_specs = [(c, s) for c, s in specs if c.evaluation == "python"]
     values_cache: dict[str, list[tuple[str, int]]] = {}
+    failed: set[str] = set()
     for c, s in py_specs:
         col = s.column or ""
         if col not in values_cache:
             values_cache[col] = grouped_values(ctx, col)
-        counts[s.id] = c.evaluate_values(s, values_cache[col])
+        try:
+            counts[s.id] = c.evaluate_values(s, values_cache[col])
+        except Exception as e:
+            if not _manual(s):
+                raise
+            cannot_run(s, e)
+            failed.add(s.id)
     for c, s in specs:
         if c.evaluation == "profile":
-            counts[s.id] = c.evaluate_profile(s, ctx)
+            try:
+                counts[s.id] = c.evaluate_profile(s, ctx)
+            except Exception as e:
+                if not _manual(s):
+                    raise
+                cannot_run(s, e)
+                failed.add(s.id)
+    specs = [(c, s) for c, s in specs if s.id not in failed]
 
     dropped: set[str] = set()
     kept = []
@@ -361,7 +444,13 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
             if sql:
                 examples = [(str(v), int(m)) for v, m in ctx.src.query(sql)]
             skipped = s.id not in fetch
-        result = result_of(c, s, n, k, examples, ctx)
+        try:
+            result = result_of(c, s, n, k, examples, ctx)
+        except Exception as e:
+            if not _manual(s):
+                raise
+            cannot_run(s, e)
+            continue
         result.examples_skipped = skipped
         out.results.append(result)
     explain_findings(ctx, kept, out.results, values_cache)

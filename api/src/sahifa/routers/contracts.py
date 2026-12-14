@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 
+import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
@@ -87,18 +88,35 @@ async def import_contract(
     body = await request.body()
     if len(body) > contract.MAX_BYTES:
         raise HTTPException(413, "a contract is at most 1 MB")
-    names = list(await db.scalars(select(AssetColumn.name).where(AssetColumn.asset_id == asset.id)))
-    siblings = await db.execute(
-        select(Asset.namespace, Asset.name).where(Asset.connection_id == asset.connection_id)
-    )
-    ref = AssetRef(namespace=asset.namespace, name=asset.name, kind=asset.kind)  # type: ignore[arg-type]
-    try:
-        read = contract.import_contract(
-            contract.load_yaml(body),
-            ref,
-            columns=names,
-            assets=[label_of(namespace, name) for namespace, name in siblings],
+    columns = [
+        contract.ContractColumn(
+            name=c.name,
+            physical_type=c.physical_type,
+            logical_type=c.logical_type,
+            semantic_type=c.semantic_type,
+            key=c.role == "key",
         )
+        for c in await db.scalars(select(AssetColumn).where(AssetColumn.asset_id == asset.id))
+    ]
+    # The tables a foreign key may point at, with their columns.
+    parents: dict[str, list[str]] = {}
+    siblings = await db.execute(
+        select(Asset.namespace, Asset.name, AssetColumn.name)
+        .outerjoin(AssetColumn, AssetColumn.asset_id == Asset.id)
+        .where(Asset.connection_id == asset.connection_id)
+    )
+    for namespace, name, column in siblings:
+        parents.setdefault(label_of(namespace, name), [])
+        if column is not None:
+            parents[label_of(namespace, name)].append(column)
+    ref = AssetRef(namespace=asset.namespace, name=asset.name, kind=asset.kind)  # type: ignore[arg-type]
+
+    def read_contract() -> contract.Imported:
+        return contract.import_contract(contract.load_yaml(body), ref, columns=columns, assets=parents)
+
+    try:
+        # Off the event loop: a megabyte of YAML takes seconds to read.
+        read = await anyio.to_thread.run_sync(read_contract)
     except UsageError as e:
         raise HTTPException(422, str(e)) from e
 
@@ -114,8 +132,10 @@ async def import_contract(
     }
     out = ContractImportOut(skipped=[ContractSkipped(where=s.where, reason=s.reason) for s in read.skipped])
     for spec in read.specs:
-        columns, severity = list(spec.columns), spec.severity.value
+        named, severity = list(spec.columns), spec.severity.value
         check = existing.get(spec.id)
+        if check is not None and spec.id not in read.severity_given:
+            severity = check.severity  # the contract states none: the check keeps its own
         if check is None:
             check_id = (
                 await db.execute(
@@ -130,7 +150,7 @@ async def import_contract(
                         origin="manual",
                         status="active",
                         params=spec.params,
-                        columns=columns,
+                        columns=named,
                         severity=severity,
                         max_fail_ratio=spec.max_fail_ratio,
                     )
@@ -157,7 +177,7 @@ async def import_contract(
         before = contract.clean_params(check.params or {})
         same = (
             before == spec.params
-            and list(check.columns or []) == columns
+            and list(check.columns or []) == named
             and check.severity == severity
             and abs(check.max_fail_ratio - spec.max_fail_ratio) < 1e-12
             and check.origin == "manual"
@@ -168,7 +188,7 @@ async def import_contract(
             continue
         status = check.status
         check.params = spec.params
-        check.columns = columns
+        check.columns = named
         check.severity = severity
         check.max_fail_ratio = spec.max_fail_ratio
         check.origin = "manual"

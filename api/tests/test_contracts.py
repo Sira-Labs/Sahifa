@@ -177,6 +177,8 @@ async def test_a_foreign_contract_creates_and_changes_checks(
         ("column no_such_column", "a column the table does not have"),
         ("table, rule 1", "sah.length is a check of one column"),
     ]
+    # The contract states no severity for `required`: the check keeps the one it had.
+    assert (await check_by_key(client, aid, "sah.not_null:orders:id"))["severity"] == retired["severity"]
     restored = await check_by_key(client, aid, "sah.not_null:orders:id")
     assert (restored["status"], restored["origin"], restored["version"]) == (
         "active",
@@ -214,3 +216,60 @@ async def test_what_is_not_a_contract_is_refused(
     assert r.status_code == status, r.text
     assert said in r.text
     assert (await client.get("/api/checks", params={"asset_id": aid})).json() == before
+
+
+async def test_rules_that_do_not_fit_the_table_are_skipped_not_stored(
+    client: AsyncClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cid, aid = await shop(client, monkeypatch, tmp_path)
+    before = (await client.get("/api/checks", params={"asset_id": aid})).json()
+
+    def rule(check: dict[str, Any]) -> dict[str, Any]:
+        return {"type": "custom", "engine": "sahifa", "implementation": check}
+
+    doc = {
+        "apiVersion": "v3.1.0",
+        "kind": "DataContract",
+        "schema": [
+            {
+                "name": "orders",
+                "properties": [
+                    {
+                        "name": "status",
+                        "quality": [
+                            rule({"type": "sah.range", "params": {"min": 1, "max": 2}}),
+                            rule({"type": "sah.accepted_values", "params": {"values": ["a\u0000b"]}}),
+                            rule({"type": "sah.not_null", "maxFailRatio": 16**300}),
+                        ],
+                    },
+                    {
+                        "name": "customer_id",
+                        "quality": [
+                            rule(
+                                {
+                                    "type": "sah.foreign_key",
+                                    "params": {
+                                        "parent": "customers",
+                                        "parent_column": "nope",
+                                        "inferred": False,
+                                    },
+                                }
+                            )
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+    r = await client.post(f"/api/assets/{aid}/contract", content=yaml.safe_dump(doc))
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert (out["created"], out["updated"], out["unchanged"]) == (0, 0, 0)
+    assert [s["reason"] for s in out["skipped"]] == [
+        "sah.range does not run on a column of this type",
+        "sah.accepted_values takes the parameters values, each of the kind the check uses",
+        "its tolerance is not between 0 and 1",
+        "its parent table does not have that column",
+    ]
+    assert (await client.get("/api/checks", params={"asset_id": aid})).json() == before
+    await scan(client, cid)  # and the next scan runs as before

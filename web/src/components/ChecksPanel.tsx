@@ -34,6 +34,7 @@ const UNEVALUATED: Record<string, string> = {
   column_missing: "Not evaluated: its column no longer exists.",
   parent_missing: "Not evaluated: the referenced table no longer exists.",
   unknown_type: "Not evaluated: this check type is unknown.",
+  cannot_run: "Not evaluated: its parameters do not fit this table. Retire it, or import a corrected contract.",
 };
 
 /** Where a check looks: its column, its columns, or the table. */
@@ -84,7 +85,7 @@ export function ChecksPanel({ scanId, label, asset }: { scanId: string; label: s
   const tab = chosen ?? (counts.proposed > 0 ? "proposed" : "active");
   const shown = (checks.data ?? []).filter((c) => c.status === tab);
   // All checks of an asset share its workspace; a viewer there sees the actions disabled (spec 016).
-  const readOnly = (checks.data ?? []).some((c) => !allows(c.role));
+  const readOnly = (checks.data ?? []).some((c) => !allows(c.role)) || !allows(stored.data?.role);
   const results = new Map(asset.checks.map((r) => [r.spec.id, r]));
   const unevaluated = new Map((asset.unevaluated ?? []).map((u) => [u.spec.id, u.reason]));
 

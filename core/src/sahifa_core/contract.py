@@ -12,9 +12,11 @@ parameters of a check end up in the SQL a scan runs (rendered by `sql.py`, never
 from __future__ import annotations
 
 import math
+import re
 import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 import yaml
@@ -23,6 +25,7 @@ from . import semantics
 from .checks import BY_TYPE
 from .errors import UsageError
 from .models import AssetRef, CheckSpec, CheckStatus, Dimension, LogicalType, ScanReport, Severity
+from .profile import pattern_regex
 
 ODCS_VERSION = "v3.1.0"
 ENGINE = "sahifa"
@@ -95,30 +98,58 @@ class Skipped:
 class Imported:
     specs: list[CheckSpec] = field(default_factory=list)
     skipped: list[Skipped] = field(default_factory=list)
+    # The keys of the checks whose severity the contract states; the others carry their
+    # check type's own, and a stored check keeps the one it has.
+    severity_given: set[str] = field(default_factory=set)
 
 
 # -- parameters ---------------------------------------------------------------------------------
 
+QUANTILES = frozenset({"min", "p01", "p25", "p50", "p75", "p99", "max"})
+# Numbers a contract may carry: finite, and no larger than a database would hold.
+LARGEST = 1e15
+
 
 def _number(v: Any) -> bool:
-    return isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
+    if isinstance(v, bool) or not isinstance(v, int | float):
+        return False
+    if isinstance(v, int):
+        return abs(v) <= LARGEST
+    return math.isfinite(v) and abs(v) <= LARGEST
 
 
 def _whole(v: Any) -> bool:
-    return isinstance(v, int) and not isinstance(v, bool)
+    return isinstance(v, int) and not isinstance(v, bool) and abs(v) <= LARGEST
 
 
 def _text(v: Any) -> bool:
-    return isinstance(v, str) and len(v) <= 2000
+    """Text a check can compare with: no control characters (a database refuses some, YAML
+    rewrites others) and no half characters."""
+    return (
+        isinstance(v, str)
+        and len(v) <= 2000
+        and not any(ch < " " or "\x7f" <= ch <= "\x9f" or "\ud800" <= ch <= "\udfff" for ch in v)
+        and "\u2028" not in v
+        and "\u2029" not in v
+    )
+
+
+def _name(v: Any) -> bool:
+    return _text(v) and bool(v)
 
 
 def _texts(v: Any) -> bool:
-    return isinstance(v, list) and len(v) <= 5000 and all(_text(x) for x in v)
+    return isinstance(v, list) and 1 <= len(v) <= 5000 and all(_text(x) for x in v)
 
 
-def _bound(v: Any) -> bool:
-    """A range's end: a number, or a date or time as text."""
-    return _number(v) or (_text(v) and bool(v))
+def _moment(v: Any) -> bool:
+    if not _name(v):
+        return False
+    try:
+        datetime.fromisoformat(v)
+    except ValueError:
+        return False
+    return True
 
 
 def _share(v: Any) -> bool:
@@ -126,21 +157,47 @@ def _share(v: Any) -> bool:
 
 
 def _rate(v: Any) -> bool:
-    return _number(v) and 0 < v < 1
+    return _number(v) and 1e-6 <= v < 1
 
 
-def _numbers_by_name(v: Any) -> bool:
-    return isinstance(v, dict) and len(v) <= 5000 and all(_text(k) and _number(x) for k, x in v.items())
+def _rows(v: Any) -> bool:
+    return _whole(v) and v >= 1
+
+
+def _counts(v: Any) -> bool:
+    return (
+        isinstance(v, dict)
+        and 1 <= len(v) <= 5000
+        and all(_text(k) and _whole(x) and x >= 0 for k, x in v.items())
+        and sum(v.values()) > 0
+    )
+
+
+def _quantiles(v: Any) -> bool:
+    return isinstance(v, dict) and set(v) == QUANTILES and all(_number(x) for x in v.values())
+
+
+def _patterns(v: Any) -> bool:
+    """Value shapes as the profile writes them (`A`, `9`, `{5+}`, other characters as they are)."""
+    if not (isinstance(v, list) and 1 <= len(v) <= 20 and all(_name(p) and len(p) <= 200 for p in v)):
+        return False
+    try:
+        for shape in v:
+            re.compile(pattern_regex(shape, "[A-Za-z]"))
+    except re.error:
+        return False
+    return True
 
 
 def _schema_columns(v: Any) -> bool:
     return (
         isinstance(v, list)
-        and len(v) <= 5000
+        and 1 <= len(v) <= 5000
         and all(
-            isinstance(c, dict) and set(c) == {"name", "type"} and _text(c["name"]) and _text(c["type"])
+            isinstance(c, dict) and set(c) == {"name", "type"} and _name(c["name"]) and _text(c["type"])
             for c in v
         )
+        and len({c["name"] for c in v}) == len(v)
     )
 
 
@@ -150,23 +207,73 @@ Form = dict[str, Callable[[Any], bool]]
 PARAMS: dict[str, tuple[Form, ...]] = {
     "sah.type_conformance": ({"expected": lambda v: v in ("number", "date"), "majority": _share},),
     "sah.semantic_format": ({"semantic_type": lambda v: _text(v) and v in semantics.BY_NAME},),
-    "sah.pattern": ({"patterns": _texts},),
+    "sah.pattern": ({"patterns": _patterns},),
     "sah.accepted_values": ({"values": _texts},),
-    "sah.length": ({"min": _whole, "max": _whole},),
-    "sah.range": ({"min": _bound, "max": _bound},),
-    "sah.outliers": ({"median": _number, "mad": _number, "z": lambda v: _number(v) and v > 0},),
+    "sah.length": ({"min": lambda v: _whole(v) and v >= 0, "max": lambda v: _whole(v) and v >= 0},),
+    # A range of numbers, or of dates and times: both ends of one kind.
+    "sah.range": ({"min": _number, "max": _number}, {"min": _moment, "max": _moment}),
+    "sah.outliers": (
+        {
+            "median": _number,
+            "mad": lambda v: _number(v) and v > 0,
+            "z": lambda v: _number(v) and 0 < v <= 1000,
+        },
+    ),
     "sah.foreign_key": (
-        {"parent": _text, "parent_column": _text, "inferred": lambda v: isinstance(v, bool)},
+        {"parent": _name, "parent_column": _name, "inferred": lambda v: isinstance(v, bool)},
     ),
     "sah.distribution_shift": (
-        {"form": lambda v: v == "values", "rows": _whole, "counts": _numbers_by_name},
-        {"form": lambda v: v == "numeric", "rows": _whole, "quantiles": _numbers_by_name},
+        {"form": lambda v: v == "values", "rows": _rows, "counts": _counts},
+        {"form": lambda v: v == "numeric", "rows": _rows, "quantiles": _quantiles},
     ),
     "sah.metric_anomaly": ({"measure": lambda v: v in ("null_share", "mean"), "rate": _rate},),
     "sah.schema_drift": ({"columns": _schema_columns},),
     "sah.freshness": ({"max_age_hours": lambda v: _number(v) and v > 0},),
     "sah.volume_trend": ({"rate": _rate, "days": lambda v: _whole(v) and 7 <= v <= 366},),
 }
+
+NUMERIC = frozenset({"integer", "decimal"})
+TEMPORAL = frozenset({"date", "timestamp"})
+TEXTUAL = frozenset({"text"})
+# The kinds of column a check type can run on; a type that is not listed runs on any.
+COLUMN_KINDS: dict[str, frozenset[str]] = {
+    "sah.not_blank": TEXTUAL,
+    "sah.type_conformance": TEXTUAL,
+    "sah.semantic_format": TEXTUAL,
+    "sah.pattern": TEXTUAL,
+    "sah.length": TEXTUAL,
+    "sah.whitespace": TEXTUAL,
+    "sah.non_printing": TEXTUAL,
+    "sah.casing_variants": TEXTUAL,
+    "sah.outliers": NUMERIC,
+    "sah.future_dates": TEMPORAL,
+    "sah.implausible_dates": TEMPORAL,
+    "sah.freshness": TEMPORAL,
+    "sah.volume_trend": TEMPORAL,
+    "sah.column_order": NUMERIC | TEMPORAL,
+    "sah.range": NUMERIC | TEMPORAL,
+}
+# Checks that count values: on a column of personal data their counts would answer "is this
+# value in the table?", which the masked examples are there to prevent.
+VALUE_CHECKS = frozenset({"sah.accepted_values", "sah.pattern", "sah.distribution_shift"})
+
+
+def kind_problem(check_type: str, params: Mapping[str, Any], kinds: list[str]) -> str | None:
+    """Why a check type does not fit columns of these logical types, or None when it does."""
+    allowed = COLUMN_KINDS.get(check_type)
+    if allowed is not None and not all(k in allowed for k in kinds):
+        return f"{check_type} does not run on a column of this type"
+    if check_type == "sah.range":
+        numbers = _number(params["min"])
+        if any((k in NUMERIC) != numbers for k in kinds):
+            return "the range's ends are not of the column's type"
+    if check_type == "sah.column_order" and len({k in NUMERIC for k in kinds}) > 1:
+        return "sah.column_order compares two columns of one type"
+    if check_type == "sah.distribution_shift" and params["form"] == "numeric" and kinds[0] not in NUMERIC:
+        return "a numeric baseline needs a numeric column"
+    if check_type == "sah.metric_anomaly" and params["measure"] == "mean" and kinds[0] not in NUMERIC:
+        return "a mean needs a numeric column"
+    return None
 
 
 def params_problem(check_type: str, params: Any) -> str | None:
@@ -329,7 +436,9 @@ def export_contract(
 
 
 class _Loader(yaml.SafeLoader):
-    """Plain data only, and no aliases: a few nested anchors can stand for gigabytes."""
+    """Plain data only, and no aliases: a few nested anchors can stand for gigabytes. Numbers
+    are read as YAML 1.2 does: `1:30` is text, not a base-sixty number whose reading takes
+    time that grows with the square of its length."""
 
     def compose_node(self, parent: Any, index: Any) -> Any:
         if self.check_event(yaml.AliasEvent):
@@ -337,8 +446,37 @@ class _Loader(yaml.SafeLoader):
         return super().compose_node(parent, index)
 
 
+class _Dumper(yaml.SafeDumper):
+    """Text is written so that it reads back as the same text."""
+
+
+def _represent_text(dumper: yaml.SafeDumper, value: str) -> yaml.ScalarNode:
+    # A line break of any kind inside a plain or folded scalar comes back as a space.
+    odd = any(ch in value for ch in "\n\r\x85\u2028\u2029")
+    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style='"' if odd else None)
+
+
+_Dumper.add_representer(str, _represent_text)
+
+
 def dump_yaml(doc: Mapping[str, Any]) -> str:
-    return yaml.safe_dump(dict(doc), sort_keys=False, allow_unicode=True, width=100)
+    return yaml.dump(dict(doc), Dumper=_Dumper, sort_keys=False, allow_unicode=True, width=100)
+
+
+def _plain_numbers() -> None:
+    """Drop PyYAML's base-sixty forms of int and float from the loader."""
+    sixty = re.compile(r"[-+]?[0-9][0-9_]*(:[0-9_.]*)+")
+    kept: dict[str | None, list[tuple[str, re.Pattern[str]]]] = {}
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items():
+        for tag, pattern in resolvers:
+            if tag in ("tag:yaml.org,2002:int", "tag:yaml.org,2002:float"):
+                source = pattern.pattern
+                pattern = re.compile(f"(?!{sixty.pattern}$)(?:{source})", pattern.flags)
+            kept.setdefault(first, []).append((tag, pattern))
+    _Loader.yaml_implicit_resolvers = kept
+
+
+_plain_numbers()
 
 
 def load_yaml(text: str | bytes) -> dict[str, Any]:
@@ -352,7 +490,7 @@ def load_yaml(text: str | bytes) -> dict[str, Any]:
         mark = getattr(e, "problem_mark", None)
         where = f" (line {mark.line + 1})" if mark is not None else ""
         raise UsageError(f"the contract is not valid YAML{where}") from e
-    except (RecursionError, ValueError) as e:
+    except (RecursionError, ValueError, OverflowError) as e:
         raise UsageError("the contract is not valid YAML") from e
     if not isinstance(doc, dict):
         raise UsageError("a contract is a YAML mapping")
@@ -436,9 +574,10 @@ def _foreign(rule: Mapping[str, Any], column: str | None) -> tuple[str, dict[str
         values = arguments.get("validValues") if isinstance(arguments, dict) else None
         if not isinstance(values, list) or not values or tolerance is None:
             return "only invalidValues with validValues and mustBe 0 or a limit in percent is read"
-        if not all(isinstance(v, str | int | float) and not isinstance(v, bool) for v in values):
-            return "validValues must be texts or numbers"
-        return "sah.accepted_values", {"values": sorted({str(v) for v in values})}, tolerance
+        # YAML has already read an unquoted 007 as 7 and 1.0 as a number: only text is sure.
+        if not all(isinstance(v, str) for v in values):
+            return "validValues must be texts; put numbers in quotes"
+        return "sah.accepted_values", {"values": sorted(set(values))}, tolerance
     return (
         f"the metric {metric!r} is not read"
         if isinstance(metric, str) and len(metric) <= 40
@@ -446,21 +585,79 @@ def _foreign(rule: Mapping[str, Any], column: str | None) -> tuple[str, dict[str
     )
 
 
+def _edited(rule: Mapping[str, Any], column: str | None, carried: Mapping[str, Any]) -> Any:
+    """For a standard rule Sahifa wrote: what its standard fields say when they no longer
+    say what the carried check does (a person edited the file), else None. The standard
+    fields are what other tools read, so they win."""
+    if rule.get("type", "library") != "library" or carried.get("type") not in LIBRARY_METRIC:
+        return None
+    read = _foreign(rule, column)
+    if isinstance(read, str):
+        return f"its standard fields were changed to something Sahifa does not read ({read})"
+    check_type, params, tolerance = read
+    was = carried.get("maxFailRatio", 0.0)
+    same = (
+        check_type == carried.get("type")
+        and (check_type != "sah.accepted_values" or params == carried.get("params"))
+        and isinstance(was, int | float)
+        and abs(tolerance - was) < 1e-8
+    )
+    return None if same else read
+
+
 def import_contract(
     doc: Mapping[str, Any],
     asset: AssetRef,
     *,
-    columns: Iterable[str],
-    assets: Iterable[str] | None = None,
+    columns: Iterable[ContractColumn],
+    assets: Mapping[str, Iterable[str]] | None = None,
 ) -> Imported:
     """The checks a contract asks for on `asset`, as manual checks, and what was skipped.
 
-    `columns` are the asset's columns; `assets` the labels a foreign key may point at (None:
-    not checked). Raises `UsageError` when `doc` is not an ODCS v3 contract for this asset."""
-    known = set(columns)
-    labels = None if assets is None else set(assets)
+    `columns` are the asset's columns; `assets` the tables a foreign key may point at, by
+    label with their column names (None: not checked). Raises `UsageError` when `doc` is not
+    an ODCS v3 contract for this asset."""
+    known = {c.name: c for c in columns}
+    parents = None if assets is None else {label: set(names) for label, names in assets.items()}
     out = Imported()
     found: dict[str, CheckSpec] = {}
+
+    def problem(check_type: Any, column: str | None, several: Any, params: Any, tolerance: Any) -> str | None:
+        """Why this is not a check Sahifa can run on the asset, or None when it is."""
+        if not isinstance(check_type, str) or check_type not in BY_TYPE:
+            return "not a check of this Sahifa version"
+        if not isinstance(several, list) or not all(isinstance(c, str) for c in several):
+            return "its columns are not a list of names"
+        shape = SHAPE.get(check_type, "column")
+        if shape == "column" and (column is None or several):
+            return f"{check_type} is a check of one column"
+        if shape == "table" and (column is not None or several):
+            return f"{check_type} is a check of the whole table"
+        if shape == "columns" and (
+            column is not None
+            or len(set(several)) != len(several)
+            or not COLUMNS_NEEDED[check_type](len(several))
+        ):
+            return f"{check_type} is a table rule that names its columns, each once"
+        named = [column] if column is not None else several
+        if any(c not in known for c in named):
+            return "a column the table does not have"
+        said = params_problem(check_type, params)
+        if said:
+            return said
+        if isinstance(tolerance, bool) or not isinstance(tolerance, int | float) or not 0 <= tolerance <= 1:
+            return "its tolerance is not between 0 and 1"
+        said = kind_problem(check_type, params, [known[c].logical_type for c in named])
+        if said:
+            return said
+        if check_type in VALUE_CHECKS and any(known[c].semantic_type in semantics.PERSONAL for c in named):
+            return "a check on the values of a personal column is not imported"
+        if check_type == "sah.foreign_key" and parents is not None:
+            if params["parent"] not in parents:
+                return "its parent table is not in this source"
+            if params["parent_column"] not in parents[params["parent"]]:
+                return "its parent table does not have that column"
+        return None
 
     def add(
         where: str,
@@ -471,35 +668,20 @@ def import_contract(
         tolerance: Any,
         severity: Any,
     ) -> None:
-        if not isinstance(check_type, str) or check_type not in BY_TYPE:
-            return out.skipped.append(Skipped(where, "not a check of this Sahifa version"))
-        check = BY_TYPE[check_type]
         several = [] if several is None else several
-        if not isinstance(several, list) or not all(isinstance(c, str) for c in several):
-            return out.skipped.append(Skipped(where, "its columns are not a list of names"))
-        shape = SHAPE.get(check_type, "column")
-        if shape == "column" and (column is None or several):
-            return out.skipped.append(Skipped(where, f"{check_type} is a check of one column"))
-        if shape == "table" and (column is not None or several):
-            return out.skipped.append(Skipped(where, f"{check_type} is a check of the whole table"))
-        if shape == "columns" and (column is not None or not COLUMNS_NEEDED[check_type](len(set(several)))):
-            return out.skipped.append(Skipped(where, f"{check_type} is a table rule that names its columns"))
-        missing = [c for c in ([column] if column else several) if c not in known]
-        if missing:
-            return out.skipped.append(Skipped(where, "a column the table does not have"))
-        problem = params_problem(check_type, params)
-        if problem:
-            return out.skipped.append(Skipped(where, problem))
-        if not _number(tolerance) or not 0 <= tolerance <= 1:
-            return out.skipped.append(Skipped(where, "its tolerance is not between 0 and 1"))
-        if check_type == "sah.foreign_key" and labels is not None and params["parent"] not in labels:
-            return out.skipped.append(Skipped(where, "its parent table is not in this source"))
-        try:
-            level = Severity(severity) if isinstance(severity, str) else check.severity
-        except ValueError:
-            level = check.severity
-        spec = CheckSpec(
-            id=spec_id(check_type, asset, column, several, params),
+        said = problem(check_type, column, several, params, tolerance)
+        if said:
+            out.skipped.append(Skipped(where, said))
+            return
+        check = BY_TYPE[check_type]
+        level = check.severity
+        key = spec_id(check_type, asset, column, several, params)
+        out.severity_given.discard(key)
+        if isinstance(severity, str) and severity in {x.value for x in Severity}:
+            level = Severity(severity)
+            out.severity_given.add(key)
+        found[key] = CheckSpec(
+            id=key,
             type=check_type,
             asset=asset,
             column=column,
@@ -512,8 +694,6 @@ def import_contract(
             max_fail_ratio=float(tolerance),
             origin="manual",
         )
-        found[spec.id] = spec
-        return None
 
     def rules(owner: Mapping[str, Any], column: str | None, where: str) -> None:
         listed = owner.get("quality")
@@ -528,10 +708,15 @@ def import_contract(
                 out.skipped.append(Skipped(at, "not a rule"))
                 continue
             carried = _carried(rule)
-            if carried is not None:
-                if not isinstance(carried, dict):
-                    out.skipped.append(Skipped(at, "its Sahifa check is not a mapping"))
-                    continue
+            if carried is not None and not isinstance(carried, dict):
+                out.skipped.append(Skipped(at, "its Sahifa check is not a mapping"))
+                continue
+            read = _foreign(rule, column) if carried is None else _edited(rule, column, carried)
+            if isinstance(read, str):
+                out.skipped.append(Skipped(at, read))
+            elif read is not None:
+                add(at, read[0], column, None, read[1], read[2], rule.get("severity"))
+            elif carried is not None:
                 add(
                     at,
                     carried.get("type"),
@@ -541,12 +726,6 @@ def import_contract(
                     carried.get("maxFailRatio", 0.0),
                     rule.get("severity"),
                 )
-                continue
-            read = _foreign(rule, column)
-            if isinstance(read, str):
-                out.skipped.append(Skipped(at, read))
-            else:
-                add(at, read[0], column, None, read[1], read[2], rule.get("severity"))
 
     schema = _schema_object(doc, asset)
     properties = schema.get("properties", [])
@@ -554,8 +733,8 @@ def import_contract(
         raise UsageError("the schema's properties are not a list")
     for position, prop in enumerate(properties, start=1):
         name = prop.get("name") if isinstance(prop, dict) else None
-        if not isinstance(name, str):
-            out.skipped.append(Skipped(f"property {position}", "a property without a name"))
+        if not isinstance(name, str) or not _name(name):
+            out.skipped.append(Skipped(f"property {position}", "a property without a usable name"))
             continue
         where = f"column {name[:80]}"
         # The flags first: a rule for the same check, with its tolerance, then takes their place.
@@ -599,27 +778,28 @@ def contracts_of(report: ScanReport) -> dict[str, dict[str, Any]]:
 
 
 def saved_from_contracts(
-    docs: Iterable[Mapping[str, Any]], columns_of: Mapping[str, tuple[AssetRef, list[str]]]
+    docs: Iterable[Mapping[str, Any]], tables: Mapping[str, tuple[AssetRef, list[ContractColumn]]]
 ) -> tuple[dict[str, list[CheckSpec]], list[Skipped]]:
-    """Contracts as the saved checks of a scan. `columns_of` holds each asset of the source by
+    """Contracts as the saved checks of a scan. `tables` holds each asset of the source by
     label with its columns. A contract that describes none of the assets is a `UsageError`."""
     saved: dict[str, list[CheckSpec]] = {}
     skipped: list[Skipped] = []
-    labels = set(columns_of)
+    parents = {label: [c.name for c in columns] for label, (_, columns) in tables.items()}
     for doc in docs:
         objects = doc.get("schema")
         names = {
-            str(o.get(k))
+            o[k]
             for o in (objects if isinstance(objects, list) else [])
             if isinstance(o, dict)
             for k in ("name", "physicalName")
+            if isinstance(o.get(k), str)
         }
-        matching = [label for label, (ref, _) in columns_of.items() if label in names or ref.name in names]
+        matching = [label for label, (ref, _) in tables.items() if label in names or ref.name in names]
         if len(matching) != 1:
             shown = str(doc.get("name", "a contract"))[:80]
             raise UsageError(f"{shown} does not describe exactly one table of this source")
-        ref, columns = columns_of[matching[0]]
-        read = import_contract(doc, ref, columns=columns, assets=labels)
+        ref, columns = tables[matching[0]]
+        read = import_contract(doc, ref, columns=columns, assets=parents)
         kept = {s.id: s for s in saved.get(ref.label, [])} | {s.id: s for s in read.specs}
         saved[ref.label] = list(kept.values())
         skipped += [Skipped(f"{ref.label}, {s.where}", s.reason) for s in read.skipped]

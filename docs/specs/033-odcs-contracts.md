@@ -97,24 +97,40 @@ import it says how many checks were created, updated and unchanged, and lists wh
    (`sahifa-<asset id>` in the API, derived from the asset's label on the command line), its
    `version` is `1.0.0` and its `status` `active`.
 2. The output validates against the ODCS v3.1.0 JSON schema (kept with the tests).
-3. Import reads the body with a YAML loader that builds plain data only and refuses aliases.
+3. Import reads the body with a YAML loader that builds plain data only, refuses aliases and
+   reads numbers as YAML 1.2 does (`1:30` is text); the API reads it off the event loop.
    It takes the schema object whose `name` or `physicalName` is the asset's name or label, or
    the only one there is.
-4. Each rule is checked before it becomes a check: the type is in the catalogue; the column
-   (or each of the columns) is a column of the asset; the parameters have exactly the names
-   and types that check type uses (a foreign key's parent is an asset of the connection); the
-   tolerance is between 0 and 1. A rule that fails this is skipped with the reason, not
-   imported in part.
+4. Each rule is checked before it becomes a check: the type is in the catalogue; it sits
+   where that type sits (one column, the table, or the table naming its columns, each once);
+   every column is a column of the asset and of a type the check runs on (a range of numbers
+   on a number column, of dates on a date column); the parameters have exactly the names and
+   kinds that check type uses, within bounds (no empty lists, no control characters, finite
+   numbers, a baseline with at least one row); a foreign key's parent is an asset of the
+   connection and has the column; the tolerance is between 0 and 1. A check on the values of
+   a personal column (`sah.accepted_values`, `sah.pattern`, `sah.distribution_shift`) is not
+   imported: its counts would say whether a value is in the table. A rule that fails any of
+   this is skipped with the reason, not imported in part.
+4a. A standard rule Sahifa wrote whose standard fields were edited (another limit, other
+   valid values) is read by those fields: they are what other tools read. Where they no
+   longer say something Sahifa reads, the rule is skipped with the reason.
+4b. Valid values of a rule Sahifa did not write must be texts: YAML has read an unquoted
+   `007` as the number 7 before Sahifa sees it.
 5. A check's key is built from type, asset and column as the scanner builds it, never taken
    from the contract, so an imported check takes the place of the generated one.
 6. In the API, a check that does not exist yet is created (`created`). An existing check
    with other parameters, severity or tolerance, or one that is not manual yet, or that is
    proposed or retired, is updated: the contract's values, origin `manual`, status `active`
    (a locked check stays locked), version plus one, an `imported` event and an audit entry.
+   Where the contract states no severity, an existing check keeps the one it has.
    A check that already matches is `unchanged`. Checks the contract does not name are left
    alone.
 7. A scan keeps a manual check's parameters (ADR-0005), so the imported contract holds until
    a person changes it.
+7a. A manual check that cannot run on the table after all (its SQL does not bind, a value is
+   no number, its evaluation raises) is listed as unevaluated with the reason `cannot_run`
+   and costs nothing else: the table's other checks are counted without it and the scan
+   ends as usual. A table whose checks could not run at all carries the error in its report.
 8. No value from a contract is concatenated into SQL: parameters are rendered by `sql.py`
    when the check runs, as for generated checks.
 
@@ -134,6 +150,14 @@ import it says how many checks were created, updated and unchanged, and lists wh
       the same contract changes nothing; an import records events and an audit entry.
 - [x] The web page downloads and imports, and shows what was skipped.
 - [x] No new runtime dependency outside Apache/MIT/BSD (PyYAML is MIT).
+- [x] Rules that pass as data but do not fit the table (a range on a text column, an empty
+      pattern list, a baseline without rows, a parent column that is not there) are skipped
+      at import; a manual check that still cannot run is `cannot_run` in the scan and the
+      other results stand.
+- [x] An edited standard rule imports as edited; a stated severity is applied, a missing one
+      keeps the stored check's.
+- [x] Text with line breaks of any kind survives the YAML round trip; the migration's
+      downgrade removes the imported events under row-level security.
 
 ## Test cases
 

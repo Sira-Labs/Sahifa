@@ -92,7 +92,7 @@ def saved_checks(source: str | list[str], paths: list[Path]) -> dict[str, list[A
     manual checks of a scan of `source`. What a contract asks for and Sahifa cannot check is
     said on stderr."""
     from .connectors import open_source
-    from .contract import load_yaml, saved_from_contracts
+    from .contract import ContractColumn, load_yaml, saved_from_contracts
 
     files: list[Path] = []
     for path in paths:
@@ -102,7 +102,16 @@ def saved_checks(source: str | list[str], paths: list[Path]) -> dict[str, list[A
         files += found
     docs = [load_yaml(f.read_bytes()) for f in files]
     with open_source(source, application_name="sahifa/contract") as src:
-        assets = {ref.label: (ref, [c.name for c in src.describe(ref).columns]) for ref in src.list_assets()}
+        assets = {
+            ref.label: (
+                ref,
+                [
+                    ContractColumn(c.name, c.physical_type, c.logical_type.value)
+                    for c in src.describe(ref).columns
+                ],
+            )
+            for ref in src.list_assets()
+        }
     saved, skipped = saved_from_contracts(docs, assets)
     for item in skipped:
         print(f"sahifa: skipped {item.where}: {item.reason}", file=sys.stderr)

@@ -32,7 +32,9 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # The events of imports go with the action that names them.
+    # The events of imports go with the action that names them. The table is under forced
+    # row-level security (migration 0008): without the system setting the delete sees no row.
+    op.execute("SELECT set_config('sahifa.system', 'on', true)")
     op.execute("DELETE FROM check_events WHERE action = 'imported'")
     op.drop_constraint(NAME, "check_events", type_="check")
     op.create_check_constraint(NAME, "check_events", _allowed(BEFORE))

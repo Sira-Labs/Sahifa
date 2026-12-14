@@ -483,6 +483,18 @@ databases and files, and get in by invitation link; staging serves demos.
       - PyYAML (MIT) is the one new runtime dependency.
       - `sql` rules, `missingValues` and patterns are skipped with a reason until Sahifa has
         checks with matching parameters (custom SQL: sprint 8).
+      - An independent review before the merge showed that rules could pass the import and
+        then stop a whole scan (a range of text on a number column, a baseline with no rows,
+        a repeated column) or cost a table all its results. Fixed twice over: the import
+        now checks column types, bounds and parents' columns, and the scan sets a manual
+        check that cannot run aside as `cannot_run` instead of failing with it. Validation
+        alone would always miss a case.
+      - The standard fields of a rule win over the check it carries when a person edited
+        them: an edit in the file that had no effect would be the worst outcome.
+      - A check on the values of a personal column is not imported: an editor could otherwise
+        ask "is this address in the table?" through the failure count.
+      - YAML numbers are read as 1.2 does; PyYAML's base-sixty reading took 20 s for a
+        600 KB line, on the API's event loop.
 
 ## Maintenance (nightly runs)
 
