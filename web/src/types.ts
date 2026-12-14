@@ -322,7 +322,7 @@ export type AssetReport = {
   error: string | null;
 };
 
-export type UnevaluatedCheck = { spec: CheckSpec; reason: "column_missing" | "parent_missing" | "unknown_type" | "cannot_run" };
+export type UnevaluatedCheck = { spec: CheckSpec; reason: "column_missing" | "parent_missing" | "unknown_type" | "cannot_run" | "personal_column" };
 
 export type SourceInfo = { kind: "duckdb" | "postgres"; label: string };
 

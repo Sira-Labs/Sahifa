@@ -493,8 +493,14 @@ databases and files, and get in by invitation link; staging serves demos.
         them: an edit in the file that had no effect would be the worst outcome.
       - A check on the values of a personal column is not imported: an editor could otherwise
         ask "is this address in the table?" through the failure count.
-      - YAML numbers are read as 1.2 does; PyYAML's base-sixty reading took 20 s for a
-        600 KB line, on the API's event loop.
+      - Plain YAML scalars are read as YAML 1.2 does, not as PyYAML's 1.1: `010` is ten, `on`
+        is text, a date is text. The standard's other tools read it so, and PyYAML's
+        base-sixty numbers took 20 s for a 600 KB line.
+      - A strict limit (`mustBeLessThan`) and two operators in one rule are skipped: a
+        tolerance says "at most", and importing half a rule would be a different rule.
+      - Check keys still join column names with commas, as the scanner always did; the import
+        refuses a second rule that comes to the same key instead of changing the keys of
+        every stored check.
 
 ## Maintenance (nightly runs)
 

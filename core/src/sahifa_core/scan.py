@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any, TypeVar
 
 from . import semantics
-from .checks import BY_TYPE, CATALOGUE, Check, Context
+from .checks import BY_TYPE, CATALOGUE, VALUE_CHECKS, Check, Context
 from .checks.base import pct
 from .checks.lifecycle import keeps_saved, reconcile
 from .connectors import Connector, Relation, open_source
@@ -302,6 +302,10 @@ def missing_reason(s: CheckSpec, ctx: Context) -> str | None:
     parent = s.params.get("parent") if s.type == "sah.foreign_key" else None
     if parent is not None and parent not in ctx.assets:
         return "parent_missing"
+    if s.origin == "manual" and s.type in VALUE_CHECKS:
+        column = ctx.asset.column(s.column or "")
+        if column is not None and column.semantic_type in semantics.PERSONAL:
+            return "personal_column"
     return None
 
 
@@ -440,9 +444,15 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
         n, k, examples = counts[s.id]
         skipped = False
         if k > 0 and c.evaluation == "sql" and not examples:
-            sql = c.examples_sql(s, ctx) if s.id in fetch else None
-            if sql:
-                examples = [(str(v), int(m)) for v, m in ctx.src.query(sql)]
+            try:
+                sql = c.examples_sql(s, ctx) if s.id in fetch else None
+                if sql:
+                    examples = [(str(v), int(m)) for v, m in ctx.src.query(sql)]
+            except SahifaError as e:
+                if not _manual(s):
+                    raise
+                cannot_run(s, e)
+                continue
             skipped = s.id not in fetch
         try:
             result = result_of(c, s, n, k, examples, ctx)

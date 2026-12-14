@@ -35,6 +35,7 @@ const UNEVALUATED: Record<string, string> = {
   parent_missing: "Not evaluated: the referenced table no longer exists.",
   unknown_type: "Not evaluated: this check type is unknown.",
   cannot_run: "Not evaluated: its parameters do not fit this table. Retire it, or import a corrected contract.",
+  personal_column: "Not evaluated: its column holds personal data, whose values are not counted.",
 };
 
 /** Where a check looks: its column, its columns, or the table. */
@@ -196,7 +197,7 @@ export function ChecksPanel({ scanId, label, asset }: { scanId: string; label: s
               </ul>
             )}
           </div>
-          {assetId && <ContractSection assetId={assetId} readOnly={readOnly} />}
+          {assetId && <ContractSection key={assetId} assetId={assetId} readOnly={readOnly} />}
         </>
       )}
     </section>

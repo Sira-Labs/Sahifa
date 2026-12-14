@@ -22,7 +22,7 @@ from typing import Any
 import yaml
 
 from . import semantics
-from .checks import BY_TYPE
+from .checks import BY_TYPE, VALUE_CHECKS
 from .errors import UsageError
 from .models import AssetRef, CheckSpec, CheckStatus, Dimension, LogicalType, ScanReport, Severity
 from .profile import pattern_regex
@@ -106,8 +106,8 @@ class Imported:
 # -- parameters ---------------------------------------------------------------------------------
 
 QUANTILES = frozenset({"min", "p01", "p25", "p50", "p75", "p99", "max"})
-# Numbers a contract may carry: finite, and no larger than a database would hold.
-LARGEST = 1e15
+# Numbers a contract may carry: finite, and far from where arithmetic on them overflows.
+LARGEST = 1e300
 
 
 def _number(v: Any) -> bool:
@@ -253,9 +253,6 @@ COLUMN_KINDS: dict[str, frozenset[str]] = {
     "sah.column_order": NUMERIC | TEMPORAL,
     "sah.range": NUMERIC | TEMPORAL,
 }
-# Checks that count values: on a column of personal data their counts would answer "is this
-# value in the table?", which the masked examples are there to prevent.
-VALUE_CHECKS = frozenset({"sah.accepted_values", "sah.pattern", "sah.distribution_shift"})
 
 
 def kind_problem(check_type: str, params: Mapping[str, Any], kinds: list[str]) -> str | None:
@@ -283,9 +280,22 @@ def params_problem(check_type: str, params: Any) -> str | None:
     forms = PARAMS.get(check_type, ({},))
     for form in forms:
         if set(params) == set(form) and all(test(params[name]) for name, test in form.items()):
-            return None
+            return None if _in_order(check_type, params) else f"{check_type}: min is above max"
     names = " or ".join(", ".join(sorted(form)) or "none" for form in forms)
     return f"{check_type} takes the parameters {names}, each of the kind the check uses"
+
+
+def _in_order(check_type: str, params: Mapping[str, Any]) -> bool:
+    """Whether a check's lower end is not above its upper end; `min: 5, max: 2` fails every row."""
+    if check_type not in ("sah.length", "sah.range"):
+        return True
+    low, high = params["min"], params["max"]
+    if isinstance(low, str):
+        try:
+            return bool(datetime.fromisoformat(low) <= datetime.fromisoformat(high))
+        except (TypeError, ValueError):  # one with a time zone, one without
+            return False
+    return bool(low <= high)
 
 
 def clean_params(params: Mapping[str, Any]) -> dict[str, Any]:
@@ -334,6 +344,10 @@ def _rule(spec: CheckSpec) -> dict[str, Any]:
         carried["columns"] = list(spec.columns)
     rule: dict[str, Any] = {"name": check.title}
     metric = LIBRARY_METRIC.get(spec.type)
+    # A uniqueness or row-count check with a tolerance has no standard form: the flag and
+    # the metric would promise more than the check holds.
+    if spec.type in ("sah.unique", "sah.row_count") and spec.max_fail_ratio > 0:
+        metric = None
     if metric is None:
         rule |= {"type": "custom", "engine": ENGINE, "implementation": carried}
     else:
@@ -387,7 +401,7 @@ def export_contract(
         mine = by_column.get(c.name, [])
         if any(s.type == "sah.not_null" and s.max_fail_ratio == 0 for s in mine):
             prop["required"] = True
-        if any(s.type == "sah.unique" for s in mine):
+        if any(s.type == "sah.unique" and s.max_fail_ratio == 0 for s in mine):
             prop["unique"] = True
             if c.key:
                 prop["primaryKey"] = True
@@ -436,9 +450,8 @@ def export_contract(
 
 
 class _Loader(yaml.SafeLoader):
-    """Plain data only, and no aliases: a few nested anchors can stand for gigabytes. Numbers
-    are read as YAML 1.2 does: `1:30` is text, not a base-sixty number whose reading takes
-    time that grows with the square of its length."""
+    """Plain data only, and no aliases: a few nested anchors can stand for gigabytes. Plain
+    scalars are read as YAML 1.2 does (`_core_schema`)."""
 
     def compose_node(self, parent: Any, index: Any) -> Any:
         if self.check_event(yaml.AliasEvent):
@@ -463,20 +476,52 @@ def dump_yaml(doc: Mapping[str, Any]) -> str:
     return yaml.dump(dict(doc), Dumper=_Dumper, sort_keys=False, allow_unicode=True, width=100)
 
 
-def _plain_numbers() -> None:
-    """Drop PyYAML's base-sixty forms of int and float from the loader."""
-    sixty = re.compile(r"[-+]?[0-9][0-9_]*(:[0-9_.]*)+")
-    kept: dict[str | None, list[tuple[str, re.Pattern[str]]]] = {}
-    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items():
-        for tag, pattern in resolvers:
-            if tag in ("tag:yaml.org,2002:int", "tag:yaml.org,2002:float"):
-                source = pattern.pattern
-                pattern = re.compile(f"(?!{sixty.pattern}$)(?:{source})", pattern.flags)
-            kept.setdefault(first, []).append((tag, pattern))
-    _Loader.yaml_implicit_resolvers = kept
+def _whole_number(loader: yaml.Loader, node: yaml.ScalarNode) -> int:
+    text = str(loader.construct_scalar(node))
+    if text.startswith("0o"):
+        return int(text[2:], 8)
+    if text.startswith("0x"):
+        return int(text[2:], 16)
+    return int(text, 10)
 
 
-_plain_numbers()
+def _real_number(loader: yaml.Loader, node: yaml.ScalarNode) -> float:
+    text = str(loader.construct_scalar(node)).lower()
+    if text.endswith(".nan"):
+        return math.nan
+    if text.endswith(".inf"):
+        return -math.inf if text.startswith("-") else math.inf
+    return float(text)
+
+
+def _truth(loader: yaml.Loader, node: yaml.ScalarNode) -> bool:
+    return str(loader.construct_scalar(node)).lower() == "true"
+
+
+def _core_schema() -> None:
+    """Give the loader YAML 1.2's reading of plain scalars instead of PyYAML's YAML 1.1:
+    `010` is ten (not octal eight), `on`, `off`, `yes` and `no` are text, `1:30` is text (not
+    base sixty), a date is text. That is what the standard's other tools read, and none of
+    the forms takes more than a glance to parse."""
+    _Loader.yaml_implicit_resolvers = {}
+    forms = (
+        ("null", r"^(?:~|null|Null|NULL|)$", ["~", "n", "N", ""]),
+        ("bool", r"^(?:true|True|TRUE|false|False|FALSE)$", list("tTfF")),
+        ("int", r"^(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$", list("-+0123456789")),
+        (
+            "float",
+            r"^(?:[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$",
+            list("-+0123456789."),
+        ),
+    )
+    for name, pattern, first in forms:
+        _Loader.add_implicit_resolver(f"tag:yaml.org,2002:{name}", re.compile(pattern), first)
+    _Loader.add_constructor("tag:yaml.org,2002:int", _whole_number)
+    _Loader.add_constructor("tag:yaml.org,2002:float", _real_number)
+    _Loader.add_constructor("tag:yaml.org,2002:bool", _truth)
+
+
+_core_schema()
 
 
 def load_yaml(text: str | bytes) -> dict[str, Any]:
@@ -520,12 +565,30 @@ def _schema_object(doc: Mapping[str, Any], asset: AssetRef) -> Mapping[str, Any]
     raise UsageError(f"the contract's schema does not describe {asset.label}")
 
 
+OPERATORS = (
+    "mustBe",
+    "mustNotBe",
+    "mustBeGreaterThan",
+    "mustBeGreaterOrEqualTo",
+    "mustBeLessThan",
+    "mustBeLessOrEqualTo",
+    "mustBeBetween",
+    "mustNotBeBetween",
+)
+
+
+def _kind(rule: Mapping[str, Any]) -> Any:
+    """A rule's type; a rule that names a metric and no type is a library rule."""
+    return rule.get("type", "library" if "metric" in rule or "rule" in rule else None)
+
+
 def _carried(rule: Mapping[str, Any]) -> Any:
-    """The Sahifa check a rule says it stands for, or None."""
-    if rule.get("type") == "custom" and rule.get("engine") == ENGINE:
-        return rule.get("implementation")
+    """The Sahifa check a rule says it stands for, or None. Only a library rule and a custom
+    rule of Sahifa's engine can carry one: a text or sql rule stays what it says it is."""
+    if rule.get("type") == "custom":
+        return rule.get("implementation") if rule.get("engine") == ENGINE else None
     custom = rule.get("customProperties")
-    if isinstance(custom, list):
+    if _kind(rule) == "library" and isinstance(custom, list):
         for item in custom:
             if isinstance(item, dict) and item.get("property") == CHECK_PROPERTY:
                 return item.get("value")
@@ -534,19 +597,26 @@ def _carried(rule: Mapping[str, Any]) -> Any:
 
 def _tolerance(rule: Mapping[str, Any]) -> float | None:
     """The share of failing rows a library rule allows, or None when Sahifa cannot say it."""
+    given = [name for name in OPERATORS if name in rule]
+    if len(given) != 1:  # two conditions cannot be one tolerance
+        return None
     if rule.get("mustBe") == 0 and not isinstance(rule.get("mustBe"), bool):
         return 0.0
-    if rule.get("unit") == "percent":
-        for name in ("mustBeLessOrEqualTo", "mustBeLessThan"):
-            limit = rule.get(name)
-            if isinstance(limit, int | float) and _number(limit) and 0 <= limit <= 100:
-                return float(limit) / 100
+    # "At most": a strict limit (`mustBeLessThan`) is another rule, which a tolerance cannot say.
+    limit = rule.get("mustBeLessOrEqualTo")
+    if (
+        rule.get("unit") == "percent"
+        and isinstance(limit, int | float)
+        and _number(limit)
+        and 0 <= limit <= 100
+    ):
+        return float(limit) / 100
     return None
 
 
 def _foreign(rule: Mapping[str, Any], column: str | None) -> tuple[str, dict[str, Any], float] | str:
     """A rule Sahifa did not write as (check type, parameters, tolerance), or why not."""
-    kind = rule.get("type", "library" if "metric" in rule or "rule" in rule else None)
+    kind = _kind(rule)
     if kind != "library":
         return {
             "sql": "sql rules are not read yet (custom SQL checks)",
@@ -556,7 +626,10 @@ def _foreign(rule: Mapping[str, Any], column: str | None) -> tuple[str, dict[str
     metric = rule.get("metric", rule.get("rule"))
     tolerance = _tolerance(rule)
     if metric == "rowCount" and column is None:
-        if rule.get("mustBeGreaterThan") == 0 or rule.get("mustBeGreaterOrEqualTo") == 1:
+        given = {name: rule[name] for name in OPERATORS if name in rule}
+        if given in ({"mustBeGreaterThan": 0}, {"mustBeGreaterOrEqualTo": 1}) and not isinstance(
+            next(iter(given.values())), bool
+        ):
             return "sah.row_count", {}, 0.0
         return "only rowCount greater than 0 is read"
     if column is None:
@@ -565,7 +638,7 @@ def _foreign(rule: Mapping[str, Any], column: str | None) -> tuple[str, dict[str
         return (
             ("sah.not_null", {}, tolerance)
             if tolerance is not None
-            else "only mustBe 0 or a limit in percent is read"
+            else "only mustBe 0 or mustBeLessOrEqualTo in percent is read"
         )
     if metric == "duplicateValues":
         return ("sah.unique", {}, 0.0) if tolerance == 0 else "only mustBe 0 is read"
@@ -573,7 +646,9 @@ def _foreign(rule: Mapping[str, Any], column: str | None) -> tuple[str, dict[str
         arguments = rule.get("arguments")
         values = arguments.get("validValues") if isinstance(arguments, dict) else None
         if not isinstance(values, list) or not values or tolerance is None:
-            return "only invalidValues with validValues and mustBe 0 or a limit in percent is read"
+            return (
+                "only invalidValues with validValues and mustBe 0 or mustBeLessOrEqualTo in percent is read"
+            )
         # YAML has already read an unquoted 007 as 7 and 1.0 as a number: only text is sure.
         if not all(isinstance(v, str) for v in values):
             return "validValues must be texts; put numbers in quotes"
@@ -589,17 +664,23 @@ def _edited(rule: Mapping[str, Any], column: str | None, carried: Mapping[str, A
     """For a standard rule Sahifa wrote: what its standard fields say when they no longer
     say what the carried check does (a person edited the file), else None. The standard
     fields are what other tools read, so they win."""
-    if rule.get("type", "library") != "library" or carried.get("type") not in LIBRARY_METRIC:
+    check_type = carried.get("type")
+    if rule.get("type", "library") != "library" or not isinstance(check_type, str):
         return None
+    was = carried.get("maxFailRatio", 0.0)
+    if (
+        check_type not in LIBRARY_METRIC
+        or not _share(was)
+        or (check_type != "sah.accepted_values" and was > 0 and check_type != "sah.not_null")
+    ):
+        return None  # not a check the standard fields can say; the import's own checks decide
     read = _foreign(rule, column)
     if isinstance(read, str):
         return f"its standard fields were changed to something Sahifa does not read ({read})"
-    check_type, params, tolerance = read
-    was = carried.get("maxFailRatio", 0.0)
+    read_type, params, tolerance = read
     same = (
-        check_type == carried.get("type")
+        read_type == check_type
         and (check_type != "sah.accepted_values" or params == carried.get("params"))
-        and isinstance(was, int | float)
         and abs(tolerance - was) < 1e-8
     )
     return None if same else read
@@ -676,6 +757,10 @@ def import_contract(
         check = BY_TYPE[check_type]
         level = check.severity
         key = spec_id(check_type, asset, column, several, params)
+        # Column names are joined by commas in a key, so `a,b` + `c` and `a` + `b,c` meet.
+        if key in found and (found[key].column, found[key].columns) != (column, several):
+            out.skipped.append(Skipped(where, "another rule of this contract has the same key"))
+            return
         out.severity_given.discard(key)
         if isinstance(severity, str) and severity in {x.value for x in Severity}:
             level = Severity(severity)
@@ -795,6 +880,9 @@ def saved_from_contracts(
             if isinstance(o.get(k), str)
         }
         matching = [label for label, (ref, _) in tables.items() if label in names or ref.name in names]
+        # Two schemas can each have an `orders`; a contract Sahifa wrote names its table in full.
+        if len(matching) > 1 and doc.get("name") in matching:
+            matching = [doc["name"]]
         if len(matching) != 1:
             shown = str(doc.get("name", "a contract"))[:80]
             raise UsageError(f"{shown} does not describe exactly one table of this source")

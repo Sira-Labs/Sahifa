@@ -270,7 +270,7 @@ def test_standard_rules_become_checks() -> None:
             {
                 "name": "email",
                 "quality": [
-                    {"metric": "nullValues", "mustBeLessThan": 5, "unit": "percent", "severity": "low"}
+                    {"metric": "nullValues", "mustBeLessOrEqualTo": 5, "unit": "percent", "severity": "low"}
                 ],
             },
             {
@@ -328,12 +328,12 @@ def test_standard_rules_become_checks() -> None:
         (
             {"metric": "nullValues", "mustBeLessThan": 10, "unit": "rows"},
             "id",
-            "only mustBe 0 or a limit in percent",
+            "only mustBe 0 or mustBeLessOrEqualTo in percent",
         ),
         (
             {"metric": "nullValues", "mustBeLessThan": 150, "unit": "percent"},
             "id",
-            "only mustBe 0 or a limit in percent",
+            "only mustBe 0 or mustBeLessOrEqualTo in percent",
         ),
         (
             {"metric": "duplicateValues", "mustBeLessThan": 5, "unit": "percent"},
@@ -357,8 +357,61 @@ def test_standard_rules_become_checks() -> None:
             "must be texts",
         ),
         ({"metric": "rowCount", "mustBeGreaterThan": 100}, None, "only rowCount greater than 0"),
+        (
+            {"metric": "rowCount", "mustBeGreaterThan": 0, "mustBeLessThan": 100},
+            None,
+            "only rowCount greater than 0",
+        ),
+        (
+            {"metric": "nullValues", "mustBeLessThan": 5, "unit": "percent"},
+            "id",
+            "only mustBe 0 or mustBeLessOrEqualTo",
+        ),
+        (
+            {"metric": "nullValues", "mustBe": 0, "mustBeLessOrEqualTo": 5, "unit": "percent"},
+            "id",
+            "only mustBe 0 or",
+        ),
+        (
+            {
+                "type": "text",
+                "customProperties": [{"property": "sahifaCheck", "value": {"type": "sah.not_null"}}],
+            },
+            "id",
+            "a text rule cannot be checked",
+        ),
+        (
+            {
+                "type": "sql",
+                "query": "SELECT 1",
+                "mustBe": 1,
+                "customProperties": [{"property": "sahifaCheck", "value": {"type": "sah.not_null"}}],
+            },
+            "id",
+            "sql rules are not read yet",
+        ),
+        (
+            {
+                "metric": "nullValues",
+                "mustBe": 0,
+                "customProperties": [{"property": "sahifaCheck", "value": {"type": ["x"]}}],
+            },
+            "id",
+            "not a check of this Sahifa version",
+        ),
+        (
+            {
+                "metric": "nullValues",
+                "mustBe": 0,
+                "customProperties": [
+                    {"property": "sahifaCheck", "value": {"type": "sah.not_null", "maxFailRatio": 16**400}}
+                ],
+            },
+            "id",
+            "tolerance is not between 0 and 1",
+        ),
         ({"metric": "nullValues", "mustBe": 0}, None, "on the whole table is not read"),
-        ({"metric": "nullValues", "mustBe": False}, "id", "only mustBe 0 or a limit in percent"),
+        ({"metric": "nullValues", "mustBe": False}, "id", "only mustBe 0 or mustBeLessOrEqualTo in percent"),
         ("nonsense", "id", "not a rule"),
         ({}, "id", "a rule without a known type"),
     ],
@@ -423,6 +476,18 @@ def carried(check: dict[str, Any], *, library: bool = False) -> dict[str, Any]:
         ),
         ({"type": "sah.duplicate_rows", "columns": ["status", "id", "status"]}, None, "each once"),
         ({"type": "sah.range", "params": {"min": "abc", "max": "abd"}}, "id", "takes the parameters"),
+        ({"type": "sah.range", "params": {"min": 9, "max": 3}}, "id", "min is above max"),
+        (
+            {"type": "sah.range", "params": {"min": "2026-02-01", "max": "2026-01-01"}},
+            "ordered_at",
+            "min is above max",
+        ),
+        (
+            {"type": "sah.range", "params": {"min": "2026-01-01T00:00:00+00:00", "max": "2026-02-01"}},
+            "ordered_at",
+            "min is above max",
+        ),
+        ({"type": "sah.length", "params": {"min": 5, "max": 2}}, "status", "min is above max"),
         ({"type": "sah.range", "params": {"min": 1, "max": "2026-01-01"}}, "id", "takes the parameters"),
         ({"type": "sah.range", "params": {"min": "nan", "max": "inf"}}, "id", "takes the parameters"),
         ({"type": "sah.range", "params": {"min": 10**400, "max": 1}}, "id", "takes the parameters"),
@@ -648,10 +713,102 @@ def test_text_with_line_breaks_of_any_kind_survives_yaml() -> None:
     assert load_yaml(dump_yaml(doc)) == doc
 
 
-def test_numbers_are_read_as_yaml_1_2_reads_them() -> None:
-    read = load_yaml("a: 1:30\nb: 12\nc: 1.5\nd: 190:20:30.15\n")
-    assert read == {"a": "1:30", "b": 12, "c": 1.5, "d": "190:20:30.15"}
+def test_plain_scalars_are_read_as_yaml_1_2_reads_them() -> None:
+    read = load_yaml(
+        "a: 1:30\nb: 12\nc: 1.5\nd: 010\ne: on\nf: 2026-01-01\ng: 0x10\nh: true\ni: ~\nj: 1e3\nk: yes\n"
+    )
+    assert read == {
+        "a": "1:30",
+        "b": 12,
+        "c": 1.5,
+        "d": 10,
+        "e": "on",
+        "f": "2026-01-01",
+        "g": 16,
+        "h": True,
+        "i": None,
+        "j": 1000.0,
+        "k": "yes",
+    }
     assert load_yaml("a: " + "1:" * 200_000 + "1\n")["a"].startswith("1:1:")  # at once, not in minutes
+    with pytest.raises(UsageError, match="not valid YAML"):
+        load_yaml("a: " + "9" * 5000 + "\n")
+
+
+def test_a_range_of_large_numbers_and_one_value_comes_back() -> None:
+    checks = [
+        spec("sah.range", "id", params={"min": 5, "max": 10_000_000_000_000_000}),
+        spec("sah.range", "amount", params={"min": 2.5, "max": 2.5}),
+        spec("sah.range", "ordered_at", params={"min": "2026-01-01T00:00:00", "max": "2026-12-31T23:59:59"}),
+    ]
+    doc = load_yaml(dump_yaml(export_contract(ORDERS, COLUMNS, checks, contract_id="x")))
+    read = import_contract(doc, ORDERS, columns=COLUMNS)
+    assert read.skipped == []
+    assert sorted((s.column, s.params["min"], s.params["max"]) for s in read.specs) == sorted(
+        (s.column, s.params["min"], s.params["max"]) for s in checks
+    )
+
+
+def test_a_tolerance_the_standard_cannot_say_is_kept_in_a_custom_rule() -> None:
+    checks = [spec("sah.unique", "id", max_fail_ratio=0.02), spec("sah.row_count", max_fail_ratio=1.0)]
+    doc = export_contract(ORDERS, COLUMNS, checks, contract_id="x")
+    valid(doc)
+    (table,) = doc["schema"]
+    key = next(p for p in table["properties"] if p["name"] == "id")
+    assert "unique" not in key and "primaryKey" not in key
+    assert [r["type"] for r in key["quality"]] == ["custom"] and [r["type"] for r in table["quality"]] == [
+        "custom"
+    ]
+    read = import_contract(load_yaml(dump_yaml(doc)), ORDERS, columns=COLUMNS)
+    assert read.skipped == []
+    assert {s.type: s.max_fail_ratio for s in read.specs} == {"sah.unique": 0.02, "sah.row_count": 1.0}
+
+
+def test_two_rules_that_come_to_one_key_do_not_replace_each_other() -> None:
+    columns = [
+        ContractColumn("a,b", "DATE", "date"),
+        ContractColumn("c", "DATE", "date"),
+        ContractColumn("a", "DATE", "date"),
+        ContractColumn("b,c", "DATE", "date"),
+    ]
+    rules = [carried({"type": "sah.column_order", "columns": pair}) for pair in (["a,b", "c"], ["a", "b,c"])]
+    read = import_contract(foreign([{"name": c.name} for c in columns], rules), ORDERS, columns=columns)
+    assert [s.columns for s in read.specs] == [["a,b", "c"]]
+    assert [(s.where, s.reason) for s in read.skipped] == [
+        ("table, rule 2", "another rule of this contract has the same key")
+    ]
+
+
+def test_a_contract_sahifa_wrote_finds_its_table_among_two_of_one_name(shop_report) -> None:  # type: ignore[no-untyped-def]
+    sales, archive = AssetRef(namespace="sales", name="orders"), AssetRef(namespace="archive", name="orders")
+    tables = {ref.label: (ref, COLUMNS) for ref in (sales, archive)}
+    doc = export_contract(
+        sales, COLUMNS, [spec("sah.not_null", "id").model_copy(update={"asset": sales})], contract_id="x"
+    )
+    saved, skipped = saved_from_contracts([doc], tables)
+    assert skipped == [] and list(saved) == ["sales.orders"]
+    assert [s.id for s in saved["sales.orders"]] == ["sah.not_null:sales.orders:id"]
+    with pytest.raises(UsageError, match="does not describe exactly one table"):
+        saved_from_contracts([foreign([{"name": "id", "required": True}])], tables)
+
+
+def test_a_value_check_on_a_column_that_became_personal_is_not_run(shop, shop_report, shop_now) -> None:  # type: ignore[no-untyped-def]
+    customers = next(a for a in shop_report.assets if a.ref.name == "customers")
+    personal = next(c.profile.name for c in customers.columns if c.profile.semantic_type == "email")
+    plain = next(
+        c.profile.name
+        for c in customers.columns
+        if c.profile.semantic_type is None and c.profile.logical_type == "text"
+    )
+    saved = [
+        manual("sah.accepted_values", customers.ref, personal, params={"values": ["a@example.org"]}),
+        manual("sah.accepted_values", customers.ref, plain, params={"values": ["x"]}),
+        manual("sah.not_null", customers.ref, personal),
+    ]
+    report = run_scan(str(shop), ScanOptions(sample_rows=0, now=shop_now), saved={customers.ref.label: saved})
+    asset = next(a for a in report.assets if a.ref.name == "customers")
+    assert {u.spec.id: u.reason for u in asset.unevaluated} == {saved[0].id: "personal_column"}
+    assert {saved[1].id, saved[2].id} <= {r.spec.id for r in asset.checks}
 
 
 def test_an_edited_standard_rule_wins_over_the_check_it_carried() -> None:

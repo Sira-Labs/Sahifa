@@ -34,10 +34,10 @@ ODCS `apiVersion: v3.1.0`, `kind: DataContract`, one schema object per contract.
 | semantic type | property `customProperties.sahifaSemanticType` |
 | `sah.not_null` without tolerance | property `required: true`, and a `library` rule `nullValues`, `mustBe: 0` |
 | `sah.not_null` with tolerance | `nullValues`, `mustBeLessOrEqualTo: <percent>`, `unit: percent` |
-| `sah.unique` | property `unique: true` (and `primaryKey: true` on a key column), rule `duplicateValues`, `mustBe: 0` |
+| `sah.unique` without tolerance | property `unique: true` (and `primaryKey: true` on a key column), rule `duplicateValues`, `mustBe: 0` |
 | `sah.accepted_values` | rule `invalidValues` with `arguments.validValues` |
-| `sah.row_count` | schema rule `rowCount`, `mustBeGreaterThan: 0` |
-| every other check | rule `type: custom`, `engine: sahifa`, `implementation` holding the check |
+| `sah.row_count` without tolerance | schema rule `rowCount`, `mustBeGreaterThan: 0` |
+| every other check, and a uniqueness or row-count check with a tolerance | rule `type: custom`, `engine: sahifa`, `implementation` holding the check |
 | `sah.freshness` | also `slaProperties`: `latency`, value in hours, `unit: h`, `element: <asset>.<column>` |
 | dimension | `dimension`: validity → `conformity`, currentness → `timeliness`, the others by name |
 | severity | `severity` (critical, high, medium, low) |
@@ -56,11 +56,11 @@ For a rule with Sahifa's check: that check. For other rules and properties:
 |---|---|
 | property `required: true` | `sah.not_null` |
 | property `unique: true` | `sah.unique` |
-| `nullValues` with `mustBe: 0`, or `mustBeLessOrEqualTo` / `mustBeLessThan` in percent | `sah.not_null`, with that tolerance |
+| `nullValues` with `mustBe: 0`, or `mustBeLessOrEqualTo` in percent | `sah.not_null`, with that tolerance |
 | `duplicateValues` on a property, `mustBe: 0` | `sah.unique` |
 | `invalidValues` with `arguments.validValues`, `mustBe: 0` | `sah.accepted_values` |
 | `rowCount` with `mustBeGreaterThan: 0` or `mustBeGreaterOrEqualTo: 1` | `sah.row_count` |
-| anything else (`sql`, `text`, another engine, other thresholds) | skipped, with the reason |
+| anything else (`sql`, `text`, another engine, other thresholds, a strict limit such as `mustBeLessThan`, two operators in one rule) | skipped, with the reason |
 
 An imported check has origin `manual` and status `active`; its dimension and kind are those of
 its check type.
@@ -83,7 +83,9 @@ Database: migration 0015 allows the check event `imported`.
 
 - `sahifa contract SOURCE... --out DIR`: scans and writes `<asset>.odcs.yaml` per asset.
 - `sahifa scan SOURCE... --contract FILE_OR_DIR` (repeatable): the checks of these contracts
-  are used as saved manual checks of the scan. `sahifa contract` accepts it as well.
+  are used as saved manual checks of the scan. `sahifa contract` accepts it as well. Among
+  several tables of one name in different schemas, a contract Sahifa wrote finds its own by
+  the contract's `name`; a table that cannot be described is left out with a note on stderr.
 
 ### Web
 
@@ -98,7 +100,8 @@ import it says how many checks were created, updated and unchanged, and lists wh
    `version` is `1.0.0` and its `status` `active`.
 2. The output validates against the ODCS v3.1.0 JSON schema (kept with the tests).
 3. Import reads the body with a YAML loader that builds plain data only, refuses aliases and
-   reads numbers as YAML 1.2 does (`1:30` is text); the API reads it off the event loop.
+   reads plain scalars as YAML 1.2 does (`010` is ten, `on` and `1:30` and a date are text);
+   the API reads it off the event loop.
    It takes the schema object whose `name` or `physicalName` is the asset's name or label, or
    the only one there is.
 4. Each rule is checked before it becomes a check: the type is in the catalogue; it sits
@@ -116,6 +119,10 @@ import it says how many checks were created, updated and unchanged, and lists wh
    longer say something Sahifa reads, the rule is skipped with the reason.
 4b. Valid values of a rule Sahifa did not write must be texts: YAML has read an unquoted
    `007` as the number 7 before Sahifa sees it.
+4c. Only a library rule (or a custom rule of engine `sahifa`) can carry a Sahifa check; a
+   `text` or `sql` rule with that property is skipped like any other. A lower end above the
+   upper end (`min: 5`, `max: 2`) is refused. Two rules that come to one key (column names
+   are joined by commas) do not replace each other: the second is skipped.
 5. A check's key is built from type, asset and column as the scanner builds it, never taken
    from the contract, so an imported check takes the place of the generated one.
 6. In the API, a check that does not exist yet is created (`created`). An existing check
@@ -131,6 +138,8 @@ import it says how many checks were created, updated and unchanged, and lists wh
    no number, its evaluation raises) is listed as unevaluated with the reason `cannot_run`
    and costs nothing else: the table's other checks are counted without it and the scan
    ends as usual. A table whose checks could not run at all carries the error in its report.
+7b. A manual check on the values of a column that a later scan recognises as personal is not
+   run any more: it is listed as unevaluated with the reason `personal_column`.
 8. No value from a contract is concatenated into SQL: parameters are rendered by `sql.py`
    when the check runs, as for generated checks.
 

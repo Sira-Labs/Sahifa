@@ -340,7 +340,8 @@ class UnevaluatedCheck(BaseModel):
 
     spec: CheckSpec
     # `cannot_run`: a manual check (from a contract) whose parameters do not fit the table.
-    reason: Literal["column_missing", "parent_missing", "unknown_type", "cannot_run"]
+    # `personal_column`: a manual check on the values of a column that holds personal data.
+    reason: Literal["column_missing", "parent_missing", "unknown_type", "cannot_run", "personal_column"]
 
 
 class ColumnReport(BaseModel):

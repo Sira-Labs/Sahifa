@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
-from .errors import SahifaError, UsageError
+from .errors import SahifaError, SourceError, UsageError
 
 SEV_MARK = {"critical": "●", "high": "●", "medium": "●", "low": "●"}
 
@@ -102,16 +102,18 @@ def saved_checks(source: str | list[str], paths: list[Path]) -> dict[str, list[A
         files += found
     docs = [load_yaml(f.read_bytes()) for f in files]
     with open_source(source, application_name="sahifa/contract") as src:
-        assets = {
-            ref.label: (
+        assets = {}
+        for ref in src.list_assets():
+            try:
+                described = src.describe(ref).columns
+            except SourceError as e:
+                # One table that cannot be described does not stop the others' contracts.
+                print(f"sahifa: {ref.label} is left out of the contracts: {e}", file=sys.stderr)
+                continue
+            assets[ref.label] = (
                 ref,
-                [
-                    ContractColumn(c.name, c.physical_type, c.logical_type.value)
-                    for c in src.describe(ref).columns
-                ],
+                [ContractColumn(c.name, c.physical_type, c.logical_type.value) for c in described],
             )
-            for ref in src.list_assets()
-        }
     saved, skipped = saved_from_contracts(docs, assets)
     for item in skipped:
         print(f"sahifa: skipped {item.where}: {item.reason}", file=sys.stderr)
