@@ -49,6 +49,10 @@ uv run sahifa scan /tmp/shop --pretty
 # Any Postgres you can read (Sahifa opens read-only transactions)
 uv run sahifa scan "postgresql://reader:secret@localhost:5432/shop?schemas=public" --pretty
 
+# Each table's data contract (ODCS v3), and a scan that uses contracts as its checks
+uv run sahifa contract /tmp/shop --out /tmp/contracts
+uv run sahifa scan /tmp/shop --contract /tmp/contracts --pretty
+
 # API and web in development
 make dev-infra     # Postgres 17 for metadata and a demo source (docker compose)
 make db-upgrade    # apply the schema migrations

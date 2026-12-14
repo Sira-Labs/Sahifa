@@ -458,6 +458,32 @@ databases and files, and get in by invitation link; staging serves demos.
         also asked that a writable local file next to an S3 source is still reported and
         that a login in a refused URL is not repeated.
 
+- [ ] **S7-4 SAP HANA through `sahifa-connector-hana`** (ADR-0014): not started.
+      Owner: a HANA instance to test against (HANA Cloud trial or HANA express) with a
+      read-only login, as references in the CI and staging secrets; this blocks S7-4 (its
+      criterion is a HANA schema that scans read-only). Assumed until then: skipped.
+
+- [x] **S7-5 ODCS v3 contracts** — `docs/specs/033-odcs-contracts.md` (14 Dec)
+      - Every rule carries the Sahifa check it stands for (`customProperties.sahifaCheck` on
+        a standard rule, `implementation` on a custom one): the round trip is exact, and other
+        tools still read the standard part (`required`, `unique`, `nullValues`, ...).
+      - ODCS v3.1.0, where `metric` replaced `rule`; an import reads both. The official JSON
+        schema is kept with the tests and every exported contract is validated against it.
+      - An import is checked field by field before a rule becomes a check: known type, the
+        shape the type has (one column, several, the table), columns that exist, exactly the
+        parameters the check uses. A test holds every check the shop generates against that
+        table of parameters, so a new check or parameter cannot be forgotten.
+      - A check's key is rebuilt from type, table and column, never read from the contract:
+        an imported check replaces the generated one instead of standing next to it.
+      - Imported checks are `manual` and active (a locked one stays locked); checks the
+        contract does not name are left alone. Removing checks by contract would make an
+        incomplete file destructive.
+      - The YAML loader builds plain data and refuses aliases; the body limit is the API's
+        1 MB.
+      - PyYAML (MIT) is the one new runtime dependency.
+      - `sql` rules, `missingValues` and patterns are skipped with a reason until Sahifa has
+        checks with matching parameters (custom SQL: sprint 8).
+
 ## Maintenance (nightly runs)
 
 - [x] **CI red on every PR: vulnerable API dependencies and a core test that expired**

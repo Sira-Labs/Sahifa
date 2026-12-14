@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Data contracts in ODCS v3** (spec 033). Every table has a contract in the Open Data
+  Contract Standard v3.1.0: its columns and one quality rule per active or locked check,
+  with `required`, `unique` and the standard metrics where they fit and a latency agreement
+  from the freshness check. Download it on the table's page ("Download contract"), from
+  `GET /api/assets/{id}/contract`, or write all of a source's with `sahifa contract SOURCE
+  --out DIR`. Import a contract ("Import contract", `POST /api/assets/{id}/contract`,
+  `sahifa scan --contract FILE`) and its rules become manual checks that scans keep; a
+  contract Sahifa wrote imports to the same checks, and rules Sahifa cannot check (`sql`,
+  `text`, other engines) are listed as skipped.
 - **Files on S3 and Iceberg tables as sources** (spec 032). `s3://bucket/path/` (every CSV,
   Parquet and JSON object under it), a pattern such as `s3://bucket/path/*.parquet`, a single
   object, and `iceberg:s3://bucket/warehouse/shop/orders` or `iceberg:/local/folder` scan like
