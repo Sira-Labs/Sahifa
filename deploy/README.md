@@ -172,8 +172,9 @@ A source can also be files on S3 or an Iceberg table (spec 032):
 in `LAKE_ACCESS_KEY_ID` and `LAKE_SECRET_ACCESS_KEY` on the api and the worker. The source
 names the variables; a key written into it is refused, and in prod so is a placeholder secret.
 Give the key `s3:GetObject` and `s3:ListBucket` on that location only (for an Iceberg table:
-wherever its metadata and data files lie, which can be outside the table's folder but must be
-in the same bucket). The image carries the
+wherever its metadata and data files lie; the data files can be outside the table's folder but
+must be in the same bucket, and where the metadata is not in the folder's `metadata/` the
+source names the metadata file, `iceberg:s3://bucket/path/<file>.metadata.json`). The image carries the
 DuckDB extensions this needs, so a scan downloads nothing.
 
 ## Schema migrations
