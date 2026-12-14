@@ -102,13 +102,16 @@ def saved_checks(source: str | list[str], paths: list[Path]) -> dict[str, list[A
         files += found
     docs = [load_yaml(f.read_bytes()) for f in files]
     with open_source(source, application_name="sahifa/contract") as src:
-        assets = {}
+        assets: dict[str, tuple[Any, list[ContractColumn]]] = {}
         for ref in src.list_assets():
             try:
                 described = src.describe(ref).columns
             except SourceError as e:
-                # One table that cannot be described does not stop the others' contracts.
-                print(f"sahifa: {ref.label} is left out of the contracts: {e}", file=sys.stderr)
+                # One table that cannot be described does not stop the others' contracts. It
+                # stays known, without columns: a contract for it is matched and its column
+                # rules are skipped with their reason, instead of the contract fitting no table.
+                print(f"sahifa: the columns of {ref.label} cannot be read: {e}", file=sys.stderr)
+                assets[ref.label] = (ref, [])
                 continue
             assets[ref.label] = (
                 ref,

@@ -991,3 +991,30 @@ def test_a_second_contract_does_not_replace_a_check_under_the_same_key() -> None
     saved, skipped = saved_from_contracts([doc(["a,b", "c"]), doc(["a", "b,c"]), doc(["a,b", "c"])], table)
     assert [s.columns for s in saved["orders"]] == [["a,b", "c"]]
     assert [s.reason for s in skipped] == ["another contract's rule has the same key"]
+
+
+def test_a_table_that_cannot_be_described_keeps_the_other_contracts(
+    shop, tmp_path, capsys, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    from sahifa_core.connectors.duckdb import DuckDBConnector
+    from sahifa_core.errors import SourceError
+
+    out = tmp_path / "contracts"
+    assert main(["contract", str(shop), "--out", str(out), "--all-rows"]) == 0
+    capsys.readouterr()
+    describe = DuckDBConnector.describe
+
+    def failing(self, ref):  # type: ignore[no-untyped-def]
+        if ref.name == "returns":
+            raise SourceError("no columns listed")
+        return describe(self, ref)
+
+    monkeypatch.setattr(DuckDBConnector, "describe", failing)
+    from sahifa_core import cli
+
+    saved = cli.saved_checks(str(shop), [out])
+    err = capsys.readouterr().err
+    assert "the columns of returns cannot be read: no columns listed" in err
+    assert "returns, column" in err and "a column the table does not have" in err
+    assert {"orders", "customers"} <= set(saved) and saved["orders"]
+    assert all(s.column is None for s in saved.get("returns", []))
