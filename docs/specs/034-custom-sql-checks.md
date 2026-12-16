@@ -32,8 +32,8 @@ What would follow `WHERE` to select the failing rows of the table, at most 2,000
   expression match (`~` on Postgres, `regexp_matches` on DuckDB), `CASE`.
 - Arithmetic: `+ - * / %`, `abs`, `round`, `floor`, `ceil`, `sign`, `greatest`, `least`.
 - Text: `lower`, `upper`, `length`, `trim`, `ltrim`, `rtrim`, `substring`, `left`, `right`,
-  `replace`, `position`, `starts_with`, `||`, `concat`, `coalesce`, `nullif`.
-- Types and dates: `CAST` and `TRY_CAST` to text, whole and decimal numbers, boolean, date,
+  `position`, `starts_with`, `||`, `concat`, `coalesce`, `nullif`.
+- Types and dates: `CAST` (and `TRY_CAST` on DuckDB) to text, whole and decimal numbers, boolean, date,
   time and timestamp; `EXTRACT`, `date_trunc`.
 - Other tables of the same source, by the name the source lists them under (with the schema
   where two schemas have the name): `EXISTS (SELECT …)`, `IN (SELECT …)` and a `SELECT` in
@@ -41,12 +41,23 @@ What would follow `WHERE` to select the failing rows of the table, at most 2,000
   `DISTINCT`, `count`, `sum`, `avg`, `min`, `max`.
 
 Everything else is refused with a sentence that names it: any other function, a statement,
-`UNION`, `WITH`, window functions, `ORDER BY`, `LIMIT`, a file or a table that is not an asset
-of the source, parameters, any other type.
+`UNION`, `WITH`, window functions, `ORDER BY`, `LIMIT`, a `SELECT` after `FROM`, a file or a
+table that is not an asset of the source, parameters, any other type. `replace` is not on the
+list: nested, it grows a value without bound. `count`, `sum` and the like stand only inside a
+`SELECT` in brackets; the condition itself is about one row.
 
-A column the scan recognises as personal data may be tested with `IS [NOT] NULL`, measured
-with `length` and compared with other columns. A condition that compares it with a fixed value
-is refused: the count of failing rows would say whether that value is in the data.
+A table read in a `SELECT` may be given another name (`customers c`). Sahifa binds every
+column to its table as SQL does (the innermost `SELECT` that has it, else the row under
+test), then writes aliases of its own (`t1`, `t2`) and qualifies every column with them, so
+that no name is left for an engine to bind in its own way. Typed aliases are compared without
+regard to capitals, are at most 63 characters, and cannot be `s`. A column that two tables of
+one `SELECT` have is written with its table's name.
+
+A column the scan recognises as personal data passes only in these uses: `IS [NOT] NULL`
+directly on it, `length(column)`, a comparison whose two sides are columns (in brackets, or
+in `lower`/`upper`), `column IN (SELECT column …)`, `count` and `GROUP BY`. Anything else is
+refused: a fixed value could hide in it, and the count of failing rows would then say whether
+that value is in the data.
 
 ### Core
 
@@ -78,8 +89,9 @@ example column, dimension, severity, tolerance. A custom rule shows its conditio
 
 ## Behaviour
 
-1. Create: the name is 1 to 80 characters on one line; a second rule of that name on the table
-   is `409` (`name_taken`). The condition is compiled against the columns the last scan stored
+1. Create: the name is 1 to 80 characters on one line, without control or formatting
+   characters; a second rule of that name on the table is `409` (`name_taken`). A table has
+   at most 25 custom rules that are not retired (`422`). The condition is compiled against the columns the last scan stored
    for the tables of the connection, in the dialect of the connection (`postgres`, otherwise
    DuckDB). A refusal is `422` with the reason. `column`, when given, is a column of the
    table (`422`). `max_fail_ratio` is 0 to 1, `dimension` and `severity` are the known ones.
@@ -91,9 +103,11 @@ example column, dimension, severity, tolerance. A custom rule shows its conditio
 3. Scan: the stored text is compiled again against the columns the scan sees and the SQL
    Sahifa rendered is counted with the table's other checks, in the read-only session and
    within its statement timeout (ADR-0006). On a sample the count is scaled to the table.
-   DuckDB (files, uploads, `.duckdb`) has no statement timeout of its own: while a table
-   with a custom rule is evaluated, Sahifa interrupts a statement that runs longer than
-   `SAHIFA_STATEMENT_TIMEOUT_S`. Tables without custom rules are read as before.
+   Each custom rule is counted in a statement of its own, so that it cannot cost the
+   table's other checks their query. DuckDB (files, uploads, `.duckdb`) has no statement
+   timeout of its own: Sahifa interrupts a custom rule's statement that runs longer than
+   `SAHIFA_STATEMENT_TIMEOUT_S` (DuckDB stops at its next checkpoint, which can be seconds
+   later). Other statements are read as before.
 4. A condition that no longer compiles or that the source refuses (a column or table is gone,
    a text is compared with a number, the timeout) is listed as unevaluated with the reason
    `cannot_run`; one that now compares a personal column with a fixed value with
@@ -134,7 +148,7 @@ example column, dimension, severity, tolerance. A custom rule shows its conditio
 Unit (`core/tests/test_custom_sql.py`): the list (`test_every_construct_on_the_list_survives_both_engines`),
 refusals, table and column resolution, the personal-column rule, fault and clean shop,
 sampling, the explanation, `cannot_run`, the text never sent. `core/tests/test_postgres.py`:
-`test_custom_checks_count_the_same_as_on_duckdb`. `core/tests/test_contract.py`:
+`test_custom_checks_count_the_same_as_on_duckdb`, `test_every_construct_on_the_list_runs_on_postgres`. `core/tests/test_contract.py`:
 `test_a_custom_rule_is_shown_in_a_contract_and_not_imported_from_one`.
 
 Integration (`api/tests/test_custom_checks.py`): create (201, event, audit), refusals (422),
@@ -153,3 +167,8 @@ the version, a viewer's buttons are disabled.
 - Custom rules from the command line and from contracts (ODCS `sql` rules): with a source
   named in the contract, later.
 - Snowflake and BigQuery dialects: with their connectors (S7-1, S7-2).
+- Closing the DuckDB session to files it was not opened for (`allowed_directories`, a locked
+  configuration) as a second barrier behind the list: a later story; the views a scan reads
+  are files themselves.
+- "Compare with another column" stays possible for personal columns. Whoever can write a
+  chosen value into another column of the source can use it as a fixed value.

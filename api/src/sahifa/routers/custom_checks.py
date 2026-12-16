@@ -29,6 +29,8 @@ from .checks import CUSTOM, to_out
 if TYPE_CHECKING:
     from sahifa_core.custom_sql import Compiled
 
+MAX_RULES = 25
+
 router = APIRouter(tags=["checks"])
 log = get_logger("sahifa.custom_checks")
 
@@ -67,6 +69,8 @@ async def _compiled(db: AsyncSession, asset: Asset, sql: str) -> Compiled:
 async def _example_column(db: AsyncSession, asset: Asset, column: str | None) -> None:
     if column is None:
         return
+    if "\x00" in column:
+        raise HTTPException(422, f"{asset.label} has no such column")
     known = await db.scalar(
         select(AssetColumn.name).where(AssetColumn.asset_id == asset.id, AssetColumn.name == column)
     )
@@ -92,6 +96,14 @@ async def create_custom_check(
         raise HTTPException(422, problem)
     compiled = await _compiled(db, asset, body.sql)
     await _example_column(db, asset, body.column)
+    # Each rule is a statement or more per scan of the table: a table has a limit of them.
+    written = await db.scalar(
+        select(func.count())
+        .select_from(Check)
+        .where(Check.asset_id == asset.id, Check.type == CUSTOM, Check.status != "retired")
+    )
+    if (written or 0) >= MAX_RULES:
+        raise HTTPException(422, f"a table has at most {MAX_RULES} custom rules; retire one first")
     params = {"name": body.name, "sql": body.sql}
     check_id = (
         await db.execute(
@@ -165,10 +177,16 @@ async def edit_custom_check(
 ) -> CheckOut | JSONResponse:
     """Change a custom check in one transaction: lock the row, compare versions, check the
     new condition, store it and record the event."""
-    check = await db.scalar(select(Check).where(Check.id == check_id).with_for_update())
+    seen = await db.get(Check, check_id)
+    if seen is None:
+        raise HTTPException(404, "check not found")
+    caller.require(seen.workspace_id, "editor", action="check.edit")
+    # Locked only once the caller may change it.
+    check = await db.scalar(
+        select(Check).where(Check.id == check_id).with_for_update().execution_options(populate_existing=True)
+    )
     if check is None:
         raise HTTPException(404, "check not found")
-    caller.require(check.workspace_id, "editor", action="check.edit")
     if check.type != CUSTOM:
         raise HTTPException(422, "only a custom rule can be edited; other checks are locked or retired")
     if check.version != body.version:

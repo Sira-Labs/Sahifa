@@ -521,10 +521,21 @@ databases and files, and get in by invitation link; staging serves demos.
         then are its failing rows explained by segment. A rule that cannot run is set aside
         by the boundary spec 033 built for manual checks.
       - DuckDB sources had no statement timeout (only Postgres enforces one). A condition
-        with a few cross joins would have kept a worker busy without end, so the statements
-        of a table with a custom rule are interrupted after `SAHIFA_STATEMENT_TIMEOUT_S`.
-        Tables without one are read as before: a limit on every DuckDB statement would
-        fail scans of large files that work today.
+        with a few cross joins would have kept a worker busy without end, so a custom
+        rule's statements are interrupted after `SAHIFA_STATEMENT_TIMEOUT_S`. Other
+        statements are read as before: a limit on every DuckDB statement would fail scans
+        of large files that work today. For the same reason each custom rule is counted in
+        a statement of its own, not in the table's one query.
+      - Two reviews before the merge (CodeRabbit and an independent one that ran attacks)
+        found ways around the personal-data rule: a fixed value inside `nullif`, `replace`
+        or `starts_with`, a selected personal column compared outside its `SELECT`, and a
+        typed alias that DuckDB (capitals) or Postgres (63 bytes) binds to another table
+        than the one checked. The rule is now a list of the uses that pass, and Sahifa
+        writes its own aliases and qualifies every column.
+      - `replace` is off the list: four nested calls took the worker to 10 GB past DuckDB's
+        memory limit. 25 rules per table.
+      - Left open, as defence in depth: closing the DuckDB session to files it was not
+        opened for. The allow-list is the barrier today.
       - A personal column is not compared with a fixed value, at creation and again at scan
         time: the count would answer "is this person in the data?".
       - The rule's name is its key and does not change; condition, example column, dimension,

@@ -49,7 +49,7 @@ async def test_a_custom_rule_is_written_and_a_scan_runs_it(
     report = await scan(client, cid)
     result = next(c for a in report["assets"] for c in a["checks"] if c["spec"]["id"] == check["key"])
     assert result["failed"] > 0 and "fail the custom rule “Orders have a customer”" in result["summary"]
-    assert '"customers" AS "c"' in result["sql"] and ORPHANS not in result["sql"]
+    assert '"customers" AS "t1"' in result["sql"] and ORPHANS not in result["sql"]
     # The scan kept the rule as it was written.
     after = await check_by_key(client, aid, check["key"])
     assert (after["params"], after["version"], after["status"]) == (check["params"], 1, "active")
@@ -73,6 +73,8 @@ async def test_a_custom_rule_is_written_and_a_scan_runs_it(
         ({"sql": "amount < 0", "column": "nope"}, "orders has no column nope"),
         ({"sql": "amount < 0", "name": " "}, "needs a name"),
         ({"sql": "amount < 0", "name": "two\nlines"}, "one line"),
+        ({"sql": "sum(amount) > 0"}, "SELECT in brackets"),
+        ({"sql": "replace(status, 'a', 'b') = 'c'"}, "REPLACE is not on the list"),
     ],
 )
 async def test_what_the_core_refuses_is_a_422_with_its_reason(
@@ -104,6 +106,26 @@ async def test_bad_requests(client: AsyncClient, tmp_path: Path, monkeypatch: py
     assert again.status_code == 409 and again.json()["detail"] == "name_taken"
     # Another name, and the same name on another table, are other rules.
     assert (await write(client, aid, sql="amount > 5", name="Small amounts")).status_code == 201
+
+
+async def test_a_table_has_a_limit_of_rules_and_odd_input_is_refused(
+    client: AsyncClient, owner: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sahifa.routers.custom_checks import MAX_RULES
+
+    _, aid = await shop(client, monkeypatch, tmp_path)
+    nul = await write(client, aid, sql="amount < 0", column="a\u0000b")
+    assert nul.status_code == 422
+    hidden = await write(client, aid, sql="amount < 0", name="a\u202eb")
+    assert hidden.status_code == 422
+    for i in range(MAX_RULES):
+        assert (await write(client, aid, sql="amount < 0", name=f"rule {i}")).status_code == 201
+    full = await write(client, aid, sql="amount < 0", name="one more")
+    assert full.status_code == 422 and "at most" in full.json()["detail"]
+    # A retired rule frees its place.
+    first = await check_by_key(client, aid, "sah.custom_sql:orders:rule 0")
+    await act(client, first, "retire")
+    assert (await write(client, aid, sql="amount < 0", name="one more")).status_code == 201
 
 
 async def test_a_rule_is_edited_with_its_version(

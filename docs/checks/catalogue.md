@@ -301,8 +301,8 @@ failing row, as it would follow `WHERE`. Never generated; active from the moment
   comparisons, `IS [NOT] NULL`, `IS [NOT] DISTINCT FROM`, `BETWEEN`, `IN`, `LIKE`, `ILIKE`,
   regular expressions, `CASE`; `+ - * / %`, `abs`, `round`, `floor`, `ceil`, `sign`,
   `greatest`, `least`; `lower`, `upper`, `length`, `trim`, `substring`, `left`, `right`,
-  `replace`, `position`, `starts_with`, `||`, `concat`, `coalesce`, `nullif`; `CAST` and
-  `TRY_CAST` to text, numbers, boolean, date, time and timestamp; `EXTRACT`, `date_trunc`;
+  `position`, `starts_with`, `||`, `concat`, `coalesce`, `nullif`; `CAST` and
+  `TRY_CAST` (DuckDB) to text, numbers, boolean, date, time and timestamp; `EXTRACT`, `date_trunc`;
   and other tables of the same source in `EXISTS (SELECT …)`, `IN (SELECT …)` or a `SELECT`
   in brackets, with joins, `GROUP BY`, `HAVING` and `count`, `sum`, `avg`, `min`, `max`.
 - **Refused, by name:** everything else: any other function, statements, `UNION`, `WITH`,
@@ -310,7 +310,10 @@ failing row, as it would follow `WHERE`. Never generated; active from the moment
 - **Never sent as typed:** Sahifa parses the condition and sends SQL it renders itself, with
   every identifier quoted. The stored text is checked again at every scan.
 - **Personal data:** a column recognised as personal is tested with `IS [NOT] NULL`, measured
-  with `length` or compared with other columns, not with a fixed value.
+  with `length` or compared with other columns, and nothing else: a fixed value could hide
+  in any other use.
+- **Limits:** 25 rules per table; each is counted in a statement of its own within the
+  statement timeout, on DuckDB too.
 - **Explain:** "{failed} of {rows} rows of {asset} fail the custom rule “{name}” ({share})."
   With an example column, up to five of its values (masked when personal); the segment the
   failing rows cluster in, as for generated checks.

@@ -10,6 +10,7 @@ renders itself from what it parsed, with every identifier quoted. What is not on
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
@@ -97,7 +98,6 @@ SHAPES: dict[type[exp.Expr], frozenset[str]] = {
     exp.Substring: frozenset({"this", "start", "length"}),
     exp.Left: _BINARY,
     exp.Right: _BINARY,
-    exp.Replace: frozenset({"this", "expression", "replacement"}),
     exp.StrPosition: frozenset({"this", "substr"}),
     exp.StartsWith: _BINARY,
     exp.DPipe: frozenset({"this", "expression", "safe"}),
@@ -160,9 +160,10 @@ WORDS: dict[type[exp.Expr], dict[str, frozenset[str]]] = {
     exp.Join: {"kind": frozenset({"INNER", "CROSS"}), "side": frozenset({"LEFT", "RIGHT", "FULL"})},
     exp.Trim: {"position": frozenset({"BOTH", "LEADING", "TRAILING"})},
 }
+AGGREGATES: tuple[type[exp.Expression], ...] = (exp.Count, exp.Sum, exp.Avg, exp.Min, exp.Max)
+NUMBER = re.compile(r"(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")
 # Where a `SELECT` may stand: it reads other tables for the row under test, nothing else.
 SELECT_PARENTS: tuple[type[exp.Expr], ...] = (exp.Exists, exp.Subquery, exp.In)
-NAME = re.compile(r"[^\x00-\x1f\x7f]{1,200}")
 
 
 @dataclass(frozen=True)
@@ -208,12 +209,6 @@ def _where(error: Exception) -> str:
     return f" (line {line}, column {col})" if isinstance(line, int) and isinstance(col, int) else ""
 
 
-def _fold(identifier: exp.Identifier) -> str:
-    """An unquoted name as the engines read it; a quoted one as written."""
-    name = str(identifier.this)
-    return name if identifier.args.get("quoted") else name.lower()
-
-
 def _parse(text: str, dialect: Dialect) -> exp.Expr:
     if not isinstance(text, str) or not text.strip():
         raise UsageError("the condition is empty")
@@ -235,7 +230,7 @@ def _parse(text: str, dialect: Dialect) -> exp.Expr:
     return root
 
 
-def _check_shapes(root: exp.Expr) -> None:
+def _check_shapes(root: exp.Expr, dialect: Dialect) -> None:
     nodes = 0
     for node in root.walk():
         nodes += 1
@@ -272,6 +267,23 @@ def _check_shapes(root: exp.Expr) -> None:
             raise UsageError("* may only stand in count(*)")
         if isinstance(node, exp.Table) and not isinstance(node.this, exp.Identifier):
             raise UsageError("a table is named by its name, as the source lists it")
+        if isinstance(node, exp.TryCast) and dialect.name != "duckdb":
+            raise UsageError("TRY_CAST is not available on this source; use CAST")
+        if isinstance(node, AGGREGATES) and node.find_ancestor(exp.Select) is None:
+            raise UsageError(
+                f"{_name(node)} counts over rows and may only stand in a SELECT in brackets; the "
+                "condition itself is about one row"
+            )
+        if (
+            isinstance(node, exp.Literal)
+            and not node.args.get("is_string")
+            and not NUMBER.fullmatch(node.this)
+        ):
+            raise UsageError(f"“{node.this[:40]}” is not a number Sahifa can read")
+        if isinstance(node, exp.DataTypeParam) and not (
+            isinstance(node.this, exp.Literal) and not node.this.args.get("is_string")
+        ):
+            raise UsageError("a type's length or precision is a number")
         if isinstance(node, exp.Subquery) and isinstance(node.parent, exp.From | exp.Join):
             raise UsageError("a SELECT may not stand after FROM or JOIN; name a table of the source")
 
@@ -286,8 +298,20 @@ def _selects(node: exp.Expr) -> list[exp.Select]:
     return found
 
 
-# The tables each SELECT of a condition reads, by the alias their columns are qualified with.
-Scopes = dict[int, dict[str, Table]]
+@dataclass(frozen=True)
+class _Read:
+    """A table as one SELECT of the condition reads it."""
+
+    table: Table
+    # The alias Sahifa writes. Never the one that was typed: engines fold and cut names in
+    # their own ways, and a typed alias could then stand for another table than the one checked.
+    alias: str
+
+
+# The tables each SELECT of a condition reads, by the alias a person qualified them with
+# (compared without regard to capitals or quotes).
+Scopes = dict[int, dict[str, _Read]]
+MAX_ALIAS = 63
 
 
 def _resolve_tables(root: exp.Expr, asset: Table, tables: Mapping[str, Table]) -> Scopes:
@@ -316,7 +340,10 @@ def _resolve_tables(root: exp.Expr, asset: Table, tables: Mapping[str, Table]) -
             raise UsageError(f"more than one table is called {shown[:80]}; write it with its schema")
         found = wanted[0]
         alias = node.args.get("alias")
-        qualifier = _fold(alias.this) if alias is not None else _fold(name)
+        typed = alias.this if alias is not None else name
+        if not isinstance(typed, exp.Identifier):
+            raise UsageError("a table is given another name with one word")
+        qualifier = _alias(typed)
         owner = node.find_ancestor(exp.Select)
         if owner is None:
             raise UsageError("a table may only stand after FROM or JOIN")
@@ -325,15 +352,25 @@ def _resolve_tables(root: exp.Expr, asset: Table, tables: Mapping[str, Table]) -
             raise UsageError(f"“{ROW}” is the row under test; give the table {shown[:80]} another name")
         if qualifier in scope:
             raise UsageError(f"two tables of one SELECT are called {qualifier[:40]}; give one another name")
-        scope[qualifier] = found
+        written = f"t{sum(len(tables_of) for tables_of in scopes.values()) + 1}"
+        scope[qualifier] = _Read(found, written)
         node.replace(
             exp.Table(
                 this=exp.to_identifier(found.ref.name, quoted=True),
                 db=exp.to_identifier(found.ref.namespace, quoted=True) if found.ref.namespace else None,
-                alias=exp.TableAlias(this=exp.to_identifier(qualifier, quoted=True)),
+                alias=exp.TableAlias(this=exp.to_identifier(written, quoted=True)),
             )
         )
     return scopes
+
+
+def _alias(identifier: exp.Identifier) -> str:
+    """The name a person calls a table by, as it is compared: without regard to capitals,
+    whether quoted or not (the engines differ there, so Sahifa takes the strict reading)."""
+    name = str(identifier.this)
+    if not name or len(name.encode()) > MAX_ALIAS:
+        raise UsageError(f"a table's other name is at most {MAX_ALIAS} characters")
+    return name.lower()
 
 
 def _same(identifier: exp.Identifier, actual: str) -> bool:
@@ -359,9 +396,10 @@ Owners = dict[int, list[Table]]
 
 
 def _resolve_columns(root: exp.Expr, asset: Table, scopes: Scopes) -> tuple[list[str], Owners]:
-    """Give every column the spelling the source has, and its qualifier the spelling of the
-    alias, as SQL binds names: in the innermost SELECT that has them, else in the row under
-    test. Returns the columns of the asset under test that the condition reads."""
+    """Bind every column as SQL binds names (in the innermost SELECT that has it, else in the
+    row under test), give it the spelling the source has and qualify it with the alias Sahifa
+    wrote. After this no name is left for an engine to bind in its own way. Returns the
+    columns of the asset under test that the condition reads."""
     read: list[str] = []
     owners_of: Owners = {}
     for node in list(root.find_all(exp.Column)):
@@ -370,34 +408,35 @@ def _resolve_columns(root: exp.Expr, asset: Table, scopes: Scopes) -> tuple[list
             raise UsageError("a column is named by its name")
         qualifier = node.args.get("table")
         around = [scopes.get(id(select), {}) for select in _selects(node)]
-        owners: list[Table] | None = None
+        found: _Read | None = None
         if qualifier is not None:
-            alias = _fold(qualifier)
-            owners = next(([scope[alias]] for scope in around if alias in scope), None)
-            if owners is None and alias != ROW:
+            alias = _alias(qualifier)
+            found = next((scope[alias] for scope in around if alias in scope), None)
+            if found is None and alias != ROW:
                 raise UsageError(
                     f"“{str(qualifier.this)[:40]}” names no table the condition reads there; the row "
                     f"under test is “{ROW}”"
                 )
-            qualifier.replace(exp.to_identifier(alias, quoted=True))
         else:
             for scope in around:
-                having = [t for t in scope.values() if any(_same(name, c) for c in t.columns)]
+                having = [r for r in scope.values() if any(_same(name, c) for c in r.table.columns)]
+                if len(having) > 1:
+                    raise UsageError(
+                        f"{str(name.this)[:80]} is a column of more than one table read there; write "
+                        "it with its table's name"
+                    )
                 if having:
-                    owners = having
+                    found = having[0]
                     break
-        mine = owners is None
-        owners = [asset] if owners is None else owners
-        actual = _spelling(name, owners)
+        owner = asset if found is None else found.table
+        actual = _spelling(name, [owner])
         name.replace(exp.to_identifier(actual, quoted=True))
-        owners_of[id(node)] = owners
-        if mine and qualifier is None:
-            # Said outright, so that no table of a SELECT around it can take the name.
-            node.set("table", exp.to_identifier(ROW, quoted=True))
-        if mine and actual not in read:
+        node.set("table", exp.to_identifier(ROW if found is None else found.alias, quoted=True))
+        owners_of[id(node)] = [owner]
+        if found is None and actual not in read:
             read.append(actual)
     for join in root.find_all(exp.Join):
-        inside = list(scopes.get(id(join.find_ancestor(exp.Select)), {}).values())
+        inside = [r.table for r in scopes.get(id(join.find_ancestor(exp.Select)), {}).values()]
         for shared in list(join.args.get("using") or []):
             if isinstance(shared, exp.Identifier):
                 shared.replace(exp.to_identifier(_spelling(shared, inside), quoted=True))
@@ -468,7 +507,7 @@ def compile_condition(text: str, dialect: Dialect, asset: Table, tables: Mapping
     source by label (the asset under test among them). Raises `UsageError` with the reason a
     person can act on."""
     root = _parse(text, dialect)
-    _check_shapes(root)
+    _check_shapes(root, dialect)
     scopes = _resolve_tables(root, asset, tables)
     columns, owners_of = _resolve_columns(root, asset, scopes)
     _check_personal(root, owners_of)
@@ -476,7 +515,7 @@ def compile_condition(text: str, dialect: Dialect, asset: Table, tables: Mapping
         sql = root.sql(dialect=dialect.sqlglot_name, identify=True, comments=False)
     except (SqlglotError, ValueError, RecursionError) as e:
         raise UsageError("the condition cannot be written for this source") from e
-    read = {t.ref.label: t for scope in scopes.values() for t in scope.values()}
+    read = {r.table.ref.label for scope in scopes.values() for r in scope.values()}
     return Compiled(
         sql=sql, columns=columns, tables=sorted(label for label in read if label != asset.ref.label)
     )
@@ -486,6 +525,7 @@ def name_problem(name: object) -> str | None:
     """Why a custom check cannot have this name, or None."""
     if not isinstance(name, str) or not name.strip():
         return "a custom check needs a name"
-    if name != name.strip() or not NAME.fullmatch(name) or len(name) > 80:
+    hidden = any(unicodedata.category(ch) in ("Zl", "Zp", "Cc", "Cf") for ch in name)
+    if name != name.strip() or hidden or len(name) > 80:
         return "the name is at most 80 characters on one line, without spaces at its ends"
     return None

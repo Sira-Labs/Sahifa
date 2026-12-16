@@ -47,10 +47,17 @@ A deny-list of dangerous functions cannot be complete across engines and version
    which covers what the whole-query form was for (joins against other tables) while the rule
    stays a statement about one row of one table. That keeps the result shape of every other
    check: evaluated rows, failing rows, examples, sampling and segment explanations.
-6. **Personal columns**: tested for presence, measured by length, compared with columns; not
-   compared with a fixed value. Checked at creation and again at scan time, because a column
+6. **Personal columns**: a list of the uses that pass (tested for presence, measured by
+   length, compared with columns), not a search for the uses that fail. Checked at creation and again at scan time, because a column
    can be recognised as personal later.
-7. **Fail closed on parser changes.** A SQLGlot release that parses a construct into a new
+7. **No name is left to the engine.** Sahifa binds every column to its table itself, writes
+   table aliases of its own and qualifies every column. DuckDB compares quoted names without
+   regard to capitals and Postgres cuts names at 63 bytes: a typed alias could otherwise be
+   checked as one table and bound as another.
+8. **Bounded cost.** Constructs that grow a value without bound (`replace`) are not on the
+   list; a rule is counted in a statement of its own within the statement timeout, which
+   Sahifa enforces on DuckDB itself; a table has a limit of rules.
+9. **Fail closed on parser changes.** A SQLGlot release that parses a construct into a new
    class or argument makes conditions fail (and a test fail), not pass. `sqlglot>=30.40`.
 
 ## Consequences

@@ -60,10 +60,10 @@ def test_each_engine_gets_its_own_spelling() -> None:
 
 def test_another_table_of_the_source_is_read_through_its_asset() -> None:
     got = sql("not exists (select 1 from Customers c where c.id = customer_id)")
-    assert got == 'NOT EXISTS(SELECT 1 FROM "customers" AS "c" WHERE "c"."id" = "s"."customer_id")'
-    assert '"old"."orders" AS "o"' in sql("id in (select o.id from old.orders o)")
+    assert got == 'NOT EXISTS(SELECT 1 FROM "customers" AS "t1" WHERE "t1"."id" = "s"."customer_id")'
+    assert '"old"."orders" AS "t1"' in sql("id in (select o.id from old.orders o)")
     # Without an alias the table's own name qualifies its columns.
-    assert '"customers" AS "customers"' in sql(
+    assert '"t1"."id" = "s"."customer_id"' in sql(
         "exists (select 1 from customers where customers.id = s.customer_id)"
     )
     compiled = compile_condition(
@@ -75,7 +75,7 @@ def test_another_table_of_the_source_is_read_through_its_asset() -> None:
 def test_a_name_both_tables_have_stays_with_the_table_read_last() -> None:
     # `id` inside the brackets is the inner table's, as in SQL; the row under test is `s`.
     got = sql("exists (select 1 from customers c where id = s.customer_id)")
-    assert 'WHERE "id" = "s"."customer_id"' in got
+    assert 'WHERE "t1"."id" = "s"."customer_id"' in got
     assert (
         compile_condition("exists (select 1 from customers c where id = 1)", DUCK, ORDERS, TABLES).columns
         == []
@@ -132,6 +132,12 @@ def test_a_name_both_tables_have_stays_with_the_table_read_last() -> None:
         ("status = '" + "x" * 2000 + "'", "longer than"),
         ("status = 'a\x00b'", "NUL"),
         ("(((((", "not SQL Sahifa can read (line 1, column"),
+        ("replace(status, 'a', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa') = 'x'", "REPLACE is not on the list"),
+        ("sum(amount) > 0", "may only stand in a SELECT in brackets"),
+        ("count(*) > 0", "may only stand in a SELECT in brackets"),
+        ("amount = 1e", "not"),
+        ("exists (select 1 from customers c join orders o on true where id = 1)", "more than one table read"),
+        ("exists (select 1 from customers " + "a" * 64 + ")", "at most 63 characters"),
     ],
 )
 def test_what_is_not_on_the_list_is_refused(text: str, reason: str) -> None:
@@ -153,7 +159,7 @@ def test_a_table_two_schemas_have_needs_its_schema() -> None:
     )
     # A bare name is the table next to the one under test.
     assert (
-        '"old"."orders" AS "orders"'
+        '"old"."orders" AS "t1"'
         in compile_condition(
             "exists (select 1 from orders where orders.id = s.id)", DUCK, ARCHIVE, TABLES
         ).sql
@@ -184,7 +190,7 @@ def test_a_fixed_value_cannot_hide_in_what_looks_allowed() -> None:
     for text in (
         "nullif(email, 'ada@example.org') is null",
         "starts_with(email, 'ada@')",
-        "length(replace(email, 'ada@example.org', '')) = 0",
+        "length(trim(both 'a' from email)) = 0",
         "length(nullif(email, 'ada@example.org')) is null",
         "email = cast(current_date as text)",
         "email = (select 'ada@example.org')",
@@ -217,7 +223,7 @@ def test_names_are_bound_select_by_select() -> None:
         "exists (select 1 from customers c where c.email is null) "
         "and exists (select 1 from orders c where c.amount > 0)"
     )
-    assert '"customers" AS "c"' in got and '"orders" AS "c"' in got
+    assert '"customers" AS "t1" WHERE "t1"."email"' in got and '"orders" AS "t2" WHERE "t2"."amount"' in got
     # An alias of another SELECT is not known here.
     assert "names no table" in refused(
         "exists (select 1 from customers c) and exists (select 1 from orders o where c.id = o.id)"
@@ -230,6 +236,41 @@ def test_names_are_bound_select_by_select() -> None:
     assert "row under test" in refused("exists (select 1 from customers s where s.id = 1)")
     assert "two tables of one SELECT" in refused("exists (select 1 from customers c join orders c on true)")
     assert "may not stand after FROM" in refused("exists (select 1 from (select 1))")
+
+
+def test_a_typed_alias_is_never_written_and_cannot_stand_for_another_table() -> None:
+    """Review of PR 93. DuckDB compares quoted names without regard to capitals and Postgres
+    cuts them at 63 bytes: a typed alias checked as one table could be bound as another, and a
+    personal column be compared with a fixed value under a harmless name."""
+    products = Table(AssetRef(name="products"), {"id": None, "email": None})
+    tables = TABLES | {"products": products}
+    for text, asset in (
+        ("exists (select 1 from customers \"S\" where s.email = 'ada@example.org')", products),
+        ("exists (select 1 from customers \"S\" where starts_with(s.email, 'ada'))", products),
+        (
+            'exists (select 1 from products "C" where exists '
+            "(select 1 from customers c where \"C\".email = 'ada@example.org'))",
+            ORDERS,
+        ),
+    ):
+        with pytest.raises(UsageError):
+            compile_condition(text, DUCK, asset, tables)
+    # The aliases written are Sahifa's own, one per table read, whatever was typed.
+    got = compile_condition(
+        'exists (select 1 from products "P" where exists (select 1 from customers p where p.id = "P".id))',
+        PG,
+        ORDERS,
+        tables,
+    ).sql
+    assert got == (
+        'EXISTS(SELECT 1 FROM "products" AS "t1" WHERE EXISTS('
+        'SELECT 1 FROM "customers" AS "t2" WHERE "t2"."id" = "t2"."id"))'
+    )
+
+
+def test_try_cast_is_for_duckdb_only() -> None:
+    sql("try_cast(status as integer) is null")
+    assert "TRY_CAST is not available" in refused("try_cast(status as integer) is null", dialect=PG)
 
 
 def test_using_names_are_spelled_as_the_source_spells_them() -> None:
@@ -254,6 +295,38 @@ def test_a_personal_column_may_be_tested_measured_and_compared_with_columns() ->
         compile_condition(text, DUCK, CUSTOMERS, TABLES)
 
 
+# One condition per group of constructs on the list; run on DuckDB here and on Postgres in
+# `test_postgres.py`.
+CONDITIONS = [
+    "amount < 0 or not amount >= 1 or amount <= 2 or amount <> 3 or amount != 4 or -amount > 5",
+    "status in ('a', 'b') or status not in ('c') or status is not null or status is null",
+    "amount between 1 and 2 or status like 'a%' or status ilike 'b%' or status not like 'c!%' escape '!'",
+    "amount is distinct from id or amount is not distinct from id",
+    "case when amount > 1 then true else false end or case status when 'x' then true else false end",
+    "abs(amount) + round(amount, 1) - floor(amount) * ceil(amount) / 2 % 3 > greatest(id, 1)",
+    "least(id, 1) > 0",
+    "(amount > 1 or id > 1) and not (status = 'x')",
+    "sign(amount) = 1 or (amount, id) in (select c.id, c.id from customers c)",
+    "length(trim(status)) > 3 or lower(status) = upper(status)",
+    "coalesce(status, 'x') = nullif(status, '')",
+    "substring(status, 1, 2) = 'ab' or left(status, 1) = right(status, 1)",
+    "status || 'x' = concat(status, 'y') or position('a' in status) > 0 or starts_with(status, 'p')",
+    "ltrim(status) = rtrim(status) or trim(both 'x' from status) = 'y'",
+    "cast(amount as text) = '5' or try_cast(status as integer) is null",
+    "cast(status as varchar(5)) = 'x'",
+    'cast(amount as decimal(10, 2)) > 1.5 or cast("Ordered At" as date) < current_date',
+    '"Ordered At" < current_timestamp - interval \'30 days\' or extract(year from "Ordered At") > 2020',
+    "date_trunc('month', \"Ordered At\") = date_trunc('month', current_date)",
+    "status ~ '^p' or regexp_matches(status, 'd$')",
+    "not exists (select 1 from customers c where c.id = customer_id)",
+    "exists (select distinct c.id from customers c left join orders o on o.customer_id = c.id "
+    "where c.id = s.customer_id group by c.id having count(*) > 1 and sum(o.amount) > 0 "
+    "and min(o.amount) < max(o.amount) and avg(o.amount) > 0 and count(distinct o.id) > 1)",
+    "amount > (select count(*) from customers c where c.id = s.customer_id)",
+    "id in (select o.id from orders o join customers c using (id))",
+]
+
+
 def test_every_construct_on_the_list_survives_both_engines() -> None:
     """What the list allows is written back as SQL the engine reads (DuckDB runs it here)."""
     con = duckdb.connect()
@@ -263,35 +336,7 @@ def test_every_construct_on_the_list_survives_both_engines() -> None:
     )
     con.execute('CREATE TABLE "customers" (id INT, email TEXT, name TEXT, country TEXT)')
     con.execute("INSERT INTO orders VALUES (1, 1, 5.5, 'paid', TIMESTAMP '2026-01-01 00:00:00')")
-    conditions = [
-        "amount < 0 or not amount >= 1 or amount <= 2 or amount <> 3 or amount != 4 or -amount > 5",
-        "status in ('a', 'b') or status not in ('c') or status is not null or status is null",
-        "amount between 1 and 2 or status like 'a%' or status ilike 'b%' or status not like 'c!%' escape '!'",
-        "amount is distinct from id or amount is not distinct from id",
-        "case when amount > 1 then true else false end or case status when 'x' then true else false end",
-        "abs(amount) + round(amount, 1) - floor(amount) * ceil(amount) / 2 % 3 > greatest(id, 1)",
-        "least(id, 1) > 0",
-        "(amount > 1 or id > 1) and not (status = 'x')",
-        "sign(amount) = 1 or (amount, id) in (select c.id, c.id from customers c)",
-        "length(trim(status)) > 3 or lower(status) = upper(status)",
-        "coalesce(status, 'x') = nullif(status, '')",
-        "substring(status, 1, 2) = 'ab' or left(status, 1) = right(status, 1)",
-        "replace(status, 'a', 'b') = 'c'",
-        "status || 'x' = concat(status, 'y') or position('a' in status) > 0 or starts_with(status, 'p')",
-        "ltrim(status) = rtrim(status) or trim(both 'x' from status) = 'y'",
-        "cast(amount as text) = '5' or try_cast(status as integer) is null",
-        "cast(status as varchar(5)) = 'x'",
-        'cast(amount as decimal(10, 2)) > 1.5 or cast("Ordered At" as date) < current_date',
-        '"Ordered At" < current_timestamp - interval \'30 days\' or extract(year from "Ordered At") > 2020',
-        "date_trunc('month', \"Ordered At\") = date_trunc('month', current_date)",
-        "status ~ '^p' or regexp_matches(status, 'd$')",
-        "not exists (select 1 from customers c where c.id = customer_id)",
-        "exists (select distinct c.id from customers c left join orders o on o.customer_id = c.id "
-        "where c.id = s.customer_id group by c.id having count(*) > 1 and sum(o.amount) > 0 "
-        "and min(o.amount) < max(o.amount) and avg(o.amount) > 0 and count(distinct o.id) > 1)",
-        "amount > (select count(*) from customers c where c.id = s.customer_id)",
-        "id in (select o.id from orders o join customers c using (id))",
-    ]
+    conditions = CONDITIONS
     seen: set[type] = set()
     for text in conditions:
         import sqlglot
@@ -308,7 +353,19 @@ def test_every_construct_on_the_list_survives_both_engines() -> None:
 
 def test_a_name_is_one_line_of_text() -> None:
     assert name_problem("Paid orders have a payment") is None
-    for bad in ("", "  ", " lead", "trail ", "two\nlines", "x" * 81, None, 5):
+    for bad in (
+        "",
+        "  ",
+        " lead",
+        "trail ",
+        "two\nlines",
+        "x" * 81,
+        None,
+        5,
+        "a\u2028b",
+        "a\u0085b",
+        "a\u202eb",
+    ):
         assert name_problem(bad) is not None
 
 
@@ -363,7 +420,7 @@ def test_custom_checks_fire_on_the_faulty_shop(shop, shop_report, shop_now) -> N
     orphans = results["Orders belong to a customer"]
     assert orphans.failed > 0 and not orphans.passed and orphans.evaluated == orphans.population
     assert "fail the custom rule “Orders belong to a customer”" in orphans.summary
-    assert orphans.sql and '"customers" AS "c"' in orphans.sql and orphans.next_step
+    assert orphans.sql and '"customers" AS "t1"' in orphans.sql and orphans.next_step
     # It scores and is a finding like a generated check.
     finding = next(f for f in report.findings if f.check_id == orphans.spec.id)
     assert finding.severity == Severity.HIGH and finding.dimension == Dimension.CONSISTENCY
