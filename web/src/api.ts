@@ -8,6 +8,7 @@ import type {
   AuditFilters,
   CheckAction,
   ContractImport,
+  CustomRule,
   Connection,
   ConnectionCreate,
   ConnectionTest,
@@ -363,6 +364,11 @@ export const api = {
       headers: { "Content-Type": "application/yaml" },
       body: text,
     }),
+  /** Write a custom rule for the asset (spec 034); a refusal is a 422 with the reason. */
+  createCustomCheck: (assetId: string, rule: CustomRule & { name: string }) =>
+    apiSend<StoredCheck>("POST", `/api/assets/${enc(assetId)}/checks`, rule),
+  editCustomCheck: (check: Pick<StoredCheck, "id" | "version">, rule: CustomRule) =>
+    apiSend<StoredCheck>("PATCH", `/api/checks/${enc(check.id)}`, { version: check.version, ...rule }),
   listChecks: (assetId: string) => apiGet<StoredCheck[]>(`/api/checks${query({ asset_id: assetId })}`),
   changeCheck: (check: Pick<StoredCheck, "id" | "version">, action: CheckAction) =>
     apiSend<StoredCheck>("POST", `/api/checks/${enc(check.id)}/${action}`, { version: check.version }),
