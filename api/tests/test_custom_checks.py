@@ -111,7 +111,7 @@ async def test_bad_requests(client: AsyncClient, tmp_path: Path, monkeypatch: py
 async def test_a_table_has_a_limit_of_rules_and_odd_input_is_refused(
     client: AsyncClient, owner: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from sahifa.routers.custom_checks import MAX_RULES
+    from sahifa.routers.checks import MAX_RULES
 
     _, aid = await shop(client, monkeypatch, tmp_path)
     nul = await write(client, aid, sql="amount < 0", column="a\u0000b")
@@ -124,8 +124,11 @@ async def test_a_table_has_a_limit_of_rules_and_odd_input_is_refused(
     assert full.status_code == 422 and "at most" in full.json()["detail"]
     # A retired rule frees its place.
     first = await check_by_key(client, aid, "sah.custom_sql:orders:rule 0")
-    await act(client, first, "retire")
+    retired = await act(client, first, "retire")
     assert (await write(client, aid, sql="amount < 0", name="one more")).status_code == 201
+    # Restoring it into the full table is refused like a new rule.
+    back = await client.post(f"/api/checks/{retired['id']}/restore", json={"version": retired["version"]})
+    assert back.status_code == 422 and "at most" in back.json()["detail"]
 
 
 async def test_a_rule_is_edited_with_its_version(

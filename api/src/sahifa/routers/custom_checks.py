@@ -24,12 +24,10 @@ from ..logging import get_logger
 from ..schemas import CheckOut, CustomCheckEdit, CustomCheckIn
 from ..services import audit
 from ..services.checks import label_of
-from .checks import CUSTOM, to_out
+from .checks import CUSTOM, MAX_RULES, RULES_FULL, custom_rules, to_out
 
 if TYPE_CHECKING:
     from sahifa_core.custom_sql import Compiled
-
-MAX_RULES = 25
 
 router = APIRouter(tags=["checks"])
 log = get_logger("sahifa.custom_checks")
@@ -96,14 +94,8 @@ async def create_custom_check(
         raise HTTPException(422, problem)
     compiled = await _compiled(db, asset, body.sql)
     await _example_column(db, asset, body.column)
-    # Each rule is a statement or more per scan of the table: a table has a limit of them.
-    written = await db.scalar(
-        select(func.count())
-        .select_from(Check)
-        .where(Check.asset_id == asset.id, Check.type == CUSTOM, Check.status != "retired")
-    )
-    if (written or 0) >= MAX_RULES:
-        raise HTTPException(422, f"a table has at most {MAX_RULES} custom rules; retire one first")
+    if await custom_rules(db, asset.id) >= MAX_RULES:
+        raise HTTPException(422, RULES_FULL)
     params = {"name": body.name, "sql": body.sql}
     check_id = (
         await db.execute(

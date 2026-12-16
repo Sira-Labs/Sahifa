@@ -27,6 +27,19 @@ Action = Literal["approve", "reject", "lock", "unlock", "retire", "restore"]
 
 
 CUSTOM = "sah.custom_sql"
+# Each custom rule is a statement or more per scan of its table (spec 034).
+MAX_RULES = 25
+RULES_FULL = f"a table has at most {MAX_RULES} custom rules; retire one first"
+
+
+async def custom_rules(db: AsyncSession, asset_id: uuid.UUID) -> int:
+    """The custom rules of the table that scans run (all but the retired)."""
+    count = await db.scalar(
+        select(func.count())
+        .select_from(Check)
+        .where(Check.asset_id == asset_id, Check.type == CUSTOM, Check.status != "retired")
+    )
+    return int(count or 0)
 
 
 def title_of(check_type: str, params: Mapping[str, Any] | None = None) -> str:
@@ -115,6 +128,8 @@ async def change_check(
                 "message": f"A {check.status} check cannot be changed with {action}.",
             },
         )
+    if action == "restore" and check.type == CUSTOM and await custom_rules(db, check.asset_id) >= MAX_RULES:
+        raise HTTPException(422, RULES_FULL)
     version = check.version
     check.status = target
     check.version += 1

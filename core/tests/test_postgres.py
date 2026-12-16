@@ -112,7 +112,6 @@ def test_every_construct_on_the_list_runs_on_postgres(loaded: str) -> None:
     """Spec 034: what the list allows is SQL Postgres runs, not only SQL Sahifa can write."""
     from sahifa_core.connectors import open_source
     from sahifa_core.custom_sql import ROW, Table, compile_condition
-    from sahifa_core.errors import UsageError
     from sahifa_core.models import AssetRef
     from sahifa_core.sql import DIALECTS
     from test_custom_sql import CONDITIONS
@@ -139,11 +138,7 @@ def test_every_construct_on_the_list_runs_on_postgres(loaded: str) -> None:
     ran = 0
     with open_source(loaded) as src:
         for text in CONDITIONS:
-            try:
-                compiled = compile_condition(text, DIALECTS["postgres"], orders, tables)
-            except UsageError as e:
-                assert "TRY_CAST" in str(e) or "regexp_matches" in text or "starts_with" in text, (text, e)
-                continue
+            compiled = compile_condition(text, DIALECTS["postgres"], orders, tables)
             src.query(f'SELECT count(*) FROM "sahifa_probe"."orders" AS {ROW} WHERE {compiled.sql}')
             ran += 1
-    assert ran >= len(CONDITIONS) - 4
+    assert ran == len(CONDITIONS) >= 15

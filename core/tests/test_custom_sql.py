@@ -311,12 +311,12 @@ CONDITIONS = [
     "substring(status, 1, 2) = 'ab' or left(status, 1) = right(status, 1)",
     "status || 'x' = concat(status, 'y') or position('a' in status) > 0 or starts_with(status, 'p')",
     "ltrim(status) = rtrim(status) or trim(both 'x' from status) = 'y'",
-    "cast(amount as text) = '5' or try_cast(status as integer) is null",
+    "cast(amount as text) = '5'",
     "cast(status as varchar(5)) = 'x'",
     'cast(amount as decimal(10, 2)) > 1.5 or cast("Ordered At" as date) < current_date',
     '"Ordered At" < current_timestamp - interval \'30 days\' or extract(year from "Ordered At") > 2020',
     "date_trunc('month', \"Ordered At\") = date_trunc('month', current_date)",
-    "status ~ '^p' or regexp_matches(status, 'd$')",
+    "status ~ '^p'",
     "not exists (select 1 from customers c where c.id = customer_id)",
     "exists (select distinct c.id from customers c left join orders o on o.customer_id = c.id "
     "where c.id = s.customer_id group by c.id having count(*) > 1 and sum(o.amount) > 0 "
@@ -324,6 +324,13 @@ CONDITIONS = [
     "amount > (select count(*) from customers c where c.id = s.customer_id)",
     "id in (select o.id from orders o join customers c on c.id = o.customer_id)",
 ]
+
+
+# What only DuckDB has, with the reason Postgres is given.
+DUCKDB_ONLY = {
+    "try_cast(status as integer) is null": "TRY_CAST is not available on this source",
+    "regexp_matches(status, 'd$')": "the function regexp_matches is not on the list",
+}
 
 
 def test_every_construct_on_the_list_survives_both_engines() -> None:
@@ -335,7 +342,7 @@ def test_every_construct_on_the_list_survives_both_engines() -> None:
     )
     con.execute('CREATE TABLE "customers" (id INT, email TEXT, name TEXT, country TEXT)')
     con.execute("INSERT INTO orders VALUES (1, 1, 5.5, 'paid', TIMESTAMP '2026-01-01 00:00:00')")
-    conditions = CONDITIONS
+    conditions = [*CONDITIONS, *DUCKDB_ONLY]
     seen: set[type] = set()
     for text in conditions:
         import sqlglot
@@ -343,7 +350,9 @@ def test_every_construct_on_the_list_survives_both_engines() -> None:
         seen |= {type(n) for n in sqlglot.parse_one(text, read="duckdb").walk()}
         got = sql(text)
         con.execute(f'SELECT count(*) FROM "orders" AS {ROW} WHERE {got}').fetchall()
-        if "regexp_matches" not in text and "try_cast" not in text and "starts_with" not in text:
+        if text in DUCKDB_ONLY:
+            assert DUCKDB_ONLY[text] in refused(text, dialect=PG)
+        else:
             sql(text, dialect=PG)
     # The list holds nothing the conditions above do not exercise (an entry is a promise).
     untested = {t.__name__ for t in SHAPES} - {t.__name__ for t in seen}
