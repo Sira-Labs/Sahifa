@@ -29,6 +29,7 @@ from .routers import (
     checks,
     connections,
     contracts,
+    custom_checks,
     findings,
     health,
     history,
@@ -231,6 +232,7 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
     app.include_router(assets.router, dependencies=protected)
     app.include_router(checks.router, dependencies=protected)
     app.include_router(contracts.router, dependencies=protected)
+    app.include_router(custom_checks.router, dependencies=protected)
     app.include_router(findings.router, dependencies=protected)
     app.include_router(history.router, dependencies=protected)
     app.include_router(measures.router, dependencies=protected)

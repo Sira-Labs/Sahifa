@@ -78,7 +78,12 @@ def _out(f: Finding, c: Check, a: Asset, latest: FindingOccurrence | None) -> Fi
         muted_until=f.muted_until,
         version=f.version,
         check=FindingCheck(
-            id=c.id, key=c.key, type=c.type, title=title_of(c.type), status=c.status, column=_column(c)
+            id=c.id,
+            key=c.key,
+            type=c.type,
+            title=title_of(c.type, c.params),
+            status=c.status,
+            column=_column(c),
         ),
         asset=FindingAsset(id=a.id, label=a.label, connection_id=a.connection_id),
         latest=None
@@ -304,7 +309,7 @@ async def change_finding(
         workspace_id=finding.workspace_id,
         object_type="finding",
         object_id=finding.id,
-        summary=f"{audit.VERBS[action]} finding of “{title_of(check.type)}” on "
+        summary=f"{audit.VERBS[action]} finding of “{title_of(check.type, check.params)}” on "
         f"{audit.where(asset.label, _column(check))}",
         before={"status": source, "muted_until": muted_before.isoformat() if muted_before else None},
         after={
