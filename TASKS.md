@@ -520,6 +520,11 @@ databases and files, and get in by invitation link; staging serves demos.
       - Counted with the table's other checks in one query (not in a query of its own): only
         then are its failing rows explained by segment. A rule that cannot run is set aside
         by the boundary spec 033 built for manual checks.
+      - DuckDB sources had no statement timeout (only Postgres enforces one). A condition
+        with a few cross joins would have kept a worker busy without end, so the statements
+        of a table with a custom rule are interrupted after `SAHIFA_STATEMENT_TIMEOUT_S`.
+        Tables without one are read as before: a limit on every DuckDB statement would
+        fail scans of large files that work today.
       - A personal column is not compared with a fixed value, at creation and again at scan
         time: the count would answer "is this person in the data?".
       - The rule's name is its key and does not change; condition, example column, dimension,

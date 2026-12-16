@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import queue
 import time
@@ -213,8 +214,12 @@ def run_scan(
                     scan_time=started,
                     extra={"history": (history or {}).get(label, {})},
                 )
+                mine = (saved or {}).get(label)
+                # A condition a person wrote runs within the statement timeout on every engine.
+                written = any(s.type == CUSTOM_SQL for s in mine or [])
                 try:
-                    evaluation = evaluate_asset(ctx, (saved or {}).get(label))
+                    with con.time_limit() if written else contextlib.nullcontext():
+                        evaluation = evaluate_asset(ctx, mine)
                 except SahifaError as e:
                     log.warning("asset.checks_failed %s: %s", label, e)
                     prof.error = str(e)

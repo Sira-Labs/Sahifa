@@ -91,6 +91,9 @@ example column, dimension, severity, tolerance. A custom rule shows its conditio
 3. Scan: the stored text is compiled again against the columns the scan sees and the SQL
    Sahifa rendered is counted with the table's other checks, in the read-only session and
    within its statement timeout (ADR-0006). On a sample the count is scaled to the table.
+   DuckDB (files, uploads, `.duckdb`) has no statement timeout of its own: while a table
+   with a custom rule is evaluated, Sahifa interrupts a statement that runs longer than
+   `SAHIFA_STATEMENT_TIMEOUT_S`. Tables without custom rules are read as before.
 4. A condition that no longer compiles or that the source refuses (a column or table is gone,
    a text is compared with a number, the timeout) is listed as unevaluated with the reason
    `cannot_run`; one that now compares a personal column with a fixed value with
@@ -120,7 +123,8 @@ example column, dimension, severity, tolerance. A custom rule shows its conditio
       count the same rows on Postgres and DuckDB.
 - [x] A custom finding scores, has summary, SQL, examples (masked when personal) and a
       segment explanation; a sampled count is scaled.
-- [x] A rule that cannot run costs only itself.
+- [x] A rule that cannot run costs only itself; one that runs too long is stopped, on
+      DuckDB sources too (`test_a_condition_that_runs_too_long_is_stopped_on_files_too`).
 - [x] Create and edit through the API with roles, versions, events and audit entries; a scan
       runs the created rule and keeps its parameters.
 - [x] The web panel creates and edits a custom rule and shows a refusal.

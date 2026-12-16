@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import duckdb
@@ -390,3 +391,28 @@ def test_the_stored_text_never_reaches_the_source(shop, shop_report, shop_now, m
     scanned(shop, shop_report, shop_now, rules=[("orders", "marker", marker, None)])
     assert any('"s"."amount" < 0' in s for s in sent)
     assert not any("typed by a person" in s or "amount   <" in s for s in sent)
+
+
+def test_a_condition_that_runs_too_long_is_stopped_on_files_too(shop, shop_report, shop_now) -> None:  # type: ignore[no-untyped-def]
+    """DuckDB has no statement timeout of its own; a table with a custom rule gets one."""
+    heavy = (
+        "exists (select 1 from orders a cross join orders b cross join orders c cross join orders d "
+        "where a.id + b.id + c.id + d.id = s.id - 1000000000)"
+    )
+    refs = {a.ref.name: a.ref for a in shop_report.assets}
+    saved = {
+        refs["orders"].label: [
+            custom(refs["orders"], "never ends", heavy),
+            custom(refs["orders"], "fine", "amount < 0"),
+        ]
+    }
+    started = time.monotonic()
+    report = run_scan(str(shop), ScanOptions(sample_rows=0, now=shop_now, statement_timeout_s=1), saved=saved)
+    assert time.monotonic() - started < 60
+    orders = next(a for a in report.assets if a.ref.name == "orders")
+    assert orders.error is None
+    assert {u.spec.params["name"]: u.reason for u in orders.unevaluated} == {"never ends": "cannot_run"}
+    kept = {r.spec.id for r in orders.checks}
+    assert f"sah.custom_sql:{refs['orders'].label}:fine" in kept
+    before = next(a for a in shop_report.assets if a.ref.name == "orders")
+    assert {r.spec.id for r in before.checks} <= kept

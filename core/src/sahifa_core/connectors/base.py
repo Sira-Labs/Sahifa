@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from dataclasses import dataclass
 from types import TracebackType
 from typing import Any, Literal, Self
@@ -68,6 +70,14 @@ class Connector(ABC):
         self.queries += 1
         log.debug("query", extra={"sql": sql})
         return self._execute(sql)
+
+    @contextlib.contextmanager
+    def time_limit(self) -> Iterator[None]:
+        """While the block runs, a statement that takes longer than the session's statement
+        timeout is stopped (`SourceError`). For statements a person wrote (spec 034). The
+        default does nothing: an engine with a statement timeout of its own enforces it on
+        every statement."""
+        yield
 
     def release(self, relation: Relation) -> None:  # noqa: B027 - optional hook
         """Free what `sample` created; the default does nothing."""
