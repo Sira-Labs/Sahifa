@@ -978,6 +978,20 @@ def test_date_ends_are_compared_to_the_second_as_the_check_renders_them() -> Non
     assert "min is above max" in (params_problem("sah.range", later) or "")
 
 
+def test_a_custom_rule_is_shown_in_a_contract_and_not_imported_from_one() -> None:
+    rule = spec("sah.custom_sql", None, params={"name": "No negative amounts", "sql": "amount < 0"})
+    doc = export_contract(ORDERS, COLUMNS, [rule], contract_id="x")
+    valid(doc)
+    (written,) = doc["schema"][0]["quality"]
+    assert written["name"] == "No negative amounts" and written["type"] == "custom"
+    assert written["implementation"]["params"]["sql"] == "amount < 0"
+    read = import_contract(load_yaml(dump_yaml(doc)), ORDERS, columns=COLUMNS)
+    assert read.specs == []
+    assert [s.reason for s in read.skipped] == [
+        "a custom rule is not imported from a contract; write it in Sahifa"
+    ]
+
+
 def test_text_that_looks_like_a_number_in_either_yaml_stays_text() -> None:
     texts = [
         "0o10",

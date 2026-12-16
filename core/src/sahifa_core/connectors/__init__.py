@@ -57,9 +57,13 @@ def open_source(
         path = Path(first.removeprefix("duckdb://"))
         if not path.is_file():
             raise UsageError(f"no such DuckDB file: {path}")
-        return DuckDBConnector(database=path, memory_limit=memory_limit)
+        return DuckDBConnector(
+            database=path, memory_limit=memory_limit, statement_timeout_s=statement_timeout_s
+        )
     if len(items) == 1 and first.endswith(".duckdb") and Path(first).is_file():
-        return DuckDBConnector(database=Path(first), memory_limit=memory_limit)
+        return DuckDBConnector(
+            database=Path(first), memory_limit=memory_limit, statement_timeout_s=statement_timeout_s
+        )
     remote = [parse(item) for item in items if is_remote(item)]
     local = [item for item in items if not is_remote(item)]
     return DuckDBConnector(
@@ -67,4 +71,5 @@ def open_source(
         names=names,
         memory_limit=memory_limit,
         remote=remote,
+        statement_timeout_s=statement_timeout_s,
     )

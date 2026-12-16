@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import queue
 import time
@@ -17,7 +18,9 @@ from .checks import BY_TYPE, CATALOGUE, VALUE_CHECKS, Check, Context
 from .checks.base import pct
 from .checks.lifecycle import keeps_saved, reconcile
 from .connectors import Connector, Relation, open_source
-from .errors import SahifaError, UnsafeValueError
+from .custom_sql import TYPE as CUSTOM_SQL
+from .custom_sql import PersonalColumnError
+from .errors import SahifaError, UnsafeValueError, UsageError
 from .explain import Cluster, Segment, clearest, cluster
 from .models import (
     AssetProfile,
@@ -302,6 +305,13 @@ def missing_reason(s: CheckSpec, ctx: Context) -> str | None:
     parent = s.params.get("parent") if s.type == "sah.foreign_key" else None
     if parent is not None and parent not in ctx.assets:
         return "parent_missing"
+    if s.type == CUSTOM_SQL:
+        try:
+            BY_TYPE[s.type].fail(s, ctx)
+        except PersonalColumnError:
+            return "personal_column"
+        except SahifaError:
+            return None  # listed as `cannot_run` with its reason when the scan tries it
     if s.origin == "manual" and s.type in VALUE_CHECKS:
         column = ctx.asset.column(s.column or "")
         if column is not None and column.semantic_type in semantics.PERSONAL:
@@ -321,6 +331,11 @@ def _trial(c: Check, s: CheckSpec, ctx: Context) -> None:
     c.examples_sql(s, ctx)
 
 
+def _limit(s: CheckSpec, ctx: Context) -> contextlib.AbstractContextManager[None]:
+    """The statement timeout for what a person wrote (spec 034); nothing for other checks."""
+    return ctx.src.time_limit() if s.type == CUSTOM_SQL else contextlib.nullcontext()
+
+
 def _manual(s: CheckSpec) -> bool:
     return s.origin == "manual"
 
@@ -338,7 +353,9 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
     originals: dict[str, CheckSpec] = {}
 
     def cannot_run(s: CheckSpec, e: Exception) -> None:
-        log.warning("check.cannot_run %s: %s: %s", s.id, type(e).__name__, str(e)[:200])
+        # A source's own words can hold values from the data; Sahifa's refusals do not.
+        said = str(e)[:200] if isinstance(e, UsageError) else "the source could not run it"
+        log.warning("check.cannot_run %s: %s: %s", s.id, type(e).__name__, said)
         out.unevaluated.append(UnevaluatedCheck(spec=originals.get(s.id, s), reason="cannot_run"))
 
     for s in reconcile(generated, saved or []):
@@ -353,13 +370,17 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
         out.specs.append(s)
         if _manual(s) and s.status.scores:
             try:
-                _trial(BY_TYPE[s.type], copy, ctx)
+                with _limit(s, ctx):
+                    _trial(BY_TYPE[s.type], copy, ctx)
             except Exception as e:
                 cannot_run(s, e)
                 continue
         specs.append((BY_TYPE[s.type], copy))
     counts: dict[str, tuple[int, int, list[tuple[str, int]]]] = {}
-    sql_specs = [(c, s) for c, s in specs if c.evaluation == "sql"]
+    # A condition a person wrote is counted in a statement of its own, within the statement
+    # timeout on every engine: it must not cost the table's other checks their one query.
+    written = [(c, s) for c, s in specs if s.type == CUSTOM_SQL]
+    sql_specs = [(c, s) for c, s in specs if c.evaluation == "sql" and s.type != CUSTOM_SQL]
 
     def counted(some: list[tuple[Check, CheckSpec]]) -> tuple[Any, ...]:
         exprs = [f"{c.n_expr(s, ctx)}, {'0' if c.own_query else c.k_expr(s, ctx)}" for c, s in some]
@@ -400,7 +421,14 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
             else:
                 k = int(row[2 * i + 1] or 0)
             counts[s.id] = (int(row[2 * i] or 0), k, [])
-        specs = [(c, s) for c, s in specs if c.evaluation != "sql" or s.id in counts]
+    for c, s in written:
+        try:
+            with _limit(s, ctx):
+                n, k = counted([(c, s)])
+            counts[s.id] = (int(n or 0), int(k or 0), [])
+        except SahifaError as e:
+            cannot_run(s, e)
+    specs = [(c, s) for c, s in specs if c.evaluation != "sql" or s.id in counts]
     py_specs = [(c, s) for c, s in specs if c.evaluation == "python"]
     values_cache: dict[str, list[tuple[str, int]]] = {}
     failed: set[str] = set()
@@ -454,7 +482,8 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
             try:
                 sql = c.examples_sql(s, ctx) if s.id in fetch else None
                 if sql:
-                    examples = [(str(v), int(m)) for v, m in ctx.src.query(sql)]
+                    with _limit(s, ctx):
+                        examples = [(str(v), int(m)) for v, m in ctx.src.query(sql)]
             except SahifaError as e:
                 if not _manual(s):
                     raise
@@ -556,10 +585,12 @@ def explain_findings(
         counts = ", ".join(
             f"{ctx.d.sum_case(failed)}, {ctx.d.sum_case(domain)}" for _s, domain, failed in about
         )
+        limited = any(w[0].type == CUSTOM_SQL for w in about)
         try:
-            rows = ctx.src.query(
-                ctx.rel.query(f"SELECT {value} AS v, {counts} FROM {ctx.rel.ref} AS s GROUP BY {value}")
-            )
+            with ctx.src.time_limit() if limited else contextlib.nullcontext():
+                rows = ctx.src.query(
+                    ctx.rel.query(f"SELECT {value} AS v, {counts} FROM {ctx.rel.ref} AS s GROUP BY {value}")
+                )
         except SahifaError as e:
             # An explanation is an addition: a query that fails or times out costs that column's
             # explanations, never the asset's results.
@@ -637,7 +668,7 @@ def result_of(
     c: Check, s: CheckSpec, n: int, k: int, examples: list[tuple[str, int]], ctx: Context
 ) -> CheckResult:
     population = n
-    if c.level == "column" or s.columns:
+    if c.level == "column" or s.columns or c.row_level:
         # Row-level checks: scale the evaluated count to the asset's population.
         rows = max(ctx.asset.sample_rows, 1)
         population = max(n, round(n * ctx.asset.population / rows)) if ctx.asset.sampled else n

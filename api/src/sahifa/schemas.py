@@ -192,6 +192,32 @@ class CheckActionIn(BaseModel):
     version: int = Field(ge=1)
 
 
+class CustomCheckIn(BaseModel):
+    """A custom check as a person writes it (spec 034). The condition is checked by the core."""
+
+    name: str = Field(max_length=200)
+    sql: str = Field(max_length=10_000)
+    column: str | None = Field(default=None, max_length=1000)
+    dimension: Literal["completeness", "validity", "accuracy", "consistency", "uniqueness", "currentness"] = (
+        "validity"
+    )
+    severity: Literal["critical", "high", "medium", "low"] = "medium"
+    max_fail_ratio: float = Field(default=0.0, ge=0, le=1)
+
+
+class CustomCheckEdit(BaseModel):
+    """What changes on a custom check; a field left out stays as it is."""
+
+    version: int = Field(ge=1)
+    sql: str | None = Field(default=None, max_length=10_000)
+    column: str | None = Field(default=None, max_length=1000)
+    dimension: (
+        Literal["completeness", "validity", "accuracy", "consistency", "uniqueness", "currentness"] | None
+    ) = None
+    severity: Literal["critical", "high", "medium", "low"] | None = None
+    max_fail_ratio: float | None = Field(default=None, ge=0, le=1)
+
+
 class CheckEventOut(BaseModel):
     at: datetime
     actor: str

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import uuid
-from typing import Literal
+from collections.abc import Mapping
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -25,10 +26,30 @@ log = get_logger("sahifa.checks")
 Action = Literal["approve", "reject", "lock", "unlock", "retire", "restore"]
 
 
-def title_of(check_type: str) -> str:
-    """The catalogue title of a check type; the type itself for one the catalogue lacks."""
+CUSTOM = "sah.custom_sql"
+# Each custom rule is a statement or more per scan of its table (spec 034).
+MAX_RULES = 25
+RULES_FULL = f"a table has at most {MAX_RULES} custom rules; retire one first"
+
+
+async def custom_rules(db: AsyncSession, asset_id: uuid.UUID) -> int:
+    """The custom rules of the table that scans run (all but the retired)."""
+    count = await db.scalar(
+        select(func.count())
+        .select_from(Check)
+        .where(Check.asset_id == asset_id, Check.type == CUSTOM, Check.status != "retired")
+    )
+    return int(count or 0)
+
+
+def title_of(check_type: str, params: Mapping[str, Any] | None = None) -> str:
+    """The catalogue title of a check type; the type itself for one the catalogue lacks. A
+    custom check (spec 034) goes by the name its author gave it."""
     from sahifa_core.checks import BY_TYPE
 
+    name = (params or {}).get("name")
+    if check_type == CUSTOM and isinstance(name, str) and name:
+        return name
     check = BY_TYPE.get(check_type)
     return check.title if check is not None else check_type
 
@@ -38,7 +59,7 @@ def to_out(c: Check) -> CheckOut:
         id=c.id,
         key=c.key,
         type=c.type,
-        title=title_of(c.type),
+        title=title_of(c.type, c.params),
         column=c.column_name,
         columns=list(c.columns or []),
         params=dict(c.params or {}),
@@ -107,6 +128,8 @@ async def change_check(
                 "message": f"A {check.status} check cannot be changed with {action}.",
             },
         )
+    if action == "restore" and check.type == CUSTOM and await custom_rules(db, check.asset_id) >= MAX_RULES:
+        raise HTTPException(422, RULES_FULL)
     version = check.version
     check.status = target
     check.version += 1
@@ -120,7 +143,7 @@ async def change_check(
         workspace_id=check.workspace_id,
         object_type="check",
         object_id=check.id,
-        summary=f"{audit.VERBS[action]} “{title_of(check.type)}” on "
+        summary=f"{audit.VERBS[action]} “{title_of(check.type, check.params)}” on "
         f"{audit.where(label, check.column_name or ', '.join(check.columns or []) or None)}",
         before={"status": source, "version": version},
         after={"status": target, "version": version + 1},

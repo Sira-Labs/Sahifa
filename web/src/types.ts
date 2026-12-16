@@ -398,6 +398,15 @@ export type StoredCheck = InWorkspace & {
   last_scan_id: string | null;
 };
 
+/** What a person sets on a custom rule (spec 034). */
+export type CustomRule = {
+  sql: string;
+  column: string | null;
+  dimension: Dimension;
+  severity: Severity;
+  max_fail_ratio: number;
+};
+
 export type CheckAction = "approve" | "reject" | "lock" | "unlock" | "retire" | "restore";
 
 // --- Findings across scans (spec 009) ------------------------------------------------------

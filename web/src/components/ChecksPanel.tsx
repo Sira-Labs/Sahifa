@@ -6,6 +6,7 @@ import type { AssetReport, CheckAction, CheckStatus, StoredCheck } from "../type
 import { VIEWER_REASON, allows } from "../workspace";
 import { SeverityChip, StatusChip } from "./Chips";
 import { ContractSection } from "./ContractSection";
+import { CUSTOM_TYPE, CustomRuleForm } from "./CustomRuleForm";
 
 const TABS: { id: CheckStatus; label: string; empty: string }[] = [
   { id: "proposed", label: "Proposed", empty: "No proposed checks. New baselines appear here after a scan." },
@@ -38,6 +39,9 @@ const UNEVALUATED: Record<string, string> = {
   personal_column: "Not evaluated: its column holds personal data, whose values are not counted.",
 };
 
+const CUSTOM_CANNOT_RUN =
+  "Not evaluated: the source could not run this condition (often a text compared with a number, or a table that is gone). Edit the rule.";
+
 /** Where a check looks: its column, its columns, or the table. */
 function target(c: StoredCheck): string {
   return c.column ?? (c.columns.length ? c.columns.join(", ") : "table");
@@ -55,6 +59,8 @@ export function ChecksPanel({ scanId, label, asset }: { scanId: string; label: s
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [chosen, setChosen] = useState<CheckStatus | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // The custom rule form that is open: "new", the id of the rule being edited, or none.
+  const [writing, setWriting] = useState<string | null>(null);
 
   const scan = useQuery({ queryKey: ["scan", scanId], queryFn: () => api.getScan(scanId) });
   const connectionId = scan.data?.connection_id;
@@ -88,6 +94,7 @@ export function ChecksPanel({ scanId, label, asset }: { scanId: string; label: s
   // All checks of an asset share its workspace; a viewer there sees the actions disabled (spec 016).
   const readOnly = (checks.data ?? []).some((c) => !allows(c.role)) || !allows(stored.data?.role);
   const results = new Map(asset.checks.map((r) => [r.spec.id, r]));
+  const columnNames = asset.columns.map((c) => c.profile.name);
   const unevaluated = new Map((asset.unevaluated ?? []).map((u) => [u.spec.id, u.reason]));
 
   function select(id: CheckStatus) {
@@ -162,6 +169,7 @@ export function ChecksPanel({ scanId, label, asset }: { scanId: string; label: s
                 {shown.map((c) => {
                   const result = results.get(c.key);
                   const reason = unevaluated.get(c.key);
+                  const custom = c.type === CUSTOM_TYPE;
                   return (
                     <li key={c.id} className="check-item" aria-label={`${c.title} · ${target(c)}`}>
                       <div className="check-head">
@@ -170,13 +178,29 @@ export function ChecksPanel({ scanId, label, asset }: { scanId: string; label: s
                         <SeverityChip severity={c.severity} />
                         {result && <StatusChip status={result.passed ? "passed" : "failed"} />}
                       </div>
-                      <p className="text-sm break-anywhere">
-                        <span className="muted">Parameters: </span>
-                        {formatParams(c.params)}
-                      </p>
+                      {custom ? (
+                        <p className="text-sm break-anywhere">
+                          <span className="muted">Fails where: </span>
+                          <code>{String(c.params.sql ?? "")}</code>
+                        </p>
+                      ) : (
+                        <p className="text-sm break-anywhere">
+                          <span className="muted">Parameters: </span>
+                          {formatParams(c.params)}
+                        </p>
+                      )}
                       <p className="text-sm muted">
-                        {result ? result.summary : reason ? UNEVALUATED[reason] : "Not evaluated in this scan."}
+                        {result
+                          ? result.summary
+                          : reason
+                            ? custom && reason === "cannot_run"
+                              ? CUSTOM_CANNOT_RUN
+                              : UNEVALUATED[reason]
+                            : "Not evaluated in this scan."}
                       </p>
+                      {custom && writing === c.id && assetId && (
+                        <CustomRuleForm assetId={assetId} columns={columnNames} check={c} onDone={() => setWriting(null)} />
+                      )}
                       <div className="row-actions">
                         {ACTIONS[c.status].map((a) => (
                           <button
@@ -190,6 +214,17 @@ export function ChecksPanel({ scanId, label, asset }: { scanId: string; label: s
                             {a.label}
                           </button>
                         ))}
+                        {custom && c.status !== "retired" && writing !== c.id && (
+                          <button
+                            type="button"
+                            className="btn btn-small"
+                            disabled={readOnly}
+                            title={readOnly ? VIEWER_REASON : undefined}
+                            onClick={() => setWriting(c.id)}
+                          >
+                            Edit
+                          </button>
+                        )}
                       </div>
                     </li>
                   );
@@ -197,6 +232,30 @@ export function ChecksPanel({ scanId, label, asset }: { scanId: string; label: s
               </ul>
             )}
           </div>
+          {assetId && (
+            <div className="stack-sm">
+              <h3>Custom rules</h3>
+              <p className="muted text-sm">
+                A rule of your own for this table: a condition that is true for a failing row. It is checked with every scan and
+                scores like any other check.
+              </p>
+              {writing === "new" ? (
+                <CustomRuleForm key={assetId} assetId={assetId} columns={columnNames} onDone={() => setWriting(null)} />
+              ) : (
+                <div className="row-actions">
+                  <button
+                    type="button"
+                    className="btn btn-small"
+                    disabled={readOnly}
+                    title={readOnly ? VIEWER_REASON : undefined}
+                    onClick={() => setWriting("new")}
+                  >
+                    Add a custom rule
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           {assetId && <ContractSection key={assetId} assetId={assetId} readOnly={readOnly} />}
         </>
       )}

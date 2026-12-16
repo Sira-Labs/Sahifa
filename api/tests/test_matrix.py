@@ -340,6 +340,24 @@ OPS: tuple[Op, ...] = (
         lambda w: (f"/api/checks/{w.fresh()['check']}/lock", {"json": {"version": 1}}),
     ),
     Op(
+        "POST",
+        "/api/assets/{asset_id}/checks",
+        "editor",
+        "object",
+        201,
+        lambda w: (f"/api/assets/{w.fresh()['asset']}/checks", {"json": {"name": "a rule", "sql": "1 = 1"}}),
+    ),
+    # The tree's check is a generated one: an editor may ask and is told it is not a custom
+    # rule (422); a viewer is refused before that.
+    Op(
+        "PATCH",
+        "/api/checks/{check_id}",
+        "editor",
+        "object",
+        422,
+        lambda w: (f"/api/checks/{w.tree['check']}", {"json": {"version": 1, "sql": "1 = 1"}}),
+    ),
+    Op(
         "GET",
         "/api/assets/{asset_id}/contract",
         "viewer",

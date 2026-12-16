@@ -92,3 +92,53 @@ def test_postgres_session_is_read_only(loaded: str) -> None:
 
     with open_source(loaded) as src, pytest.raises(SourceError):
         src.query("CREATE TABLE sahifa_test.nope (x int)")
+
+
+def test_custom_checks_count_the_same_as_on_duckdb(loaded: str, shop, shop_report, shop_now) -> None:  # type: ignore[no-untyped-def]
+    """Spec 034: one condition, rendered for each engine, finds the same rows."""
+    from test_custom_sql import RULES, scanned
+
+    first = run_scan(loaded, ScanOptions(sample_rows=0, now=shop_now))
+    rules = [*RULES, ("orders", "A status in capitals", "status ~ '^[A-Z]+$'", None)]
+    _report, postgres = scanned(loaded, first, shop_now, rules=rules)
+    _again, local = scanned(shop, shop_report, shop_now, rules=rules)
+    assert len(postgres) == len(rules)
+    assert {n: (r.evaluated, r.failed) for n, r in postgres.items()} == {
+        n: (r.evaluated, r.failed) for n, r in local.items()
+    }
+
+
+def test_every_construct_on_the_list_runs_on_postgres(loaded: str) -> None:
+    """Spec 034: what the list allows is SQL Postgres runs, not only SQL Sahifa can write."""
+    from sahifa_core.connectors import open_source
+    from sahifa_core.custom_sql import ROW, Table, compile_condition
+    from sahifa_core.models import AssetRef
+    from sahifa_core.sql import DIALECTS
+    from test_custom_sql import CONDITIONS
+
+    orders = Table(
+        AssetRef(namespace="sahifa_probe", name="orders"),
+        {"id": None, "customer_id": None, "amount": None, "status": None, "Ordered At": None},
+    )
+    customers = Table(
+        AssetRef(namespace="sahifa_probe", name="customers"),
+        {"id": None, "email": None, "name": None, "country": None},
+    )
+    tables = {t.ref.label: t for t in (orders, customers)}
+    assert URL
+    with psycopg.connect(URL, autocommit=True) as con:
+        con.execute("DROP SCHEMA IF EXISTS sahifa_probe CASCADE")
+        con.execute("CREATE SCHEMA sahifa_probe")
+        con.execute(
+            "CREATE TABLE sahifa_probe.orders (id int, customer_id int, amount numeric(10,2), status text, "
+            '"Ordered At" timestamp)'
+        )
+        con.execute("CREATE TABLE sahifa_probe.customers (id int, email text, name text, country text)")
+        con.execute("INSERT INTO sahifa_probe.orders VALUES (1, 1, 5.5, 'paid', '2026-01-01')")
+    ran = 0
+    with open_source(loaded) as src:
+        for text in CONDITIONS:
+            compiled = compile_condition(text, DIALECTS["postgres"], orders, tables)
+            src.query(f'SELECT count(*) FROM "sahifa_probe"."orders" AS {ROW} WHERE {compiled.sql}')
+            ran += 1
+    assert ran == len(CONDITIONS) >= 15

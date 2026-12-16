@@ -6,7 +6,8 @@ import pytest
 
 from sahifa_core.checks import CATALOGUE
 
-RULES = sorted(c.type for c in CATALOGUE if c.kind == "rule")
+# A check only a person writes has its fault and clean tests where it is tested (spec 034).
+RULES = sorted(c.type for c in CATALOGUE if c.kind == "rule" and c.generated)
 BASELINES = sorted(c.type for c in CATALOGUE if c.kind == "baseline")
 
 

@@ -7,6 +7,8 @@ import contextlib
 import glob
 import os
 import re
+import threading
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Literal
 
@@ -118,8 +120,11 @@ class DuckDBConnector(Connector):
         memory_limit: str = "1GB",
         threads: int = 2,
         remote: list[RemoteSource] | None = None,
+        statement_timeout_s: int = 60,
     ) -> None:
         super().__init__()
+        self._timeout_s = statement_timeout_s
+        self._limited = False
         self.dialect = DuckDBDialect()
         self._views: dict[str, AssetRef] = {}
         self._counter = 0
@@ -395,10 +400,31 @@ class DuckDBConnector(Connector):
         self.con.execute(f"DROP TABLE IF EXISTS {relation.ref}")
 
     def _execute(self, sql: str) -> list[tuple[Any, ...]]:
+        # DuckDB has no statement timeout: inside `time_limit` a timer interrupts the statement.
+        timer = threading.Timer(self._timeout_s, self.con.interrupt) if self._limited else None
+        if timer is not None:
+            timer.daemon = True
+            timer.start()
         try:
             return self.con.execute(sql).fetchall()
+        except duckdb.InterruptException as e:
+            raise SourceError(f"the statement took longer than {self._timeout_s} s and was stopped") from e
         except duckdb.Error as e:
             raise SourceError(_clean(str(e))) from e
+        finally:
+            if timer is not None:
+                # Wait for the timer's thread: an interrupt that fires as the statement ends
+                # must not land on the next one.
+                timer.cancel()
+                timer.join()
+
+    @contextlib.contextmanager
+    def time_limit(self) -> Iterator[None]:
+        before, self._limited = self._limited, True
+        try:
+            yield
+        finally:
+            self._limited = before
 
     def access_report(self) -> SourceAccess:
         """Whether this process could change the files or the `.duckdb` file it reads (spec 021):

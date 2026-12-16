@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Custom rules** (spec 034, ADR-0018). Write a rule of your own for a table: the condition
+  that is true for a failing row, for example `status = 'paid' AND shipped_at IS NULL` or
+  `NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = customer_id)`. On a table's page under
+  "Custom rules", or with `POST /api/assets/{id}/checks` and `PATCH /api/checks/{id}`. A
+  custom rule scores, becomes a finding with its failing rows' segment, keeps a history of
+  its versions and is locked and retired like any check. Sahifa never sends what was typed:
+  it accepts only the constructs on its list (docs/checks/catalogue.md, check 30), reads
+  other tables only when they belong to the same source, and sends SQL it renders itself.
+  A column of personal data cannot be compared with a fixed value.
 - **Data contracts in ODCS v3** (spec 033). Every table has a contract in the Open Data
   Contract Standard v3.1.0: its columns and one quality rule per active or locked check,
   with `required`, `unique` and the standard metrics where they fit and a latency agreement

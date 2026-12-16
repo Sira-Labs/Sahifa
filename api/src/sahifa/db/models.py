@@ -56,6 +56,8 @@ CHECK_ACTIONS = (
     "restore",
     # A data contract was imported (spec 033).
     "imported",
+    # A person changed a custom check (spec 034).
+    "edited",
 )
 FINDING_STATUSES = ("open", "acknowledged", "resolved", "muted")
 # The scanner's actions (past tense), then people's (imperative), as for check events.

@@ -1,4 +1,4 @@
-"""The checks of docs/checks/catalogue.md that exist: the 20 of R1 and checks 16, 17, 24 and 29 of R2."""
+"""The checks of docs/checks/catalogue.md that exist: the 20 of R1 and checks 16, 17, 24, 29 and 30 of R2."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import math
 from datetime import date, datetime, timedelta
 from typing import Any, ClassVar
 
-from .. import anomaly, drift, semantics
+from .. import anomaly, custom_sql, drift, semantics
 from ..models import CheckSpec, ColumnProfile, Dimension, LogicalType, Role, Severity
 from ..profile import pattern_regex
 from ..sql import DATE_LIKE, LEADING_ZERO_NUMBER, NON_PRINTING_CLASS, NUMERIC_LIKE
@@ -1152,6 +1152,41 @@ class VolumeTrend(Check):
         )
 
 
+class CustomSql(Check):
+    """A rule a person wrote: a condition that is true for a failing row (spec 034, ADR-0018).
+    Never generated. The stored text is checked and rendered again at every scan
+    (`custom_sql.compile_condition`); the text itself never reaches the source."""
+
+    type = custom_sql.TYPE
+    title = "Custom rule"
+    dimension = Dimension.VALIDITY
+    level = "asset"
+    release = "R2"
+    row_level = True
+    generated = False
+    next_step = "Read the failing rows with the query below; whoever wrote the rule knows what it protects."
+
+    def generate(self, ctx: Context) -> list[CheckSpec]:
+        return []
+
+    def domain(self, spec: CheckSpec, ctx: Context) -> str:
+        return "TRUE"
+
+    def fail(self, spec: CheckSpec, ctx: Context) -> str:
+        tables = {
+            label: custom_sql.Table(ref=p.ref, columns={c.name: c.semantic_type for c in p.columns})
+            for label, p in ctx.assets.items()
+        }
+        mine = custom_sql.Table(
+            ref=ctx.asset.ref, columns={c.name: c.semantic_type for c in ctx.asset.columns}
+        )
+        return custom_sql.compile_condition(str(spec.params.get("sql", "")), ctx.d, mine, tables).sql
+
+    def summary(self, spec: CheckSpec, n: int, k: int) -> str:
+        name = str(spec.params.get("name", ""))[:80]
+        return f"{k:,} of {n:,} rows of {spec.asset.label} fail the custom rule “{name}” ({pct(k, n)})."
+
+
 CATALOGUE: tuple[Check, ...] = (
     NotNull(),
     NotBlank(),
@@ -1177,6 +1212,7 @@ CATALOGUE: tuple[Check, ...] = (
     MetricAnomaly(),
     SchemaDrift(),
     VolumeTrend(),
+    CustomSql(),
 )
 BY_TYPE: dict[str, Check] = {c.type: c for c in CATALOGUE}
 # Checks that count values. On a column of personal data a hand-written one would answer "is

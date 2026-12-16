@@ -48,6 +48,11 @@ class Check:
     max_examples: ClassVar[int] = 5
     # Judges by what earlier scans measured; a scan without that history has nothing to find.
     needs_history: ClassVar[bool] = False
+    # False for a check only a person writes (`sah.custom_sql`): no scan proposes one, so the
+    # benchmark of generated checks has no fault to plant for it.
+    generated: ClassVar[bool] = True
+    # Tests each row although it belongs to no column: a sample's count is scaled to the table.
+    row_level: ClassVar[bool] = False
 
     # -- generation -------------------------------------------------------------------------
     def applies(self, col: ColumnProfile, ctx: Context) -> bool:

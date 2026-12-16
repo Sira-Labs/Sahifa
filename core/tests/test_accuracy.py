@@ -145,6 +145,8 @@ def test_every_check_has_a_fault() -> None:
     }
     # The anomaly check judges by earlier scans: its gate is G2 (spec 025), not this benchmark.
     assert {c.type for c in CATALOGUE if c.needs_history} == {"sah.metric_anomaly"}
+    # A custom check is written by a person; `test_custom_sql.py` has its fault and clean tests.
+    assert {c.type for c in CATALOGUE if not c.generated} == {"sah.custom_sql"}
     assert {f.check for f in shop_tables(rows=MIN_DRIFT_ROWS, now=NOW).faults} == rules
     assert {f.check for f in shop_tables(drift=True, rows=MIN_DRIFT_ROWS, now=NOW).faults} == baselines
 

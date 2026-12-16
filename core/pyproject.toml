@@ -10,7 +10,7 @@ dependencies = [
     "duckdb>=1.4",
     "psycopg[binary]>=3.2",
     "pydantic>=2.7",
-    "sqlglot>=25",
+    "sqlglot>=30.40",
     # Data contracts as ODCS YAML (spec 033); MIT.
     "pyyaml>=6",
 ]
