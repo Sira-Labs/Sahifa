@@ -27,6 +27,7 @@ from .errors import UsageError
 from .models import AssetRef, CheckSpec, CheckStatus, Dimension, LogicalType, ScanReport, Severity
 from .profile import pattern_regex
 
+CUSTOM_SQL = "sah.custom_sql"
 ODCS_VERSION = "v3.1.0"
 ENGINE = "sahifa"
 CHECK_PROPERTY = "sahifaCheck"
@@ -353,6 +354,8 @@ def _rule(spec: CheckSpec) -> dict[str, Any]:
     if spec.columns:
         carried["columns"] = list(spec.columns)
     rule: dict[str, Any] = {"name": check.title}
+    if spec.type == CUSTOM_SQL and isinstance(spec.params.get("name"), str):
+        rule["name"] = spec.params["name"]  # the name its author gave it
     metric = LIBRARY_METRIC.get(spec.type)
     # A uniqueness or row-count check with a tolerance has no standard form: the flag and
     # the metric would promise more than the check holds.
@@ -721,6 +724,10 @@ def import_contract(
         """Why this is not a check Sahifa can run on the asset, or None when it is."""
         if not isinstance(check_type, str) or check_type not in BY_TYPE:
             return "not a check of this Sahifa version"
+        if check_type == CUSTOM_SQL:
+            # A condition is checked against the source it runs on, which a contract does not
+            # name (spec 034): it is shown in the contract and written in Sahifa.
+            return "a custom rule is not imported from a contract; write it in Sahifa"
         if not isinstance(several, list) or not all(isinstance(c, str) for c in several):
             return "its columns are not a list of names"
         shape = SHAPE.get(check_type, "column")

@@ -92,3 +92,17 @@ def test_postgres_session_is_read_only(loaded: str) -> None:
 
     with open_source(loaded) as src, pytest.raises(SourceError):
         src.query("CREATE TABLE sahifa_test.nope (x int)")
+
+
+def test_custom_checks_count_the_same_as_on_duckdb(loaded: str, shop, shop_report, shop_now) -> None:  # type: ignore[no-untyped-def]
+    """Spec 034: one condition, rendered for each engine, finds the same rows."""
+    from test_custom_sql import RULES, scanned
+
+    first = run_scan(loaded, ScanOptions(sample_rows=0, now=shop_now))
+    rules = [*RULES, ("orders", "A status in capitals", "status ~ '^[A-Z]+$'", None)]
+    _report, postgres = scanned(loaded, first, shop_now, rules=rules)
+    _again, local = scanned(shop, shop_report, shop_now, rules=rules)
+    assert len(postgres) == len(rules)
+    assert {n: (r.evaluated, r.failed) for n, r in postgres.items()} == {
+        n: (r.evaluated, r.failed) for n, r in local.items()
+    }

@@ -17,6 +17,8 @@ from .checks import BY_TYPE, CATALOGUE, VALUE_CHECKS, Check, Context
 from .checks.base import pct
 from .checks.lifecycle import keeps_saved, reconcile
 from .connectors import Connector, Relation, open_source
+from .custom_sql import TYPE as CUSTOM_SQL
+from .custom_sql import PersonalColumnError
 from .errors import SahifaError, UnsafeValueError
 from .explain import Cluster, Segment, clearest, cluster
 from .models import (
@@ -302,6 +304,13 @@ def missing_reason(s: CheckSpec, ctx: Context) -> str | None:
     parent = s.params.get("parent") if s.type == "sah.foreign_key" else None
     if parent is not None and parent not in ctx.assets:
         return "parent_missing"
+    if s.type == CUSTOM_SQL:
+        try:
+            BY_TYPE[s.type].fail(s, ctx)
+        except PersonalColumnError:
+            return "personal_column"
+        except SahifaError:
+            return None  # listed as `cannot_run` with its reason when the scan tries it
     if s.origin == "manual" and s.type in VALUE_CHECKS:
         column = ctx.asset.column(s.column or "")
         if column is not None and column.semantic_type in semantics.PERSONAL:
@@ -637,7 +646,7 @@ def result_of(
     c: Check, s: CheckSpec, n: int, k: int, examples: list[tuple[str, int]], ctx: Context
 ) -> CheckResult:
     population = n
-    if c.level == "column" or s.columns:
+    if c.level == "column" or s.columns or c.row_level:
         # Row-level checks: scale the evaluated count to the asset's population.
         rows = max(ctx.asset.sample_rows, 1)
         population = max(n, round(n * ctx.asset.population / rows)) if ctx.asset.sampled else n

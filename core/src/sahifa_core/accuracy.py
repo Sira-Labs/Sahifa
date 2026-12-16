@@ -37,7 +37,7 @@ log = logging.getLogger(__name__)
 R1_CHECKS = tuple(c.type for c in CATALOGUE if c.release == "R1")
 # What the benchmark measures: every check of the catalogue that exists and can find a fault
 # in one scan (a check that judges by earlier scans' measures has its own gate, spec 025).
-CHECKS = tuple(c.type for c in CATALOGUE if not c.needs_history)
+CHECKS = tuple(c.type for c in CATALOGUE if c.generated and not c.needs_history)
 OTHER_SEED = 10_000
 
 Key = tuple[str, str, str | None]
