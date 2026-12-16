@@ -121,9 +121,9 @@ example column, dimension, severity, tolerance. A custom rule shows its conditio
 - [x] A custom finding scores, has summary, SQL, examples (masked when personal) and a
       segment explanation; a sampled count is scaled.
 - [x] A rule that cannot run costs only itself.
-- [ ] Create and edit through the API with roles, versions, events and audit entries; a scan
+- [x] Create and edit through the API with roles, versions, events and audit entries; a scan
       runs the created rule and keeps its parameters.
-- [ ] The web panel creates and edits a custom rule and shows a refusal.
+- [x] The web panel creates and edits a custom rule and shows a refusal.
 
 ## Test cases
 
@@ -138,7 +138,7 @@ duplicate name (409), viewer (403), edit (version, event, stale version, other t
 a scan that runs the rule and reports its finding under the rule's name; role matrix entries.
 
 Web (`web/src/__tests__/CustomRule.test.tsx`): the form posts, a refusal is shown, edit sends
-the version, viewers see no form.
+the version, a viewer's buttons are disabled.
 
 ## Out of scope
 

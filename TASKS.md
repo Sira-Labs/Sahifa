@@ -502,6 +502,34 @@ databases and files, and get in by invitation link; staging serves demos.
         refuses a second rule that comes to the same key instead of changing the keys of
         every stored check.
 
+## Sprint 8 — rule packs, custom SQL, alerts
+
+- [x] **S8-1 Custom checks** — `docs/specs/034-custom-sql-checks.md` (16 Dec)
+      - A custom check is a condition (what follows `WHERE`), not a whole query, and Sahifa
+        sends SQL it renders itself from the parsed condition (ADR-0018). Forwarding typed
+        SQL would let an editor read files through DuckDB or call functions with effects on
+        Postgres; a read-only session stops neither.
+      - Allow-list by parsed construct and argument, not a deny-list of functions: a function
+        SQLGlot has no class for is refused, and a SQLGlot release that parses something
+        differently fails a condition instead of letting it through. `sqlglot>=30.40`; the
+        API's lock was still on 30.21 and now has the version the list was tested with.
+      - Cross-table rules are subqueries of the condition (`EXISTS`, `IN`, a scalar
+        `SELECT`); every table must be an asset of the same source. The rule stays a
+        statement about one row, so sampling, examples and segment explanations work as for
+        generated checks.
+      - Counted with the table's other checks in one query (not in a query of its own): only
+        then are its failing rows explained by segment. A rule that cannot run is set aside
+        by the boundary spec 033 built for manual checks.
+      - A personal column is not compared with a fixed value, at creation and again at scan
+        time: the count would answer "is this person in the data?".
+      - The rule's name is its key and does not change; condition, example column, dimension,
+        severity and tolerance are edited with a version and an `edited` event.
+      - No examples unless the author names a column to show failing rows by: masking goes by
+        column, and a condition has none of its own.
+      - Not built: running a rule on demand before the next scan, and showing the source's
+        own error for one that cannot run (the error text can hold values from the data).
+        Contracts show a custom rule and do not import one.
+
 ## Maintenance (nightly runs)
 
 - [x] **CI red on every PR: vulnerable API dependencies and a core test that expired**

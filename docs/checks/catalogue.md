@@ -45,9 +45,9 @@ timestamp type), **measure** (other numbers), **description** (text with mean le
 | 27 | `sah.near_duplicates` | uniqueness | column | rule | medium | python | R2 (normalised), R3 (Splink) |
 | 28 | `sah.freshness` | currentness | asset | baseline | high | sql | R1 |
 | 29 | `sah.volume_trend` | currentness | asset | baseline | high | profile and a query | R2 ✅ |
-| 30 | `sah.custom_sql` | any | asset | manual | as set | sql | R2 |
+| 30 | `sah.custom_sql` | any | asset | manual | as set | sql | R2 ✅ |
 
-R1 ships 20 checks (1–10, 12–15, 18–20, 25, 26, 28). Of R2, checks 16 (spec 026), 17 (spec 027), 24 (spec 028) and 29 (spec 029) exist.
+R1 ships 20 checks (1–10, 12–15, 18–20, 25, 26, 28). Of R2, checks 16 (spec 026), 17 (spec 027), 24 (spec 028), 29 (spec 029) and 30 (spec 034) exist.
 
 ## Completeness
 
@@ -292,8 +292,30 @@ probabilistic entity resolution with Splink (Fellegi–Sunter, unsupervised) on 
 
 ### 30. `sah.custom_sql` (R2)
 
-A fail predicate or a query returning failing rows, written by the owner, with the same
-result shape.
+A rule a person writes for one table (spec 034, ADR-0018): the condition that is true for a
+failing row, as it would follow `WHERE`. Never generated; active from the moment it is written.
+
+- **Evaluated:** every row of the sample. **Fails:** the rows for which the condition is true.
+- **What a condition may use:** the table's columns (bare or as `s.column`); numbers, text,
+  `TRUE`, `FALSE`, `NULL`, `CURRENT_DATE`, `CURRENT_TIMESTAMP`, `INTERVAL`; `AND`, `OR`, `NOT`,
+  comparisons, `IS [NOT] NULL`, `IS [NOT] DISTINCT FROM`, `BETWEEN`, `IN`, `LIKE`, `ILIKE`,
+  regular expressions, `CASE`; `+ - * / %`, `abs`, `round`, `floor`, `ceil`, `sign`,
+  `greatest`, `least`; `lower`, `upper`, `length`, `trim`, `substring`, `left`, `right`,
+  `replace`, `position`, `starts_with`, `||`, `concat`, `coalesce`, `nullif`; `CAST` and
+  `TRY_CAST` to text, numbers, boolean, date, time and timestamp; `EXTRACT`, `date_trunc`;
+  and other tables of the same source in `EXISTS (SELECT …)`, `IN (SELECT …)` or a `SELECT`
+  in brackets, with joins, `GROUP BY`, `HAVING` and `count`, `sum`, `avg`, `min`, `max`.
+- **Refused, by name:** everything else: any other function, statements, `UNION`, `WITH`,
+  window functions, `ORDER BY`, `LIMIT`, files, tables that are not assets of the source.
+- **Never sent as typed:** Sahifa parses the condition and sends SQL it renders itself, with
+  every identifier quoted. The stored text is checked again at every scan.
+- **Personal data:** a column recognised as personal is tested with `IS [NOT] NULL`, measured
+  with `length` or compared with other columns, not with a fixed value.
+- **Explain:** "{failed} of {rows} rows of {asset} fail the custom rule “{name}” ({share})."
+  With an example column, up to five of its values (masked when personal); the segment the
+  failing rows cluster in, as for generated checks.
+- **Cannot run:** a condition the source refuses (a text compared with a number, a table that
+  is gone, the timeout) is listed as unevaluated; the table's other checks keep their results.
 
 ## SAP pack (R2, ADR-0014)
 
