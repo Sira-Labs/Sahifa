@@ -117,7 +117,9 @@ SHAPES: dict[type[exp.Expr], frozenset[str]] = {
     exp.Select: frozenset({"expressions", "from_", "joins", "where", "group", "having", "distinct"}),
     exp.Distinct: frozenset({"expressions"}),
     exp.From: _UNARY,
-    exp.Join: frozenset({"this", "on", "using", "kind", "side"}),
+    # Joined with ON. USING is not here: its names belong to the two sides of one join, which
+    # Sahifa would have to bind as each engine does.
+    exp.Join: frozenset({"this", "on", "kind", "side"}),
     exp.Where: _UNARY,
     exp.Group: frozenset({"expressions"}),
     exp.Having: _UNARY,
@@ -435,11 +437,6 @@ def _resolve_columns(root: exp.Expr, asset: Table, scopes: Scopes) -> tuple[list
         owners_of[id(node)] = [owner]
         if found is None and actual not in read:
             read.append(actual)
-    for join in root.find_all(exp.Join):
-        inside = [r.table for r in scopes.get(id(join.find_ancestor(exp.Select)), {}).values()]
-        for shared in list(join.args.get("using") or []):
-            if isinstance(shared, exp.Identifier):
-                shared.replace(exp.to_identifier(_spelling(shared, inside), quoted=True))
     return sorted(read), owners_of
 
 

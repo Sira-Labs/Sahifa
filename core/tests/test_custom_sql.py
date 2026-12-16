@@ -273,10 +273,9 @@ def test_try_cast_is_for_duckdb_only() -> None:
     assert "TRY_CAST is not available" in refused("try_cast(status as integer) is null", dialect=PG)
 
 
-def test_using_names_are_spelled_as_the_source_spells_them() -> None:
-    got = sql('exists (select 1 from orders o join customers c using (ID) where o."Ordered At" is null)')
-    assert 'USING ("id")' in got
-    assert "has no column" in refused("exists (select 1 from orders o join customers c using (nope))")
+def test_tables_are_joined_with_on_not_using() -> None:
+    assert "may not use (using)" in refused("exists (select 1 from orders o join customers c using (id))")
+    sql("exists (select 1 from orders o join customers c on c.id = o.customer_id where o.id = s.id)")
 
 
 def test_a_personal_column_may_be_tested_measured_and_compared_with_columns() -> None:
@@ -323,7 +322,7 @@ CONDITIONS = [
     "where c.id = s.customer_id group by c.id having count(*) > 1 and sum(o.amount) > 0 "
     "and min(o.amount) < max(o.amount) and avg(o.amount) > 0 and count(distinct o.id) > 1)",
     "amount > (select count(*) from customers c where c.id = s.customer_id)",
-    "id in (select o.id from orders o join customers c using (id))",
+    "id in (select o.id from orders o join customers c on c.id = o.customer_id)",
 ]
 
 

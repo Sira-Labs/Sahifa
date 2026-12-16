@@ -37,7 +37,7 @@ What would follow `WHERE` to select the failing rows of the table, at most 2,000
   time and timestamp; `EXTRACT`, `date_trunc`.
 - Other tables of the same source, by the name the source lists them under (with the schema
   where two schemas have the name): `EXISTS (SELECT …)`, `IN (SELECT …)` and a `SELECT` in
-  brackets as a value, with `FROM`, `JOIN … ON/USING`, `WHERE`, `GROUP BY`, `HAVING`,
+  brackets as a value, with `FROM`, `JOIN … ON`, `WHERE`, `GROUP BY`, `HAVING`,
   `DISTINCT`, `count`, `sum`, `avg`, `min`, `max`.
 
 Everything else is refused with a sentence that names it: any other function, a statement,
