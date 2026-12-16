@@ -413,7 +413,10 @@ class DuckDBConnector(Connector):
             raise SourceError(_clean(str(e))) from e
         finally:
             if timer is not None:
+                # Wait for the timer's thread: an interrupt that fires as the statement ends
+                # must not land on the next one.
                 timer.cancel()
+                timer.join()
 
     @contextlib.contextmanager
     def time_limit(self) -> Iterator[None]:

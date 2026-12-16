@@ -155,6 +155,50 @@ describe("Custom rules of a table (spec 034)", () => {
     });
   });
 
+  it("keeps a tolerance nobody touched as it is stored", async () => {
+    const api = serve({ ...RULE, version: 4 }, [{ ...RULE, max_fail_ratio: 0.0000004 }]);
+    await open();
+    const item = await screen.findByRole("listitem", { name: /Paid orders are shipped/ });
+    const user = userEvent.setup();
+    await user.click(within(item).getByRole("button", { name: "Edit" }));
+    const form = within(item).getByRole("form", { name: "Edit Paid orders are shipped" });
+    await user.selectOptions(within(form).getByLabelText("Severity"), "low");
+    await user.click(within(form).getByRole("button", { name: "Save rule" }));
+    await waitFor(() => expect(api.sent.length).toBe(1));
+    expect(api.sent[0]!.body).toMatchObject({ severity: "low", max_fail_ratio: 0.0000004 });
+  });
+
+  it("saves the version the form was opened with and says when it is stale", async () => {
+    const current = { ...RULE };
+    const sent: unknown[] = [];
+    stubFetch((url, init) => {
+      if (url === `/api/scans/${SCAN_ID}`) return makeScan();
+      if (url === `/api/scans/${SCAN_ID}/report`) return makeReport();
+      if (url.startsWith("/api/assets?")) return { items: [ASSET], next_cursor: null };
+      if (url.startsWith(`/api/assets/${ASSET_ID}/history`)) return { points: [] };
+      if (url === `/api/checks?asset_id=${ASSET_ID}`) return [{ ...current }];
+      if (init?.method === "PATCH") {
+        sent.push(JSON.parse(String(init.body)));
+        return json({ detail: "stale_version", version: 4, message: "Someone changed this check; reload it and try again." }, 409);
+      }
+      throw new Error(`unexpected ${init?.method ?? "GET"} ${url}`);
+    });
+    const { client } = renderApp(`/scans/${SCAN_ID}/assets/orders`);
+    const item = await screen.findByRole("listitem", { name: /Paid orders are shipped/ });
+    const user = userEvent.setup();
+    await user.click(within(item).getByRole("button", { name: "Edit" }));
+    // Someone else saves version 4 and the list reloads under the open form.
+    current.version = 4;
+    current.params = { ...RULE.params, sql: "status = 'paid' AND shipped_at IS NULL AND amount > 0" };
+    await client.invalidateQueries({ queryKey: ["checks", ASSET_ID] });
+    await screen.findByText("status = 'paid' AND shipped_at IS NULL AND amount > 0");
+    const form = screen.getByRole("form", { name: "Edit Paid orders are shipped" });
+    await user.click(within(form).getByRole("button", { name: "Save rule" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Someone changed this rule while you were editing it.");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ version: 3, sql: "status = 'paid' AND shipped_at IS NULL" });
+  });
+
   it("lets a viewer read the rules but not write them", async () => {
     serve(RULE, [{ ...RULE, role: "viewer" }]);
     await open();

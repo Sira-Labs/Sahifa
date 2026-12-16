@@ -272,15 +272,30 @@ def _check_shapes(root: exp.Expr) -> None:
             raise UsageError("* may only stand in count(*)")
         if isinstance(node, exp.Table) and not isinstance(node.this, exp.Identifier):
             raise UsageError("a table is named by its name, as the source lists it")
+        if isinstance(node, exp.Subquery) and isinstance(node.parent, exp.From | exp.Join):
+            raise UsageError("a SELECT may not stand after FROM or JOIN; name a table of the source")
 
 
-def _resolve_tables(root: exp.Expr, asset: Table, tables: Mapping[str, Table]) -> dict[str, Table]:
-    """Point every table of the condition at an asset of the source. Returns the assets read,
-    by the alias their columns are qualified with."""
+def _selects(node: exp.Expr) -> list[exp.Select]:
+    """The SELECTs a node stands in, innermost first."""
+    found: list[exp.Select] = []
+    inner = node.find_ancestor(exp.Select)
+    while inner is not None:
+        found.append(inner)
+        inner = inner.find_ancestor(exp.Select)
+    return found
+
+
+# The tables each SELECT of a condition reads, by the alias their columns are qualified with.
+Scopes = dict[int, dict[str, Table]]
+
+
+def _resolve_tables(root: exp.Expr, asset: Table, tables: Mapping[str, Table]) -> Scopes:
+    """Point every table of the condition at an asset of the source."""
     by_name: dict[str, list[Table]] = {}
     for table in tables.values():
         by_name.setdefault(table.ref.name.lower(), []).append(table)
-    used: dict[str, Table] = {}
+    scopes: Scopes = {}
     for node in list(root.find_all(exp.Table)):
         name, schema = node.this, node.args.get("db")
         if schema is not None:
@@ -302,14 +317,23 @@ def _resolve_tables(root: exp.Expr, asset: Table, tables: Mapping[str, Table]) -
         found = wanted[0]
         alias = node.args.get("alias")
         qualifier = _fold(alias.this) if alias is not None else _fold(name)
-        fresh = exp.Table(
-            this=exp.to_identifier(found.ref.name, quoted=True),
-            db=exp.to_identifier(found.ref.namespace, quoted=True) if found.ref.namespace else None,
-            alias=exp.TableAlias(this=exp.to_identifier(qualifier, quoted=True)),
+        owner = node.find_ancestor(exp.Select)
+        if owner is None:
+            raise UsageError("a table may only stand after FROM or JOIN")
+        scope = scopes.setdefault(id(owner), {})
+        if qualifier == ROW:
+            raise UsageError(f"“{ROW}” is the row under test; give the table {shown[:80]} another name")
+        if qualifier in scope:
+            raise UsageError(f"two tables of one SELECT are called {qualifier[:40]}; give one another name")
+        scope[qualifier] = found
+        node.replace(
+            exp.Table(
+                this=exp.to_identifier(found.ref.name, quoted=True),
+                db=exp.to_identifier(found.ref.namespace, quoted=True) if found.ref.namespace else None,
+                alias=exp.TableAlias(this=exp.to_identifier(qualifier, quoted=True)),
+            )
         )
-        node.replace(fresh)
-        used[qualifier] = found
-    return used
+    return scopes
 
 
 def _same(identifier: exp.Identifier, actual: str) -> bool:
@@ -317,89 +341,125 @@ def _same(identifier: exp.Identifier, actual: str) -> bool:
     return written == actual if identifier.args.get("quoted") else written.lower() == actual.lower()
 
 
-def _inside_select(node: exp.Expr) -> bool:
-    return node.find_ancestor(exp.Select) is not None
+def _spelling(name: exp.Identifier, owners: list[Table]) -> str:
+    """The column `name` stands for, as the source spells it."""
+    spellings = {c for owner in owners for c in owner.columns if _same(name, c)}
+    if not spellings:
+        where = " or ".join(dict.fromkeys(o.ref.label for o in owners))
+        raise UsageError(f"{where[:120]} has no column {str(name.this)[:80]}")
+    if len(spellings) > 1:
+        raise UsageError(
+            f'more than one column is spelled like {str(name.this)[:80]}; write it in "double quotes"'
+        )
+    return spellings.pop()
 
 
-def _resolve_columns(root: exp.Expr, asset: Table, used: Mapping[str, Table]) -> list[str]:
+# The tables a column of the condition can belong to, by the column node.
+Owners = dict[int, list[Table]]
+
+
+def _resolve_columns(root: exp.Expr, asset: Table, scopes: Scopes) -> tuple[list[str], Owners]:
     """Give every column the spelling the source has, and its qualifier the spelling of the
-    alias. Returns the columns of the asset under test that the condition reads."""
+    alias, as SQL binds names: in the innermost SELECT that has them, else in the row under
+    test. Returns the columns of the asset under test that the condition reads."""
     read: list[str] = []
+    owners_of: Owners = {}
     for node in list(root.find_all(exp.Column)):
         name = node.this
         if not isinstance(name, exp.Identifier):
             raise UsageError("a column is named by its name")
         qualifier = node.args.get("table")
-        inner = _inside_select(node)
+        around = [scopes.get(id(select), {}) for select in _selects(node)]
+        owners: list[Table] | None = None
         if qualifier is not None:
             alias = _fold(qualifier)
-            if alias == ROW and ROW not in used:
-                owners = [asset]
-            elif alias in used:
-                owners = [used[alias]]
-            else:
+            owners = next(([scope[alias]] for scope in around if alias in scope), None)
+            if owners is None and alias != ROW:
                 raise UsageError(
-                    f"“{str(qualifier.this)[:40]}” names no table of the condition; the row under "
-                    f"test is “{ROW}”"
+                    f"“{str(qualifier.this)[:40]}” names no table the condition reads there; the row "
+                    f"under test is “{ROW}”"
                 )
             qualifier.replace(exp.to_identifier(alias, quoted=True))
         else:
-            owners = [*used.values(), asset] if inner else [asset]
-        spellings = {c for owner in owners for c in owner.columns if _same(name, c)}
-        if not spellings:
-            where = " or ".join(dict.fromkeys(o.ref.label for o in owners))
-            raise UsageError(f"{where[:120]} has no column {str(name.this)[:80]}")
-        if len(spellings) > 1:
-            raise UsageError(
-                f'more than one column is spelled like {str(name.this)[:80]}; write it in "double quotes"'
-            )
-        actual = spellings.pop()
+            for scope in around:
+                having = [t for t in scope.values() if any(_same(name, c) for c in t.columns)]
+                if having:
+                    owners = having
+                    break
+        mine = owners is None
+        owners = [asset] if owners is None else owners
+        actual = _spelling(name, owners)
         name.replace(exp.to_identifier(actual, quoted=True))
-        mine = owners == [asset] or (
-            qualifier is None and all(actual not in t.columns for t in used.values())
-        )
+        owners_of[id(node)] = owners
         if mine and qualifier is None:
-            # Said outright, so that no table read later in the condition can take the name.
+            # Said outright, so that no table of a SELECT around it can take the name.
             node.set("table", exp.to_identifier(ROW, quoted=True))
         if mine and actual not in read:
             read.append(actual)
     for join in root.find_all(exp.Join):
-        for shared in join.args.get("using") or []:
+        inside = list(scopes.get(id(join.find_ancestor(exp.Select)), {}).values())
+        for shared in list(join.args.get("using") or []):
             if isinstance(shared, exp.Identifier):
-                shared.set("quoted", True)
-    return sorted(read)
+                shared.replace(exp.to_identifier(_spelling(shared, inside), quoted=True))
+    return sorted(read), owners_of
 
 
-def _is_personal(column: exp.Column, asset: Table, used: Mapping[str, Table]) -> bool:
-    name = str(column.this.this)
-    return any(
-        table.columns.get(name) in semantics.PERSONAL
-        for table in (asset, *used.values())
-        if name in table.columns
+def _bare(node: exp.Expr | None) -> bool:
+    """A column as it is, in brackets or in one case: nothing a fixed value could hide in."""
+    while isinstance(node, exp.Paren | exp.Lower | exp.Upper):
+        node = node.this
+    return isinstance(node, exp.Column)
+
+
+def _in_columns(test: exp.In) -> bool:
+    """`column IN (SELECT column …)`: no fixed value on either side."""
+    query = test.args.get("query")
+    query = query.this if isinstance(query, exp.Subquery) else query
+    return (
+        isinstance(query, exp.Select)
+        and not test.expressions
+        and _bare(test.this)
+        and all(_bare(e) for e in query.expressions)
     )
 
 
-def _check_personal(root: exp.Expr, asset: Table, used: Mapping[str, Table]) -> None:
+def _personal_use_allowed(column: exp.Column) -> bool:
+    node: exp.Expr = column
+    parent = node.parent
+    while isinstance(parent, exp.Paren):
+        node, parent = parent, parent.parent
+    if isinstance(parent, exp.Length):
+        return True
+    if isinstance(parent, exp.Is):
+        return isinstance(parent.expression, exp.Null)
+    if isinstance(parent, exp.Group | exp.Count) or (
+        isinstance(parent, exp.Distinct) and isinstance(parent.parent, exp.Count)
+    ):
+        return True
+    while isinstance(parent, exp.Paren | exp.Lower | exp.Upper):
+        node, parent = parent, parent.parent
+    if isinstance(parent, COMPARISONS):
+        return _bare(parent.this) and _bare(parent.expression)
+    if isinstance(parent, exp.In):
+        return _in_columns(parent)
+    if isinstance(parent, exp.Select) and node in parent.expressions:
+        # Selected: for EXISTS it says nothing; for IN both sides must be columns.
+        outer = parent.parent.parent if isinstance(parent.parent, exp.Subquery) else parent.parent
+        return isinstance(outer, exp.Exists) or (isinstance(outer, exp.In) and _in_columns(outer))
+    return False
+
+
+def _check_personal(root: exp.Expr, owners_of: Owners) -> None:
     """A personal column may be tested for being there, measured by its length, and compared
-    with other columns. Compared with a fixed value, the count of failing rows would answer
-    "is this person in the data?"."""
-    tests = (*COMPARISONS, exp.In, exp.Like, exp.ILike, exp.RegexpLike, exp.RegexpILike, exp.Between, exp.Is)
+    with other columns. Anything else could hold a fixed value, and the count of failing rows
+    would then answer "is this person in the data?". Only the uses listed here pass."""
     for column in root.find_all(exp.Column):
-        if not _is_personal(column, asset, used):
-            continue
-        node: exp.Expr | None = column
-        measured = False
-        while node is not None and not isinstance(node, tests):
-            measured = measured or isinstance(node, exp.Length)
-            if isinstance(node, exp.Case | exp.If):
-                break
-            node = node.parent
-        if measured or node is None or isinstance(node, exp.Is):
-            continue
-        if isinstance(node, exp.Case | exp.If) or node.find(exp.Literal) is not None:
+        name = str(column.this.this)
+        personal = any(t.columns.get(name) in semantics.PERSONAL for t in owners_of.get(id(column), []))
+        if personal and not _personal_use_allowed(column):
             raise PersonalColumnError(
-                f"{str(column.this.this)[:80]} holds personal data: a condition may test it for being "
-                "empty, measure its length or compare it with another column, not with a fixed value"
+                f"{name[:80]} holds personal data: a condition may test it with IS NULL, measure it "
+                "with length(…) or compare it with another column, and nothing else"
             )
 
 
@@ -409,15 +469,17 @@ def compile_condition(text: str, dialect: Dialect, asset: Table, tables: Mapping
     person can act on."""
     root = _parse(text, dialect)
     _check_shapes(root)
-    used = _resolve_tables(root, asset, tables)
-    columns = _resolve_columns(root, asset, used)
-    _check_personal(root, asset, used)
+    scopes = _resolve_tables(root, asset, tables)
+    columns, owners_of = _resolve_columns(root, asset, scopes)
+    _check_personal(root, owners_of)
     try:
         sql = root.sql(dialect=dialect.sqlglot_name, identify=True, comments=False)
-    except (SqlglotError, ValueError) as e:
+    except (SqlglotError, ValueError, RecursionError) as e:
         raise UsageError("the condition cannot be written for this source") from e
-    others = list(dict.fromkeys(t.ref.label for t in used.values() if t.ref.label != asset.ref.label))
-    return Compiled(sql=sql, columns=columns, tables=others)
+    read = {t.ref.label: t for scope in scopes.values() for t in scope.values()}
+    return Compiled(
+        sql=sql, columns=columns, tables=sorted(label for label in read if label != asset.ref.label)
+    )
 
 
 def name_problem(name: object) -> str | None:

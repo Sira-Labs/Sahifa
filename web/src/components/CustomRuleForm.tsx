@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type FormEvent } from "react";
-import { api } from "../api";
+import { ApiError, api } from "../api";
 import type { Dimension, Severity, StoredCheck } from "../types";
 
 const DIMENSIONS: Dimension[] = ["completeness", "validity", "accuracy", "consistency", "uniqueness", "currentness"];
@@ -9,6 +9,12 @@ const SEVERITIES: Severity[] = ["critical", "high", "medium", "low"];
 export const CUSTOM_TYPE = "sah.custom_sql";
 /** The API reads at most this many characters of a condition. */
 export const CONDITION_MAX = 2000;
+
+export const STALE_RULE = "Someone changed this rule while you were editing it. Cancel, then edit the rule as it is now.";
+
+function stale(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && (error.body as { detail?: unknown } | null)?.detail === "stale_version";
+}
 
 function percent(ratio: number): string {
   return String(Math.round(ratio * 1e6) / 1e4);
@@ -35,13 +41,18 @@ export function CustomRuleForm({
   const [dimension, setDimension] = useState<Dimension>(check?.dimension ?? "validity");
   const [severity, setSeverity] = useState<Severity>(check?.severity ?? "medium");
   const [tolerance, setTolerance] = useState(check ? percent(check.max_fail_ratio) : "0");
+  // What the form was opened with. The list may reload under an open form: the draft is of
+  // this version (a newer one makes the save a conflict), and a tolerance nobody touched is
+  // sent as stored, not as the rounded number shown.
+  const [opened] = useState(check ? { id: check.id, version: check.version, ratio: check.max_fail_ratio, shown: tolerance } : null);
 
   const share = Number(tolerance.replace(",", "."));
   const toleranceOk = tolerance.trim() !== "" && Number.isFinite(share) && share >= 0 && share <= 100;
   const save = useMutation({
     mutationFn: () => {
-      const rule = { sql, column: column || null, dimension, severity, max_fail_ratio: share / 100 };
-      return check ? api.editCustomCheck(check, rule) : api.createCustomCheck(assetId, { name: name.trim(), ...rule });
+      const ratio = opened && tolerance === opened.shown ? opened.ratio : share / 100;
+      const rule = { sql, column: column || null, dimension, severity, max_fail_ratio: ratio };
+      return opened ? api.editCustomCheck(opened, rule) : api.createCustomCheck(assetId, { name: name.trim(), ...rule });
     },
     onSuccess: async () => {
       await client.invalidateQueries({ queryKey: ["checks", assetId] });
@@ -150,7 +161,7 @@ export function CustomRuleForm({
       </div>
       {save.isError && (
         <p role="alert" className="text-bad break-anywhere">
-          The rule was not saved: {save.error.message}
+          The rule was not saved: {stale(save.error) ? STALE_RULE : save.error.message}
         </p>
       )}
       <div className="row-actions">

@@ -179,6 +179,65 @@ def test_a_personal_column_is_not_compared_with_a_fixed_value() -> None:
         compile_condition("exists (select 1 from customers c where c.email = 'x')", DUCK, ORDERS, TABLES)
 
 
+def test_a_fixed_value_cannot_hide_in_what_looks_allowed() -> None:
+    """Review of PR 93: forms that passed a rule which only looked for a comparison."""
+    for text in (
+        "nullif(email, 'ada@example.org') is null",
+        "starts_with(email, 'ada@')",
+        "length(replace(email, 'ada@example.org', '')) = 0",
+        "length(nullif(email, 'ada@example.org')) is null",
+        "email = cast(current_date as text)",
+        "email = (select 'ada@example.org')",
+        "email in (select 'ada@example.org')",
+        "email in (select c.name from customers c where c.id = 1) and email = 'x'",
+        "email is not distinct from 'ada@example.org'",
+        "email || '' = name || 'x'",
+        "(email, name) in (select c.email, c.name from customers c)",
+        "email is true",
+    ):
+        with pytest.raises(PersonalColumnError):
+            compile_condition(text, DUCK, CUSTOMERS, TABLES)
+    for text in (
+        "(select c.email from customers c where c.id = s.customer_id) = 'ada@example.org'",
+        "'ada@example.org' in (select c.email from customers c)",
+        "exists (select 1 from customers c where starts_with(c.email, 'ada'))",
+        "(select max(c.email) from customers c) = 'x'",
+        "(select count(*) from customers c where nullif(c.email, 'a') is null) > 0",
+    ):
+        with pytest.raises(PersonalColumnError):
+            compile_condition(text, DUCK, ORDERS, TABLES)
+    # A column of the same name in a table where it is not personal data is not held back.
+    plain = TABLES | {"leads": Table(AssetRef(name="leads"), {"id": None, "email": None})}
+    compile_condition("exists (select 1 from leads l where l.email = 'x')", DUCK, ORDERS, plain)
+
+
+def test_names_are_bound_select_by_select() -> None:
+    # The same alias in two SELECTs is two tables.
+    got = sql(
+        "exists (select 1 from customers c where c.email is null) "
+        "and exists (select 1 from orders c where c.amount > 0)"
+    )
+    assert '"customers" AS "c"' in got and '"orders" AS "c"' in got
+    # An alias of another SELECT is not known here.
+    assert "names no table" in refused(
+        "exists (select 1 from customers c) and exists (select 1 from orders o where c.id = o.id)"
+    )
+    # A SELECT inside a SELECT sees the tables around it.
+    sql(
+        "exists (select 1 from customers c where exists "
+        "(select 1 from orders o where o.customer_id = c.id and o.amount > s.amount))"
+    )
+    assert "row under test" in refused("exists (select 1 from customers s where s.id = 1)")
+    assert "two tables of one SELECT" in refused("exists (select 1 from customers c join orders c on true)")
+    assert "may not stand after FROM" in refused("exists (select 1 from (select 1))")
+
+
+def test_using_names_are_spelled_as_the_source_spells_them() -> None:
+    got = sql('exists (select 1 from orders o join customers c using (ID) where o."Ordered At" is null)')
+    assert 'USING ("id")' in got
+    assert "has no column" in refused("exists (select 1 from orders o join customers c using (nope))")
+
+
 def test_a_personal_column_may_be_tested_measured_and_compared_with_columns() -> None:
     for text in (
         "email is null",
@@ -187,6 +246,10 @@ def test_a_personal_column_may_be_tested_measured_and_compared_with_columns() ->
         "lower(email) <> email",
         "exists (select 1 from customers c where c.email = s.email and c.id <> s.id)",
         "country = 'FR' and email is null",
+        "(email) is not null and lower(email) = lower(name)",
+        "email in (select c.email from customers c where c.id <> s.id)",
+        "exists (select c.email from customers c group by c.email having count(c.email) > 1)",
+        "(select count(distinct c.email) from customers c) > 1",
     ):
         compile_condition(text, DUCK, CUSTOMERS, TABLES)
 
