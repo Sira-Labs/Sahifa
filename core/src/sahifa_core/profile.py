@@ -275,5 +275,23 @@ def _mad(src: Connector, rel: Relation, profiles: list[ColumnProfile]) -> None:
         p.mad = _num(v)
 
 
+def mask_personal(prof: AssetProfile, columns: set[str]) -> None:
+    """Hide the values of columns whose check says they are personal data (ADR-0019).
+
+    `Check.personal` masks a check's examples; the column profile is in the report too, so its
+    top values are masked and the numeric min, max and quantiles (raw values of one row) are
+    dropped. A column with a personal semantic type was masked when it was profiled."""
+    for p in prof.columns:
+        if p.name not in columns:
+            continue
+        p.top = [
+            v if v.masked else ValueCount(value=semantics.mask(v.value or ""), count=v.count, masked=True)
+            for v in p.top
+        ]
+        p.min = None
+        p.max = None
+        p.quantiles = None
+
+
 def now_utc() -> datetime:
     return datetime.now(UTC).replace(microsecond=0)

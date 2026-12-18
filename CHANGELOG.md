@@ -13,7 +13,8 @@ All notable changes to this project are documented here. The format follows
   or the table's country column), `eu.vat_id` (format and, for AT, BE, DE, DK, ES, FI, FR, IT,
   LU, PL, PT, SE, the check digit), `eu.national_id` (German Steuer-ID, Dutch BSN, Belgian
   national number). VAT and national-ID checks are kept only when at least four in five values
-  pass; VAT IDs and national numbers are masked in examples. No VIES lookup, and the generic
+  pass; VAT IDs and national numbers are masked in examples and in the column's profile
+  (top values masked, min, max and quantiles dropped). No VIES lookup, and the generic
   checks are unchanged.
 - **Custom rules** (spec 034, ADR-0018). Write a rule of your own for a table: the condition
   that is true for a failing row, for example `status = 'paid' AND shipped_at IS NULL` or

@@ -42,7 +42,7 @@ from .models import (
     UnevaluatedCheck,
     ValueCount,
 )
-from .profile import profile_asset
+from .profile import mask_personal, profile_asset
 from .score import (
     ROLE_WEIGHT,
     Estimate,
@@ -222,6 +222,10 @@ def run_scan(
                     evaluation = AssetEvaluation()
                 finally:
                     con.release(rel)
+                if evaluation.personal_columns:
+                    # After every check of the asset (the pack reads `top` to classify the
+                    # column); before the report is built from the profile.
+                    mask_personal(prof, evaluation.personal_columns)
                 report, dims = asset_report(prof, evaluation.results)
                 report.unevaluated = evaluation.unevaluated
                 # A table whose checks could not run says so; it is not a table without faults.
@@ -293,6 +297,8 @@ class AssetEvaluation:
     specs: list[CheckSpec] = field(default_factory=list)
     results: list[CheckResult] = field(default_factory=list)
     unevaluated: list[UnevaluatedCheck] = field(default_factory=list)
+    # Columns a kept check declared personal data (`Check.personal`); their profile is masked.
+    personal_columns: set[str] = field(default_factory=set)
 
 
 def missing_reason(s: CheckSpec, ctx: Context) -> str | None:
@@ -470,6 +476,7 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
             dropped.add(s.id)
             continue
         kept.append((c, s))
+    out.personal_columns = {s.column for c, s in kept if c.personal and s.column}
     # Examples for at most EXAMPLES_PER_ASSET failing SQL checks: those that score (findings)
     # before proposals, the most severe first.
     wants = [(c, s) for c, s in kept if counts[s.id][1] > 0 and c.evaluation == "sql" and not counts[s.id][2]]

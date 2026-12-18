@@ -10,7 +10,7 @@ import pytest
 
 from sahifa_core import contract, europe
 from sahifa_core.checks import BY_TYPE, CATALOGUE
-from sahifa_core.europe_sample import MIN_ROWS, write_european_sample
+from sahifa_core.europe_sample import MIN_ROWS, european_tables, write_european_sample
 from sahifa_core.models import AssetProfile, AssetRef, ColumnProfile, LogicalType, ScanReport
 from sahifa_core.scan import ScanOptions, run_scan
 
@@ -125,6 +125,35 @@ def test_personal_pack_examples_are_masked(eu_report: ScanReport) -> None:
     postcode = result_of(eu_report, "eu.postcode", "customers_de", "postcode")
     assert {e.value for e in postcode.examples} == {"1234", "00000"}
     assert not any(e.masked for e in postcode.examples)
+
+
+#: The sample's columns that hold VAT IDs or national numbers, and the columns a pack check keeps.
+PERSONAL_COLUMNS = (
+    ("customers_de", "vat_id"),
+    ("customers_de", "steuer_id"),
+    ("customers_nl", "vat_id"),
+    ("customers_nl", "bsn"),
+    ("clients_fr", "tva_intra"),
+    ("companies", "vat_id"),
+)
+
+
+def test_no_value_of_a_personal_pack_column_is_in_the_report(eu_report: ScanReport) -> None:
+    # ADR-0019: no value is ever shown. `Check.personal` cannot only mask the examples of the
+    # pack's own result: the column profile is part of the report too, and a national number
+    # read as an integer has no personal semantic type (its top values, min and max were raw).
+    tables = {name: (header, rows) for name, header, rows in european_tables()}
+    dump = eu_report.model_dump_json()
+    for table, column in PERSONAL_COLUMNS:
+        header, rows = tables[table]
+        i = header.index(column)
+        raw = {r[i] for r in rows if r[i]}
+        shown = sorted(v for v in raw if f'"{v}"' in dump)
+        assert not shown, f"{table}.{column}: {len(shown)} raw values in the report, e.g. {shown[:3]}"
+        asset = next(a for a in eu_report.assets if a.ref.name == table)
+        prof = next(c.profile for c in asset.columns if c.profile.name == column)
+        assert prof.top and all(t.masked and "•" in t.value for t in prof.top), column
+        assert prof.min is None and prof.max is None and prof.quantiles is None, column
 
 
 def test_the_country_of_a_postcode_comes_from_the_name() -> None:

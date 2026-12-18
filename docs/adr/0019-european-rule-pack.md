@@ -46,7 +46,10 @@ profile, namespace `eu.`, `pack = "eu"`, evaluated in Python, with their own sam
    on; the month digits are 0–12, or 21–32 and 41–52 for BIS numbers, where 20 or 40 is
    added). Others are left out until the owner decides on their lawful basis; the pack never
    requires such a column to exist, and no value is ever shown: the checks set
-   `Check.personal = True` and their examples are masked whatever the inferred type says.
+   `Check.personal = True`, their examples are masked whatever the inferred type says, and
+   the column's profile is masked with them (top values masked, numeric min, max and
+   quantiles dropped) — a national number read as a whole number has no semantic type of
+   its own.
 4. **The evidence rule.** A check on VAT numbers or national numbers is kept only when at
    least four in five of the column's non-blank values pass (`europe.KEEP_SHARE`); below that
    the name is not evidence enough and the candidate is dropped like a weak inferred foreign

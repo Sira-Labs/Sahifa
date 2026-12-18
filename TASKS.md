@@ -573,6 +573,13 @@ databases and files, and get in by invitation link; staging serves demos.
         so that one fault shows only with more rows). The CHANGELOG limits the evidence rule
         to VAT and national IDs, the catalogue names the inferred `postcode_de` route and the
         shape gate, spec 037 and ADR-0019 follow.
+      - Privacy fix from the review of PR #96: `Check.personal` masked only a check's own
+        examples; the column profile in the report still showed raw values of a national
+        number read as an integer (`top`, `min`, `max`, `quantiles`; 20 of 300 Steuer-IDs and
+        BSNs were in the report). A kept check with `personal = True` now masks the column's
+        profile as well (`profile.mask_personal`, called after the asset's checks and before
+        the report is built), and `test_no_value_of_a_personal_pack_column_is_in_the_report`
+        greps the whole report for the sample's raw VAT and national-ID values.
       - Open from the story's line: check 11 `sah.code_list` (built-in ISO 3166-2, NUTS and
         ICD-10 lists are licensed data; an owner-uploaded list is a story of its own), check
         21 `sah.mixed_types` and check 23 `sah.aggregate_balance`. Not built: other national
