@@ -17,7 +17,6 @@ from .semantics.codes import ISO_CURRENCY
 #: SAP's "no date" in a DATS (`CHAR(8)`) field; `0` is the same value when an export
 #: without quotes read the field as a whole number.
 DATS_EMPTY = "00000000"
-DATS_EMPTY_VALUES = frozenset({DATS_EMPTY, "0"})
 
 #: Column names that mark an asset as SAP data (three of them without a `MANDT` column).
 SAP_FIELDS = frozenset(
@@ -171,8 +170,9 @@ SAP_KEY_PARENT: dict[str, str] = {
     "VKORG": "TVKO",
 }
 
-#: Deletion flags in SAP tables (`LOEKZ` = item, `LOEVM` = master record), flagged with "X".
-SAP_DELETION_FLAGS = frozenset({"LOEKZ", "LOEVM"})
+#: Deletion flags in SAP tables (`LOEKZ` = item, `LOEVM` = customer/vendor master record,
+#: `LVORM` = material master record), any non-blank value marking a deletion or a block.
+SAP_DELETION_FLAGS = frozenset({"LOEKZ", "LOEVM", "LVORM"})
 
 CURRENCY_FIELDS = frozenset({"WAERS", "HWAER", "KWAER", "RWAER"})
 AMOUNT_HINTS = (
@@ -199,9 +199,10 @@ def mandt_column(asset: AssetProfile) -> ColumnProfile | None:
     return next((c for c in asset.columns if c.name.upper() == "MANDT"), None)
 
 
-def is_empty_dats(value: str) -> bool:
-    """SAP's "no date": `00000000`, or `0` when the field was read as a number."""
-    return value in DATS_EMPTY_VALUES
+def is_empty_dats(value: str, *, numeric: bool = True) -> bool:
+    """SAP's "no date": `00000000`, or `0` when the field was read as a number (`numeric`).
+    In a text column `0` is a value of its own and not an empty date."""
+    return value == DATS_EMPTY or (numeric and value == "0")
 
 
 def is_dats_value(value: str) -> bool:
@@ -218,18 +219,23 @@ def is_dats_value(value: str) -> bool:
 def is_dats_column(col: ColumnProfile) -> bool:
     """A `CHAR(8)` date field: its values are `YYYYMMDD` dates, mostly, and `00000000`.
     An export without quotes may have been read as a whole number (`INTEGER`), which keeps
-    the eight digits; a `00000000` in the column keeps it text, since the zeros matter."""
+    the eight digits; a `00000000` in the column keeps it text, since the zeros matter.
+    At least one top value must be a real date: a 0/1 flag column (`updated`, `validated`) or
+    an all-zero counter holds no date, however its name reads, and `0` is an empty date only
+    in a whole-number column."""
     if col.logical_type not in (LogicalType.TEXT, LogicalType.INTEGER) or col.non_null == 0:
         return False
     if not col.top:
         return False
-    counts = sum(v.count for v in col.top if v.value is not None and not v.masked)
+    numeric = col.logical_type == LogicalType.INTEGER
+    values = [(v.value, v.count) for v in col.top if v.value is not None and not v.masked]
+    counts = sum(count for _, count in values)
     if counts == 0:
         return False
+    if not any(is_dats_value(value) for value, _ in values):
+        return False
     good = sum(
-        v.count
-        for v in col.top
-        if v.value is not None and not v.masked and (is_empty_dats(v.value) or is_dats_value(v.value))
+        count for value, count in values if is_dats_value(value) or is_empty_dats(value, numeric=numeric)
     )
     if good < 0.8 * counts:
         return False
@@ -285,6 +291,8 @@ def key_parent(
     if upper not in SAP_KEY_FIELDS:
         return None
     preferred = SAP_KEY_PARENT.get(upper)
+    if preferred is not None and asset.ref.name.upper() == preferred:
+        return None  # the master table itself: its key does not refer to its neighbours
     candidates: list[tuple[AssetProfile, ColumnProfile]] = []
     named: tuple[AssetProfile, ColumnProfile] | None = None
     for other in assets.values():

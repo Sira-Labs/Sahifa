@@ -34,22 +34,28 @@ All are rule checks of severity high, key `sap.<name>:<asset label>:<column or c
 
 - **`sap.dats_valid`** (validity, a column). Applies to a text or whole-number column whose
   values (the top values, by count) are at least 80 % `YYYYMMDD` dates or `00000000`, with a
-  date-like name (`*dat`, `ersda`, `laeda`) or with every top value valid. A DATS field
-  exported without quotes may have been read as `INTEGER`; a `00000000` in the column keeps it
-  text because the zeros matter, and read as a number the same day arrives as `0` (both are
-  SAP's "no date"). Evaluated are the non-null values other than the zero date (counted as
-  empty, not invalid, per ADR-0014); fails a value that is not a valid calendar date in
-  `YYYYMMDD` (month 13, 30 February, a year 0000). Evaluated in Python over the grouped
-  values, evaluated and failing counts exclude the zero-date rows; the zero date is the
-  check's domain, not a value left unread, so the result is not marked `truncated`.
+  date-like name (`*dat`, `ersda`, `laeda`) or with every top value valid, and at least one
+  top value a real `YYYYMMDD` date (a 0/1 flag column such as `updated` or an all-zero
+  counter is no date field, however its name reads). A DATS field exported without quotes may
+  have been read as `INTEGER`; a `00000000` in the column keeps it text because the zeros
+  matter, and read as a number the same day arrives as `0` (both are SAP's "no date"; `0` is
+  an empty date only in a whole-number column, in a text column it is a value). Evaluated are
+  the non-null values other than the zero date (counted as empty, not invalid, per ADR-0014);
+  fails a value that is not a valid calendar date in `YYYYMMDD` (month 13, 30 February, a
+  year 0000). Evaluated in Python over the grouped values, evaluated and failing counts
+  exclude the zero-date rows; the zero date is the check's domain, not a value left unread,
+  so the result is not marked `truncated`.
 - **`sap.alpha_conversion`** (consistency, a column). Applies to a text column with at least 10
   values, all digits, at least one with a leading zero (ALPHA-converted content). Parameter
   `width`: the most frequent value length (by row count, the longer on a tie), counted over all
   rows in one `GROUP BY length(…)` query — not over the 20 shown top values, which with more
-  than 20 distinct values are only the repeated ones. Fails a value whose length is not `width`
-  and that is not all zeros (the initial value is not a key). The scope is the values, not a
-  list of key fields: a digit-only text column with leading zeros qualifies, so on master data
-  a phone number or a postal-code field can be reported too.
+  than 20 distinct values are only the repeated ones. "All digits" is tested on every row
+  (`regex_full(trim(col), '[0-9]+')`, one count query), not by `numeric_like`, which also
+  matches signs, decimal points, commas and exponents; the check's domain is the digit-only
+  rows, so a saved check does not count `-3.25` either. Fails a value whose length is not
+  `width` and that is not all zeros (the initial value is not a key). The scope is the values,
+  not a list of key fields: a digit-only text column with leading zeros qualifies, so on
+  master data a phone number or a postal-code field can be reported too.
 - **`sap.currency_reference`** (consistency, an asset). Generated when the asset has a currency
   key column (`WAERS`, `HWAER`, `KWAER`, `RWAER`, or a name ending in `WAERS`) and numeric
   amount columns (names with `AMT`, `AMOUNT`, `BETRAG`, `BETR`, `BTR`, `WERT`, `NETWR`,
@@ -77,6 +83,8 @@ All are rule checks of severity high, key `sap.<name>:<asset label>:<column or c
     named in `sap.SAP_KEY_PARENT` (`MATNR` in `MARA`, `KUNNR` in `KNA1`, ...) or the only
     candidate; the named parent is taken even when its keys repeat across clients (a parent
     extract with more than one `MANDT`), the 90 % gate below decides whether the guess holds.
+    A master table is nobody's child: the asset named as the parent of a key (`MARA` for
+    `MATNR`) gets no reference check on that key, only its neighbours do.
     Evaluated: non-null, non-blank values that are not all zeros (SAP's initial
     value is no reference). Fails: no parent row with the same key in the same client. A
     candidate is kept only when at least 90 % of its references are found — name heuristics
@@ -84,9 +92,11 @@ All are rule checks of severity high, key `sap.<name>:<asset label>:<column or c
     its own query. A saved check whose parent asset or parent column is gone is listed as
     unevaluated (`parent_missing`, `column_missing`, spec 007) instead of failing the asset.
 - **`sap.deletion_flag_share`** — store health, not a check: in `health_items`, an SAP asset
-  with a `LOEKZ` or `LOEVM` column holding rows flagged `X` reports a `HealthItem` of that
-  type, the column, and how many rows of how many are flagged ("MARA.LOEVM has 2 of 75 rows
-  flagged for deletion (2.7 %)."). Nothing is reported when no row is flagged.
+  with a `LOEKZ` (item), `LOEVM` (customer/vendor master) or `LVORM` (material master) column
+  holding rows with any non-blank value (`X`, or `L` for deleted and `S` for blocked in
+  `EKPO-LOEKZ`) reports a `HealthItem` of that type, the column, and how many rows of how
+  many are flagged ("MARA.LVORM has 2 of 75 rows flagged for deletion (2.7 %)."). Nothing is
+  reported when no row is flagged.
 
 ### Contracts
 

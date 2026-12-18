@@ -572,7 +572,7 @@ databases and files, and get in by invitation link; staging serves demos.
       - Generated only on assets that look like SAP: a `MANDT` column or three SAP field names
         (`sap.looks_like_sap`). Five rule checks — `sap.dats_valid`, `sap.alpha_conversion`,
         `sap.currency_reference`, `sap.unit_reference`, `sap.client_consistency` — and the
-        store health item `sap.deletion_flag_share` for `LOEKZ`/`LOEVM`.
+        store health item `sap.deletion_flag_share` for `LOEKZ`/`LOEVM`/`LVORM`.
       - A DATS column is found by its values (`YYYYMMDD` among the top values) and counts
         `00000000` as empty, not invalid (and `0` when an export read the field as an integer);
         a DATS export read as an integer is found too, while a `00000000` keeps the column text.
@@ -597,6 +597,16 @@ databases and files, and get in by invitation link; staging serves demos.
       - `run_benchmark` takes `now`: the short-day drift fault depended on the real clock (the
         shop's weekdays move with it) and `test_benchmark_small_run` was red at some hours on
         `main`; the test now pins `now` to 2026-10-07 12:00 UTC.
+      - Review of #95 (Fable 5.2, GLM-5.4): a DATS column needs at least one real `YYYYMMDD`
+        top value and `0` is an empty date only in a whole-number column — `sap.dats_valid`
+        fired at 100 % on 0/1 flag columns whose name contains `dat`, such as `updated`, and
+        ran vacuously on an all-zero counter; a master table is not the child of its neighbour
+        (`MARA.MATNR` was paired against `MAKT`); `sap.alpha_conversion` requires digits on
+        every row (one count query; `numeric_like` also matched `-3.25`, `1e5`, `12,5`) and
+        its domain is digit-only so a saved check skips them too; deletion flags count any
+        non-blank value (`L` in `EKPO-LOEKZ`, not only `X`) and include `LVORM` (the material
+        master's flag; the sample now uses `MARA.LVORM`). Still open: `sap.dats_valid` cannot
+        be marked `truncated` when the grouped value list reaches `MAX_GROUPS`.
 
 ## Maintenance (nightly runs)
 

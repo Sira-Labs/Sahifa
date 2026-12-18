@@ -250,9 +250,55 @@ def test_deletion_flags_are_store_health(tmp_path: Path) -> None:
     report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
     items = [h for h in report.health if h.type == "sap.deletion_flag_share"]
     assert len(items) == 1
-    assert (items[0].asset, items[0].column) == ("MARA", "LOEVM")
+    assert (items[0].asset, items[0].column) == ("MARA", "LVORM")
     assert "2 of 75" in items[0].summary
     assert report.findings == []
+
+
+def test_a_zero_one_flag_column_is_no_dats_column(tmp_path: Path) -> None:
+    # `updated`, `counter` (all zero) and `validated`: 0/1 flag columns of an SAP staging table.
+    # `0` was taken as the empty date, so every 1 became an invalid date at 100 %.
+    rows = [f"100,{i:018d},{1 if i % 10 == 0 else 0},0,{1 if i % 8 == 0 else 0}" for i in range(200)]
+    (tmp_path / "ZTAB.csv").write_text("MANDT,MATNR,updated,counter,validated\n" + "\n".join(rows) + "\n")
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    assert not [r for a in report.assets for r in a.checks if r.spec.type == "sap.dats_valid"]
+    assert not [f for f in report.findings if f.check_type == "sap.dats_valid"]
+
+
+def test_a_master_table_is_not_the_child_of_its_only_neighbour(tmp_path: Path) -> None:
+    mara = [f"100,{1000 + i:018d}" for i in range(200)]
+    makt = [f"100,{1000 + i:018d}" for i in range(190)]
+    (tmp_path / "MARA.csv").write_text("MANDT,MATNR\n" + "\n".join(mara) + "\n")
+    (tmp_path / "MAKT.csv").write_text("MANDT,MATNR\n" + "\n".join(makt) + "\n")
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    # MARA is the named parent of MATNR: its key does not refer to MAKT, the text table.
+    assert not [
+        r
+        for a in report.assets
+        if a.ref.name == "MARA"
+        for r in a.checks
+        if r.spec.type == "sap.client_consistency" and r.spec.column == "MATNR"
+    ]
+
+
+def test_a_decimal_text_column_is_no_alpha_key(tmp_path: Path) -> None:
+    values = ["1.5", "2.5", "-3.25", "1e5", '"12,5"', "007"] * 3
+    rows = [f"100,{v}" for v in values]
+    (tmp_path / "BSEG.csv").write_text("MANDT,BELNR\n" + "\n".join(rows) + "\n")
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    assert not [r for a in report.assets for r in a.checks if r.spec.type == "sap.alpha_conversion"]
+
+
+def test_a_deletion_flag_other_than_x_counts(tmp_path: Path) -> None:
+    # EKPO-LOEKZ is `L` for deleted, `S` for blocked: any non-blank value is a flag.
+    rows = [f"100,{i:018d},{'L' if i % 10 == 0 else ''}" for i in range(100)]
+    rows[-1] = f"100,{99:018d},X"
+    (tmp_path / "MARA.csv").write_text("MANDT,MATNR,LOEKZ\n" + "\n".join(rows) + "\n")
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    items = [h for h in report.health if h.type == "sap.deletion_flag_share"]
+    assert len(items) == 1
+    assert (items[0].asset, items[0].column) == ("MARA", "LOEKZ")
+    assert "11 of 100" in items[0].summary
 
 
 def test_pack_parameters_have_a_contract_form(sap_report: ScanReport) -> None:

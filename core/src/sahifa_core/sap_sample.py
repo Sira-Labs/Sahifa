@@ -152,7 +152,7 @@ def sap_tables(
     mara_header = ["MANDT", "MATNR", "MTART", "MEINS", "ERSDA"]
     mara = [[MANDT, matnr, mtart, meins, ersda] for matnr, mtart, meins, ersda in materials]
     if deletion_flags:
-        mara_header.append("LOEVM")
+        mara_header.append("LVORM")
         for i, row in enumerate(mara):
             row.append("X" if i < 2 else "")
     marc: list[list[str]] = []

@@ -838,11 +838,9 @@ def health_items(profiles: list[AssetProfile], kind: str) -> list[Any]:
             for c in p.columns:
                 if c.name.upper() not in sap.SAP_DELETION_FLAGS or p.sample_rows == 0:
                     continue
-                flagged = sum(
-                    v.count for v in c.top if v.value is not None and v.value.strip().upper() == "X"
-                )
+                flagged = sum(v.count for v in c.top if v.value is not None and v.value.strip() != "")
                 if c.top_truncated:
-                    # "X" or blank only: what is not blank is flagged (profile counts blanks).
+                    # any non-blank value is a flag: what is not blank counts (profile counts blanks).
                     flagged = max(flagged, c.non_null - (c.blanks or 0))
                 if flagged:
                     if p.sampled:

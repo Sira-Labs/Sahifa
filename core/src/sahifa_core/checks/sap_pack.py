@@ -70,7 +70,20 @@ class AlphaConversion(Check):
             and (col.numeric_like or 0) == col.non_null
             and (col.leading_zero_numbers or 0) > 0
             and (col.max_length or 0) >= 2
+            and self._digits_only(col, ctx)
         )
+
+    def _digits_only(self, col: ColumnProfile, ctx: Context) -> bool:
+        """Digits only, as the spec says: `numeric_like` also matches signs, decimal points,
+        commas and exponents, and `-3.25` is no ALPHA key."""
+        t = ctx.d.as_text(ctx.q(col.name))
+        rows = ctx.src.query(
+            ctx.rel.query(
+                f"SELECT {ctx.d.sum_case(ctx.d.regex_full(f'trim({t})', '[0-9]+'))} "
+                f"FROM {ctx.rel.ref} AS s WHERE {t} IS NOT NULL"
+            )
+        )
+        return bool(rows) and int(rows[0][0] or 0) == col.non_null
 
     def params(self, col: ColumnProfile, ctx: Context) -> dict[str, Any]:
         # The width is the most frequent length over ALL rows, not over the 20 shown top values:
@@ -85,6 +98,11 @@ class AlphaConversion(Check):
         width = int(rows[0][0]) if rows and rows[0][0] is not None else int(col.max_length or 0)
         # The check applies from 2 characters; a contract refuses a width below that.
         return {"width": max(2, width)}
+
+    def domain(self, spec: CheckSpec, ctx: Context) -> str:
+        # The values, not the column type, decide: a saved check also skips `-3.25` or `1e5`.
+        t = ctx.d.as_text(ctx.q(spec.column or ""))
+        return f"{t} IS NOT NULL AND {ctx.d.regex_full(f'trim({t})', '[0-9]+')}"
 
     def fail(self, spec: CheckSpec, ctx: Context) -> str:
         t = ctx.d.as_text(ctx.q(spec.column or ""))

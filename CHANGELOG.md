@@ -14,7 +14,7 @@ All notable changes to this project are documented here. The format follows
   currency key (`sap.currency_reference`, the keys of `TCURC` when the source has it),
   quantities without a unit of measure (`sap.unit_reference`, `T006` when there), and rows or
   references across clients (`sap.client_consistency`). Rows flagged for deletion (`LOEKZ`,
-  `LOEVM`) are reported as store health. The generic checks are unchanged.
+  `LOEVM`, `LVORM`) are reported as store health. The generic checks are unchanged.
 - **Alerts to email and webhooks** (spec 035). A workspace can register email addresses and
   webhook URLs (`POST /api/alerts/channels`, admin) and reads what was sent in
   `GET /api/alerts/deliveries`. When a scan opens a finding, reopens a resolved one, or finds
