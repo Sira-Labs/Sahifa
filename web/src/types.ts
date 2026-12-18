@@ -535,3 +535,52 @@ export interface ContractImport {
   unchanged: number;
   skipped: { where: string; reason: string }[];
 }
+
+// --- Alerts (spec 035 API, spec 038 console) -------------------------------------------
+
+/** A channel's kind: one email address or one http(s) webhook URL. */
+export type AlertChannelKind = "email" | "webhook";
+
+/** Where a workspace's alerts go (`GET /api/alerts/channels`). `secret_ref` names the
+ * `SAHIFA_ALERT_*` variable holding a webhook's HMAC secret; its value never leaves the server. */
+export type AlertChannel = InWorkspace & {
+  id: string;
+  kind: AlertChannelKind;
+  target: string;
+  secret_ref: string | null;
+  enabled: boolean;
+  created_at: string;
+  created_by: string;
+};
+
+/** The body of `POST /api/alerts/channels`. */
+export type AlertChannelCreate = {
+  kind: AlertChannelKind;
+  target: string;
+  secret_ref?: string | null;
+  enabled?: boolean;
+  workspace_id?: string;
+};
+
+/** What an alert is about: a finding opened, a finding reopened, or the store's score dropped. */
+export type AlertEvent = "finding_opened" | "finding_reopened" | "score_drop";
+
+export type AlertDeliveryStatus = "pending" | "sent" | "failed";
+
+/** One alert queued for one channel and one change (`GET /api/alerts/deliveries`). The payload
+ * is not repeated here; the outbox keeps its secrets to itself. */
+export type AlertDelivery = InWorkspace & {
+  id: string;
+  channel_id: string;
+  scan_id: string;
+  finding_id: string | null;
+  event: string;
+  status: string;
+  attempts: number;
+  created_at: string;
+  last_attempt_at: string | null;
+  sent_at: string | null;
+  error: string | null;
+};
+
+export type AlertDeliveryFilters = { channel_id?: string; status_filter?: AlertDeliveryStatus };

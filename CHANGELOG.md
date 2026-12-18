@@ -7,6 +7,11 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Alerts in the console** (spec 038). `/alerts` lists a workspace's alert channels — email
+  addresses and webhook URLs, with their signing-secret variable and on/off state — and the 200
+  most recent alerts with event, delivery status, attempts, time sent and the last error. An
+  admin adds a channel, switches one off or on, or removes it; a viewer or editor reads, with
+  the buttons disabled and the reason shown.
 - **Alerts to email and webhooks** (spec 035). A workspace can register email addresses and
   webhook URLs (`POST /api/alerts/channels`, admin) and reads what was sent in
   `GET /api/alerts/deliveries`. When a scan opens a finding, reopens a resolved one, or finds

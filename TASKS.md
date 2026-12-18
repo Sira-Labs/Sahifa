@@ -504,6 +504,18 @@ databases and files, and get in by invitation link; staging serves demos.
 
 ## Sprint 8 — rule packs, custom SQL, alerts
 
+- [x] **S8-2b Alerts in the console** — `docs/specs/038-alerts-console.md` (18 Dec; the page
+      spec 035 named as S8-2b)
+      - `/alerts`, linked in the header for everyone: the workspace's channels (target, kind,
+        signing-secret variable, on/off, added) and the 200 most recent deliveries (created,
+        event, channel target, status, attempts, sent, error).
+      - An admin adds a channel (kind, target, `secret_ref` for a webhook only, enabled, the
+        workspace only when they administer several), switches one off or on, or removes it;
+        a viewer or an editor reads, with the buttons disabled and the reason as `title` (the
+        viewer note of spec 016 for a viewer, "Only a workspace admin can change alert
+        channels." for an editor).
+      - The deliveries route of spec 035 has no workspace parameter: the page narrows the 200
+        newest to the header's workspace itself. Web only; no API or schema change.
 - [x] **S8-2 Alerts to email and webhooks** — `docs/specs/035-alerts.md` (18 Dec)
       - One outbox row (`alert_deliveries`) per enabled channel and change, written in the scan's
         transaction; the unique (channel, dedupe key) constraint is what makes it once per change:

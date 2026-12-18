@@ -215,6 +215,7 @@ Goal: domain rules and alerts; release 0.2.
 |---|---|---|---|
 | S8-1 | Custom SQL checks (check 30): a person writes the failing-rows query; it runs read-only within the query budget | M | a custom check scores, explains and versions like a generated one ✅ spec 034 (a condition, with other tables through `EXISTS`; not a whole query, ADR-0018) |
 | S8-2 | Alerts to email and webhooks: new or reopened findings, score drops beyond the interval | M | an alert arrives once per change, not per scan |
+| S8-2b | Alerts in the console: the channels page and what was sent | M | an admin manages channels on `/alerts`, a viewer reads — spec 038 |
 | S8-3 | SAP rule pack (`sap.*`): DATS dates, ALPHA keys, currency and unit references, client consistency, data-dictionary foreign keys (ADR-0014) | S | the pack fires on an anonymised sample and is silent on clean data |
 | S8-4 | European rule packs: postcodes, VAT per country, national IDs where lawful; code lists (checks 11, 21, 23) | S | each pack has its fault and clean tests |
 | S8-5 | Release 0.2: changelog, tag, product page | M | `v0.2.0` from `main` after gate G3 |

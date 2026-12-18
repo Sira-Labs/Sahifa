@@ -2,6 +2,10 @@
 // becomes an ApiError carrying the API's `detail` as its message. Every request carries the
 // CSRF header and the session cookie; a 401 sends the user to /login (spec 006).
 import type {
+  AlertChannel,
+  AlertChannelCreate,
+  AlertDelivery,
+  AlertDeliveryFilters,
   Asset,
   AssetDetail,
   AuditEntry,
@@ -402,4 +406,16 @@ export const api = {
   revokeInvitation: (id: string) => apiSend<void>("DELETE", `/api/invitations/${enc(id)}`),
   lookupInvitation: (token: string) => apiSend<InvitationLookup>("POST", "/api/invitations/lookup", { token }),
   acceptInvitation: (token: string) => apiSend<InvitationAccepted>("POST", "/api/invitations/accept", { token }),
+
+  // Alerts (spec 035 API, spec 038 console). Channels are an admin's; deliveries a viewer's.
+  listAlertChannels: (workspaceId?: string) =>
+    apiGet<{ items: AlertChannel[] }>(`/api/alerts/channels${query({ workspace_id: workspaceId })}`),
+  createAlertChannel: (body: AlertChannelCreate) => apiSend<AlertChannel>("POST", "/api/alerts/channels", body),
+  setAlertChannelEnabled: (id: string, enabled: boolean) =>
+    apiSend<AlertChannel>("PATCH", `/api/alerts/channels/${enc(id)}`, { enabled }),
+  deleteAlertChannel: (id: string) => apiSend<void>("DELETE", `/api/alerts/channels/${enc(id)}`),
+  listAlertDeliveries: (filters: AlertDeliveryFilters = {}) =>
+    apiGet<{ items: AlertDelivery[] }>(
+      `/api/alerts/deliveries${query({ channel_id: filters.channel_id, status_filter: filters.status_filter })}`,
+    ),
 };
