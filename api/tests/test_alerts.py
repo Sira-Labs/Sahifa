@@ -21,17 +21,19 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 from sahifa_core.synth import write_shop
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
 
 from sahifa import main
-from sahifa.db import Database
+from sahifa.db import WORKSPACES, Database
 from sahifa.db.migrate import upgrade
-from sahifa.db.models import Connection, Scan
+from sahifa.db.models import AlertChannel, AlertDelivery, Connection, Scan
 from sahifa.services import alerts
 from sahifa.services.alerts import deliver_pending, queue_alerts
 from sahifa.settings import Settings
 
 from .conftest import DB_URL, needs_db, owner_engine
+from .tenancy import make_workspace
 from .test_checks import connect, scan, sql
 
 pytestmark = needs_db
@@ -76,6 +78,17 @@ def count_deliveries(owner: Engine, channel: str, event: str | None = None) -> i
             c=channel,
             e=event,
         )
+    return int(rows[0][0])
+
+
+def findings_rows(owner: Engine, connection: str) -> int:
+    """How many findings rows the connection's checks have (one per check ever opened)."""
+    rows = sql(
+        owner,
+        "SELECT count(*) FROM findings WHERE check_id IN"
+        " (SELECT k.id FROM checks k JOIN assets a ON a.id = k.asset_id WHERE a.connection_id = :c)",
+        c=connection,
+    )
     return int(rows[0][0])
 
 
@@ -177,14 +190,16 @@ async def test_scan_alerts_once_per_change(
         assert len(items) == findings and {d["status"] for d in items} == {"sent"}
         assert all(d["attempts"] == 1 and d["sent_at"] for d in items)
 
-        # Fixed: the finding resolves itself; resolving is no alert.
+        # Fixed: the finding resolves itself; resolving is no alert. (The new VAT spelling opens
+        # other findings of the semantic check, each with its own alert: the opened count follows
+        # the findings rows the connection has, not the count of the first scan.)
         invoices = tmp_path / "shop" / "invoices.csv"
         original = tmp_path / "shop" / "invoices.orig.csv"
         shutil.copy(invoices, original)
         assert set_vat_ids(invoices, "DE12345", "DE123456789") == 4
         third = await scan(client, cid)
         assert VAT not in {f["check_id"] for f in third["findings"]}
-        assert count_deliveries(owner, channel["id"], "finding_opened") == findings
+        assert count_deliveries(owner, channel["id"], "finding_opened") == findings_rows(owner, cid)
         assert count_deliveries(owner, channel["id"], "finding_reopened") == 0
 
         # Broken again: the same finding reopens, and that is one new alert.
@@ -313,10 +328,14 @@ async def test_score_drop_queues_one_alert_beyond_the_interval(owner: Engine) ->
 
 
 def alert_world(
-    owner: Engine, *, kind: str = "webhook", secret_ref: str | None = "SAHIFA_ALERT_TEST_SECRET"
+    owner: Engine,
+    workspace: str | None = None,
+    *,
+    kind: str = "webhook",
+    secret_ref: str | None = "SAHIFA_ALERT_TEST_SECRET",
 ) -> dict[str, str]:
     """A channel, connection, scan and one pending delivery, written directly."""
-    workspace = default_workspace(owner)
+    workspace = workspace or default_workspace(owner)
     ids = {name: str(uuid.uuid4()) for name in ("channel", "connection", "scan", "delivery")}
     target = "https://hooks.example.org/sahifa" if kind == "webhook" else "ops@example.org"
     payload = {
@@ -525,3 +544,30 @@ async def test_channel_routes_validate_and_are_audited(
         )
     ]
     assert actions == ["alert_channel.created", "alert_channel.updated", "alert_channel.deleted"]
+
+
+async def test_alert_tables_are_scoped_by_workspace(owner: Engine) -> None:
+    """Row-level security of spec 035: a request session sees its workspaces' channels and
+    deliveries only; the two tables are not among the twelve of tests/tenancy.TABLES, so their
+    scope is asserted here."""
+    a, b = make_workspace(owner), make_workspace(owner)
+    worlds = {ws: alert_world(owner, ws) for ws in (a, b)}
+    db = Database(DB_URL)
+    try:
+        async with db.sessions() as s:
+            s.info[WORKSPACES] = (uuid.UUID(a),)
+            channels = set((await s.scalars(select(AlertChannel.id))).all())
+            deliveries = set((await s.scalars(select(AlertDelivery.id))).all())
+        assert channels == {uuid.UUID(worlds[a]["channel"])}
+        assert deliveries == {uuid.UUID(worlds[a]["delivery"])}
+        # With both workspaces in scope a session sees both: the filter, not an empty table.
+        async with db.sessions() as s:
+            s.info[WORKSPACES] = (uuid.UUID(a), uuid.UUID(b))
+            assert len((await s.scalars(select(AlertChannel.id))).all()) == 2
+            assert len((await s.scalars(select(AlertDelivery.id))).all()) == 2
+    finally:
+        await db.dispose()
+        for ws in (a, b):
+            sql(owner, "DELETE FROM findings WHERE workspace_id = :w", w=ws)
+            sql(owner, "DELETE FROM connections WHERE workspace_id = :w", w=ws)
+            sql(owner, "DELETE FROM workspaces WHERE id = :w", w=ws)

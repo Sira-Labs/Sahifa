@@ -265,6 +265,8 @@ OPS: tuple[Op, ...] = (
         204,
         lambda w: (f"/api/alerts/channels/{w.fresh()['channel']}", {}),
     ),
+    # Filtered to one channel: the list can hold thousands of rows, and the scope of these
+    # tables is asserted directly in tests/test_alerts.py (test_alert_tables_are_scoped).
     Op(
         "GET",
         "/api/alerts/deliveries",
@@ -274,6 +276,7 @@ OPS: tuple[Op, ...] = (
         lambda w: ("/api/alerts/deliveries", {"params": {"channel_id": w.tree["channel"]}}),
         listed=lambda w: w.tree["delivery"],
         foreign=lambda w: w.other["delivery"],
+        rls=False,
     ),
     # Scans
     Op(

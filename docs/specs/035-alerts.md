@@ -182,7 +182,8 @@ Unit (`api/tests/test_alerts_unit.py`): `test_email_targets`, `test_webhook_targ
 Integration (`api/tests/test_alerts.py`, needs `SAHIFA_TEST_DATABASE_URL`):
 `test_scan_alerts_once_per_change`, `test_score_drop_queues_one_alert_beyond_the_interval`,
 `test_failed_delivery_is_retried_then_failed`, `test_webhook_delivery_is_signed_and_marked_sent`,
-`test_channel_routes_validate_and_are_audited`. `api/tests/test_matrix.py` has the five routes
+`test_channel_routes_validate_and_are_audited`, `test_alert_tables_are_scoped_by_workspace`.
+`api/tests/test_matrix.py` has the five routes
 (`GET`/`POST /api/alerts/channels`, `PATCH`/`DELETE /api/alerts/channels/{channel_id}`,
 `GET /api/alerts/deliveries`); `api/tests/tenancy.py` writes a channel and a delivery per tree.
 
