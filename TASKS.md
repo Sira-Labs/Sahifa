@@ -589,6 +589,16 @@ databases and files, and get in by invitation link; staging serves demos.
 
 ## Maintenance (nightly runs)
 
+- [x] **Flaky `test_benchmark_small_run` at some wall-clock times** (18 Dec, PR #96)
+      - `test_benchmark_small_run` (2 seeds, `test_accuracy.py`) asserted every check detects
+        all its faults; with the real clock as the shop's `now`, `sah.volume_trend` missed one
+        of the two seeds in a CI run at 13:05 UTC and in a local run. The check judges a short
+        day against a conformal interval at a 1 % rate, whose width is the largest past error;
+        the full benchmark (20 seeds) measures 19 of 20 detected (spec 029, catalogue), so the
+        miss is the measured rate, not a regression.
+      - The smoke run now allows that one miss for `sah.volume_trend` only; every rule check
+        and the other baselines still have to detect all faults. Found while the European pack
+        PR's core job was red on it.
 - [x] **CI red on every PR: vulnerable API dependencies and a core test that expired**
       (14 Nov, PR #48, replaces Dependabot PR #46)
       - `pip-audit` failed on certifi, joserfc and opentelemetry-api; `main` itself last ran CI

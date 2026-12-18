@@ -164,7 +164,13 @@ def test_benchmark_small_run() -> None:
     assert set(by_check) == set(CHECKS)
     for m in report.checks:
         assert m.groups >= 2, m
-        assert m.detected == m.groups, f"{m.check} missed {m.groups - m.detected} of {m.groups} fault groups"
+        # Check 29 judges a short day by a conformal interval at a 1 % rate: the full benchmark
+        # (20 seeds) measures 19 of 20 detected (spec 029, catalogue), so with the two seeds of
+        # this smoke run one miss is inside the measured rate. Every other check detects all.
+        allowed = 1 if m.check == "sah.volume_trend" else 0
+        assert m.detected >= m.groups - allowed, (
+            f"{m.check} missed {m.groups - m.detected} of {m.groups} fault groups"
+        )
         assert m.unexpected == 0, m
         if m.kind == "rule":
             assert (m.clean_findings, m.clean_failed_rows) == (0, 0), m
