@@ -18,6 +18,8 @@ import json
 import os
 import re
 import smtplib
+import socket
+import ssl
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -75,15 +77,21 @@ def check_email(target: str) -> str:
 def check_webhook(target: str) -> str:
     """An http(s) URL that is not an internal address literal or localhost.
 
-    Literal IPs outside the global ranges and `localhost` are refused: an alert must not become a
-    way to reach the install's own network. Other host names are not resolved here (the admin sets
-    the webhook); the worker's network decides what they reach.
+    Literal IPs outside the global ranges and `localhost` are refused here; at delivery the
+    host is resolved and refused too unless every address is global (`resolve_public`).
     """
     url = target.strip()
     if not url or _CONTROL.search(url) or len(url) > 2000:
         raise AlertError("target must be one http(s) URL")
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+    except ValueError as e:
+        # A malformed authority such as `https://[::1` (no closing bracket) or a port over 65535.
+        raise AlertError("target must be one http(s) URL") from e
     if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise AlertError("target must be one http(s) URL")
+    if port is not None and not 1 <= port <= 65535:
         raise AlertError("target must be one http(s) URL")
     if parts.username is not None or parts.password is not None:
         raise AlertError("a webhook URL must not carry a user name or password")
@@ -357,17 +365,60 @@ def _send_email(settings: Settings, target: str, subject: str, text: str) -> Non
     message.set_content(text)
     with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=settings.smtp_timeout_s) as smtp:
         if settings.smtp_starttls:
-            smtp.starttls()
+            # A context that verifies the certificate and the host name: without one, Python's
+            # starttls() sends the credentials and the alert over an unauthenticated channel.
+            smtp.starttls(context=ssl.create_default_context())
         if settings.smtp_user:
             secret = settings.smtp_password.get_secret_value() if settings.smtp_password else ""
             smtp.login(settings.smtp_user, secret)
         smtp.send_message(message)
 
 
+def resolve_public(host: str, port: int) -> list[str]:
+    """The addresses a webhook host resolves to; refused unless every one is global.
+
+    Loopback, private, link-local, multicast and reserved answers are refused, so a host name an
+    admin points at the install's own network cannot be used to reach it."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as e:
+        raise AlertSendError(f"the webhook host {host} did not resolve") from e
+    addresses: list[str] = []
+    for info in infos:
+        raw = str(info[4][0]).split("%")[0]
+        if not ipaddress.ip_address(raw).is_global:
+            raise AlertSendError(f"the webhook host {host} resolves to a private or reserved address")
+        addresses.append(raw)
+    if not addresses:
+        raise AlertSendError(f"the webhook host {host} did not resolve")
+    return addresses
+
+
 async def _post_webhook(url: str, headers: dict[str, str], body: bytes, timeout_s: float) -> None:
-    """POST the JSON body to the channel's URL; any answer outside 2xx is a failed delivery."""
-    async with httpx.AsyncClient(timeout=timeout_s) as client:
-        response = await client.post(url, content=body, headers=headers)
+    """POST the JSON body to the channel's URL; any answer outside 2xx is a failed delivery.
+
+    The host is resolved first and every address must be global; the request then goes to a
+    resolved address itself, with the name in the `Host` header and in TLS's SNI (and host name
+    verification), so a second DNS answer cannot move the destination between check and POST."""
+    try:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").rstrip(".")
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError as e:
+        raise AlertSendError("the webhook target is not a valid http(s) URL") from e
+    if parts.scheme not in ("http", "https") or not host:
+        raise AlertSendError("the webhook target is not a valid http(s) URL")
+    addresses = await anyio.to_thread.run_sync(resolve_public, host, port)
+    address = addresses[0]
+    pinned_host = f"[{address}]" if ":" in address else address
+    default_port = 443 if parts.scheme == "https" else 80
+    pinned = f"{parts.scheme}://{pinned_host}:{port}{parts.path or '/'}"
+    if parts.query:
+        pinned += f"?{parts.query}"
+    send_headers = {**headers, "Host": host if port == default_port else f"{host}:{port}"}
+    extensions = {"sni_hostname": host} if parts.scheme == "https" else {}
+    async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=False, trust_env=False) as client:
+        response = await client.post(pinned, content=body, headers=send_headers, extensions=extensions)
     if not 200 <= response.status_code < 300:
         raise AlertSendError(f"the webhook answered HTTP {response.status_code}")
 
@@ -400,8 +451,9 @@ async def deliver_pending(
     """Send the pending alerts that are due, each row locked while it is sent.
 
     A failed attempt is retried after `alert_retry_minutes`; after `alert_attempts` the delivery
-    is marked failed with the last error. An alert whose channel was deleted meanwhile is marked
-    failed instead of retried for ever."""
+    is marked failed with the last error. A row whose channel was switched off or deleted is
+    marked failed instead of sent; a pending row already at the attempt limit (the setting was
+    lowered) is marked failed without another try."""
     now = now or datetime.now(UTC)
     run = DeliveryRun()
     retry_after = timedelta(minutes=settings.alert_retry_minutes)
@@ -411,7 +463,6 @@ async def deliver_pending(
                 select(AlertDelivery)
                 .where(
                     AlertDelivery.status == "pending",
-                    AlertDelivery.attempts < settings.alert_attempts,
                     or_(
                         AlertDelivery.last_attempt_at.is_(None),
                         AlertDelivery.last_attempt_at <= now - retry_after,
@@ -423,14 +474,24 @@ async def deliver_pending(
             )
         )
         for delivery in due:
+            if delivery.attempts >= settings.alert_attempts:
+                delivery.status = "failed"
+                delivery.error = delivery.error or "the attempt limit was lowered; not tried again"
+                run.gave_up += 1
+                continue
             channel = await db.get(AlertChannel, delivery.channel_id)
-            delivery.attempts += 1
-            delivery.last_attempt_at = now
             if channel is None:
                 delivery.status = "failed"
                 delivery.error = "the alert channel no longer exists"
                 run.gave_up += 1
                 continue
+            if not channel.enabled:
+                delivery.status = "failed"
+                delivery.error = "the alert channel is disabled"
+                run.gave_up += 1
+                continue
+            delivery.attempts += 1
+            delivery.last_attempt_at = now
             try:
                 await send(settings, channel, delivery)
             except Exception as e:

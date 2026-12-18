@@ -332,12 +332,13 @@ def alert_world(
     workspace: str | None = None,
     *,
     kind: str = "webhook",
+    target: str | None = None,
     secret_ref: str | None = "SAHIFA_ALERT_TEST_SECRET",
 ) -> dict[str, str]:
     """A channel, connection, scan and one pending delivery, written directly."""
     workspace = workspace or default_workspace(owner)
     ids = {name: str(uuid.uuid4()) for name in ("channel", "connection", "scan", "delivery")}
-    target = "https://hooks.example.org/sahifa" if kind == "webhook" else "ops@example.org"
+    target = target or ("https://hooks.example.org/sahifa" if kind == "webhook" else "ops@example.org")
     payload = {
         "event": "finding_opened",
         "connection": {"id": ids["connection"], "name": "shop", "kind": "duckdb"},
@@ -571,3 +572,67 @@ async def test_alert_tables_are_scoped_by_workspace(owner: Engine) -> None:
             sql(owner, "DELETE FROM findings WHERE workspace_id = :w", w=ws)
             sql(owner, "DELETE FROM connections WHERE workspace_id = :w", w=ws)
             sql(owner, "DELETE FROM workspaces WHERE id = :w", w=ws)
+
+
+async def test_pending_delivery_of_a_disabled_channel_or_past_the_limit_is_failed(
+    owner: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = Settings(database_url=DB_URL, data_dir=tmp_path, commit="test", alert_attempts=2)
+    disabled = alert_world(owner, target="https://hooks.example.org/off")
+    lowered = alert_world(owner, target="https://hooks.example.org/limit")
+    t0 = datetime(2026, 12, 18, 12, 0, tzinfo=UTC)
+    try:
+        sql(owner, "UPDATE alert_channels SET enabled = false WHERE id = :c", c=disabled["channel"])
+        sql(
+            owner,
+            "UPDATE alert_deliveries SET attempts = 2, last_attempt_at = :t WHERE id = :d",
+            t=t0 - timedelta(minutes=10),
+            d=lowered["delivery"],
+        )
+        sent: list[str] = []
+
+        async def ok(url: str, headers: dict[str, str], body: bytes, timeout_s: float) -> None:
+            sent.append(url)
+
+        monkeypatch.setenv("SAHIFA_ALERT_TEST_SECRET", "s3cret-value")
+        monkeypatch.setattr(alerts, "_post_webhook", ok)
+        db = Database(DB_URL)
+        try:
+            run = await deliver_pending(db.system, settings, now=t0)
+        finally:
+            await db.dispose()
+        assert sent == []
+        assert (run.sent, run.failed, run.gave_up) == (0, 0, 2)
+        off = sql(
+            owner,
+            "SELECT status, error, attempts FROM alert_deliveries WHERE id = :d",
+            d=disabled["delivery"],
+        )[0]
+        assert off[0] == "failed" and "disabled" in off[1] and off[2] == 0
+        lim = sql(
+            owner,
+            "SELECT status, error, attempts FROM alert_deliveries WHERE id = :d",
+            d=lowered["delivery"],
+        )[0]
+        assert lim[0] == "failed" and "limit" in lim[1] and lim[2] == 2
+    finally:
+        drop_alert_world(owner, disabled)
+        drop_alert_world(owner, lowered)
+
+
+async def test_deliveries_list_filters_by_channel(client: AsyncClient, owner: Engine) -> None:
+    first = alert_world(owner, target="https://hooks.example.org/first")
+    second = alert_world(owner, target="https://hooks.example.org/second")
+    try:
+        only_first = await client.get("/api/alerts/deliveries", params={"channel_id": first["channel"]})
+        assert only_first.status_code == 200
+        assert [d["id"] for d in only_first.json()["items"]] == [first["delivery"]]
+        only_second = await client.get("/api/alerts/deliveries", params={"channel_id": second["channel"]})
+        assert [d["id"] for d in only_second.json()["items"]] == [second["delivery"]]
+        everything = await client.get("/api/alerts/deliveries")
+        assert everything.status_code == 200
+        ids = {d["id"] for d in everything.json()["items"]}
+        assert {first["delivery"], second["delivery"]} <= ids
+    finally:
+        drop_alert_world(owner, first)
+        drop_alert_world(owner, second)

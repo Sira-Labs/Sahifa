@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import ssl
 import uuid
 from typing import Any
 
@@ -84,6 +85,8 @@ def test_webhook_targets() -> None:
         "http://192.168.1.10/x",
         "http://169.254.169.254/latest/meta-data",
         "http://[::1]/x",
+        "https://[::1",
+        "https://hooks.example.org:99999/x",
         "https://hooks.example.org/x\r\nX-Evil: 1",
     ):
         with pytest.raises(AlertError):
@@ -248,12 +251,87 @@ def test_webhook_body_is_stable_json_and_the_signature_covers_it(monkeypatch: py
 # --- Email through SMTP -------------------------------------------------------------------
 
 
+def _addr(ip: str, port: int) -> tuple[Any, ...]:
+    family = 10 if ":" in ip else 2  # AF_INET6 / AF_INET
+    return (family, 1, 6, "", (ip, port))
+
+
+def test_resolve_public_refuses_any_non_global_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(alerts.socket, "getaddrinfo", lambda *a, **k: [_addr("93.184.216.34", 443)])
+    assert alerts.resolve_public("hooks.example.org", 443) == ["93.184.216.34"]
+    # One private answer among global ones is enough to refuse the host.
+    monkeypatch.setattr(
+        alerts.socket,
+        "getaddrinfo",
+        lambda *a, **k: [_addr("93.184.216.34", 443), _addr("10.0.0.5", 443)],
+    )
+    with pytest.raises(AlertSendError, match="private or reserved"):
+        alerts.resolve_public("hooks.example.org", 443)
+    for ip in ("127.0.0.1", "192.168.1.1", "169.254.169.254", "::1"):
+        monkeypatch.setattr(alerts.socket, "getaddrinfo", lambda *a, _ip=ip, **k: [_addr(_ip, 443)])
+        with pytest.raises(AlertSendError, match="private or reserved"):
+            alerts.resolve_public("hooks.example.org", 443)
+
+    def broken(*args: object, **kwargs: object) -> list[Any]:
+        raise alerts.socket.gaierror("name not known")
+
+    monkeypatch.setattr(alerts.socket, "getaddrinfo", broken)
+    with pytest.raises(AlertSendError, match="did not resolve"):
+        alerts.resolve_public("hooks.example.org", 443)
+
+
+async def test_post_webhook_pins_the_resolved_address_and_keeps_the_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    class FakeResponse:
+        status_code = 204
+
+    class FakeClient:
+        def __init__(self, timeout: float, **kwargs: Any) -> None:
+            seen["client"] = kwargs
+
+        async def __aenter__(self) -> FakeClient:
+            return self
+
+        async def __aexit__(self, *exc: object) -> None:
+            return None
+
+        async def post(
+            self,
+            url: str,
+            content: bytes,
+            headers: dict[str, str],
+            extensions: dict[str, Any] | None = None,
+        ) -> FakeResponse:
+            seen["url"], seen["headers"], seen["extensions"] = url, headers, extensions
+            return FakeResponse()
+
+    monkeypatch.setattr(alerts, "resolve_public", lambda host, port: ["93.184.216.34"])
+    monkeypatch.setattr(alerts.httpx, "AsyncClient", FakeClient)
+    await alerts._post_webhook(
+        "https://hooks.example.org/sahifa?x=1", {"X-Sahifa-Event": "finding_opened"}, b"{}", 5.0
+    )
+    # The socket goes to the address that was checked, not to the name a second lookup might
+    # answer; Host and TLS SNI carry the name so virtual hosting and certificate checks work.
+    assert seen["url"] == "https://93.184.216.34:443/sahifa?x=1"
+    assert seen["headers"]["Host"] == "hooks.example.org"
+    assert seen["extensions"] == {"sni_hostname": "hooks.example.org"}
+    assert seen["client"] == {"follow_redirects": False, "trust_env": False}
+
+    await alerts._post_webhook("http://hooks.example.org:8080/x", {}, b"{}", 5.0)
+    assert seen["url"] == "http://93.184.216.34:8080/x"
+    assert seen["headers"]["Host"] == "hooks.example.org:8080"
+    assert seen["extensions"] == {}
+
+
 async def test_post_webhook_treats_any_non_2xx_answer_as_a_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     class FakeResponse:
         status_code = 500
 
     class FakeClient:
-        def __init__(self, timeout: float) -> None:
+        def __init__(self, timeout: float, **kwargs: Any) -> None:
             self.timeout = timeout
 
         async def __aenter__(self) -> FakeClient:
@@ -262,11 +340,19 @@ async def test_post_webhook_treats_any_non_2xx_answer_as_a_failure(monkeypatch: 
         async def __aexit__(self, *exc: object) -> None:
             return None
 
-        async def post(self, url: str, content: bytes, headers: dict[str, str]) -> FakeResponse:
+        async def post(
+            self,
+            url: str,
+            content: bytes,
+            headers: dict[str, str],
+            extensions: dict[str, Any] | None = None,
+        ) -> FakeResponse:
+            assert url == "https://93.184.216.34:443/x"
             assert content == b"{}"
             assert headers["X-Sahifa-Event"] == "finding_opened"
             return FakeResponse()
 
+    monkeypatch.setattr(alerts, "resolve_public", lambda host, port: ["93.184.216.34"])
     monkeypatch.setattr(alerts.httpx, "AsyncClient", FakeClient)
     with pytest.raises(AlertSendError, match="HTTP 500"):
         await alerts._post_webhook(
@@ -294,8 +380,8 @@ def test_email_is_sent_through_the_configured_smtp_server(monkeypatch: pytest.Mo
         def __exit__(self, *exc: object) -> None:
             sent["closed"] = True
 
-        def starttls(self) -> None:
-            sent["tls"] = True
+        def starttls(self, context: Any = None) -> None:
+            sent["tls"] = context
 
         def login(self, user: str, password: str) -> None:
             sent["login"] = (user, password)
@@ -314,7 +400,10 @@ def test_email_is_sent_through_the_configured_smtp_server(monkeypatch: pytest.Mo
     )
     alerts._send_email(settings, "ops@example.org", "Sahifa: new finding on shop", "Body text")
     assert sent["server"] == ("mail.example.org", 2525, 7)
-    assert sent["tls"] is True and sent["closed"] is True
+    context = sent["tls"]
+    assert isinstance(context, ssl.SSLContext)
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname is True
+    assert sent["closed"] is True
     assert sent["login"] == ("sahifa", "not-a-real-password")
     message = sent["message"]
     assert message["To"] == "ops@example.org"

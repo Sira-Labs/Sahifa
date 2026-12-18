@@ -118,11 +118,15 @@ is success; anything else (or a timeout) is a failed attempt.
 ## Behaviour
 
 1. **Targets.** An email target is one plain address (no control characters, no second
-   recipient). A webhook target is an `http` or `https` URL without a user name or password; its
+   recipient). A webhook target is an `http` or `https` URL without a user name or password; a
+   malformed URL (a missing bracket, a port over 65535) is refused like any other bad target. Its
    host is not `localhost`/`*.localhost` and not an IP literal outside the global ranges
-   (loopback, private, link-local, reserved, multicast). Host names are not resolved when saved.
-   A `secret_ref` must start with `SAHIFA_ALERT_` and be set in the environment. An email channel
-   with a `secret_ref` is refused.
+   (loopback, private, link-local, reserved, multicast). A host name is resolved again before
+   every POST: every address it answers with must be global, and the request goes to that
+   checked address itself (the `Host` header and TLS's SNI and host name verification carry the
+   name), so a second DNS answer cannot change the destination. A `secret_ref` must start with
+   `SAHIFA_ALERT_` and be set in the environment. An email channel with a `secret_ref` is
+   refused.
 2. **What triggers an alert.** After a scan persists its findings (in the same transaction as the
    findings and scores):
    - a finding that **opened** in this scan (`finding_opened`, dedupe key
@@ -137,17 +141,22 @@ is success; anything else (or a timeout) is a failed attempt.
 3. **One per change, one per channel.** For every change and every enabled channel of the
    workspace one `alert_deliveries` row is inserted; the unique (`channel_id`, `dedupe_key`)
    constraint makes writing the same change again a no-op. A disabled channel gets no rows; a
-   channel added later gets no rows for changes before it existed.
+   channel added later gets no rows for changes before it existed. A channel switched off while
+   alerts are still pending stops them: the next delivery run marks those rows failed instead of
+   sending them.
 4. **Delivery.** The worker runs `deliver_alerts` every minute (inline mode: the API starts the
    same loop at the start of each minute). It takes up to 20 `pending` deliveries that are due
-   (`attempts < SAHIFA_ALERT_ATTEMPTS`, never tried or last tried at least
-   `SAHIFA_ALERT_RETRY_MINUTES` ago), locks them (`SKIP LOCKED`) and sends each:
+   (never tried or last tried at least `SAHIFA_ALERT_RETRY_MINUTES` ago), locks them
+   (`SKIP LOCKED`) and sends each:
    - email: plain-text message through SMTP, `Auto-Submitted: auto-generated`, subject
-     `Sahifa: new finding on <connection>`, `… finding returned on …` or `… score drop on …`;
+     `Sahifa: new finding on <connection>`, `… finding returned on …` or `… score drop on …`.
+     STARTTLS verifies the server's certificate and host name (`ssl.create_default_context()`).
    - webhook: as in Interface.
    A success sets `status = sent`, `sent_at`, clears `error`. A failure increments `attempts`,
    records `error` (at most 500 characters) and keeps the row `pending` until the last attempt,
-   which sets `status = failed`. A delivery whose channel disappeared meanwhile is marked failed.
+   which sets `status = failed`. A row whose channel disappeared or is disabled is marked failed
+   without being sent, and so is a pending row already at the attempt limit when an operator
+   lowers `SAHIFA_ALERT_ATTEMPTS`; neither counts as an attempt.
 5. **Visibility.** A channel or delivery of another workspace is not visible (404 / not listed).
    Deleting a workspace or a channel deletes its deliveries.
 
@@ -176,13 +185,17 @@ Unit (`api/tests/test_alerts_unit.py`): `test_email_targets`, `test_webhook_targ
 `test_changes_of_reopen_has_its_own_key_and_no_drop_no_score_alert`,
 `test_email_text_holds_the_same_facts_and_no_examples`,
 `test_webhook_body_is_stable_json_and_the_signature_covers_it`,
+`test_resolve_public_refuses_any_non_global_answer`,
+`test_post_webhook_pins_the_resolved_address_and_keeps_the_name`,
 `test_post_webhook_treats_any_non_2xx_answer_as_a_failure`,
 `test_email_needs_a_configured_server`, `test_email_is_sent_through_the_configured_smtp_server`.
 
 Integration (`api/tests/test_alerts.py`, needs `SAHIFA_TEST_DATABASE_URL`):
 `test_scan_alerts_once_per_change`, `test_score_drop_queues_one_alert_beyond_the_interval`,
 `test_failed_delivery_is_retried_then_failed`, `test_webhook_delivery_is_signed_and_marked_sent`,
-`test_channel_routes_validate_and_are_audited`, `test_alert_tables_are_scoped_by_workspace`.
+`test_channel_routes_validate_and_are_audited`, `test_alert_tables_are_scoped_by_workspace`,
+`test_pending_delivery_of_a_disabled_channel_or_past_the_limit_is_failed`,
+`test_deliveries_list_filters_by_channel`.
 `api/tests/test_matrix.py` has the five routes
 (`GET`/`POST /api/alerts/channels`, `PATCH`/`DELETE /api/alerts/channels/{channel_id}`,
 `GET /api/alerts/deliveries`); `api/tests/tenancy.py` writes a channel and a delivery per tree.
@@ -192,10 +205,10 @@ Integration (`api/tests/test_alerts.py`, needs `SAHIFA_TEST_DATABASE_URL`):
 - A web page for channels and deliveries: the next sprint's web work (S8-2b); today the routes and
   the JSON payload are the surface.
 - Per-channel event filters, a daily digest or quiet hours: later, when alerts have users.
-- Resolving DNS names to refuse private addresses at delivery time: hardening follow-up; literal
-  internal addresses and `localhost` are refused now.
 - Email delivery by a mail server other than SMTP with STARTTLS and login, and bounce handling.
 - Moving a connection's alert deliveries with it: deliveries stay in the workspace they were
   queued in.
 - An alert for a finding that came back when a mute ended (`unmuted`): spec 009 treats that as the
   same open finding, not a new change.
+- An egress allow-list or network policy for webhook destinations: a deployment control that
+  supplements the code's name resolution and global-address check, not a replacement.

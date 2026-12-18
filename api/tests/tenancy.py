@@ -113,8 +113,8 @@ def make_tree(owner: Engine, workspace_id: str, *, scan_status: str = "succeeded
         " '{\"null_share\": 0.1}'::jsonb)",
         "INSERT INTO alert_channels (id, workspace_id, kind, target, created_by)"
         " VALUES (:channel, :ws, 'email', :alert_target, 'test')",
-        "INSERT INTO alert_deliveries (id, channel_id, scan_id, event, dedupe_key, payload)"
-        " VALUES (:delivery, :channel, :scan, 'finding_opened', :alert_key, '{}'::jsonb)",
+        "INSERT INTO alert_deliveries (id, channel_id, scan_id, event, dedupe_key, payload, status)"
+        " VALUES (:delivery, :channel, :scan, 'finding_opened', :alert_key, '{}'::jsonb, 'failed')",
     )
     with owner.connect() as conn:
         for statement in statements:

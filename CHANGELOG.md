@@ -13,7 +13,9 @@ All notable changes to this project are documented here. The format follows
   the store's score below the previous score and outside the new 95 % interval, every enabled
   channel gets one alert for that change — not one per scan, and nothing when a finding merely
   recurs. A webhook is a JSON `POST` signed with `X-Sahifa-Signature` (HMAC-SHA256, secret in a
-  `SAHIFA_ALERT_*` variable); emails go through `SAHIFA_SMTP_*`. A failed delivery is retried
+  `SAHIFA_ALERT_*` variable); its host is resolved before every POST and only global addresses
+  are sent to (the request goes to that address, the name stays in `Host` and TLS SNI). Emails go
+  through `SAHIFA_SMTP_*`. A failed delivery is retried
   after `SAHIFA_ALERT_RETRY_MINUTES` and marked failed after `SAHIFA_ALERT_ATTEMPTS`. Payloads
   carry the finding's summary, severity and check and the scores, never a value from the data.
 - **Custom rules** (spec 034, ADR-0018). Write a rule of your own for a table: the condition

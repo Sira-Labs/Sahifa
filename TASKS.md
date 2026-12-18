@@ -513,10 +513,15 @@ databases and files, and get in by invitation link; staging serves demos.
       - Delivery is its own job (`deliver_alerts`, every minute, or the inline loop in the API);
         failed attempts retry after `SAHIFA_ALERT_RETRY_MINUTES`, up to `SAHIFA_ALERT_ATTEMPTS`.
       - A webhook's signing secret stays in a `SAHIFA_ALERT_*` variable the channel names, like a
-        connection's; literal private/loopback addresses and `localhost` are refused at save
-        (host names are not resolved).
-      - Email goes through `SAHIFA_SMTP_*` (STARTTLS, optional login). An install without SMTP
-        still delivers webhooks; an email delivery says why it failed.
+        connection's; literal private/loopback addresses and `localhost` are refused at save.
+        At delivery the host is resolved again and every answer must be global, and the POST goes
+        to that checked address (Host header, TLS SNI and host name verification), so a second
+        DNS answer cannot move the destination (review).
+      - Email goes through `SAHIFA_SMTP_*` (STARTTLS with a verifying context, optional login). An
+        install without SMTP still delivers webhooks; an email delivery says why it failed.
+      - A channel switched off after alerts were queued does not send them: the next delivery run
+        marks those pending rows failed (review); a pending row already at `SAHIFA_ALERT_ATTEMPTS`
+        when the setting is lowered is failed too. A malformed webhook URL is a 422, not a 500.
       - Channels and deliveries are API-only this sprint; a web page follows as S8-2b. No alert
         for a finding that merely recurs, resolves, or returns when a mute ends.
       - A moved connection keeps its earlier deliveries in the workspace they were queued in.
