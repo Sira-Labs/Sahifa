@@ -150,6 +150,11 @@ All notable changes to this project are documented here. The format follows
   fixed day with one date 40 days ahead; scans ran on the real clock, so from 12 November the
   "dates in the future" test found nothing. `ScanOptions.now` sets the time a scan measures
   against, and the tests pin it.
+- **The accuracy benchmark's test no longer depends on the hour it runs.** The bench shop's
+  days and weekdays move with the clock, and the short-day fault of its drift twin was found
+  on some calendars and missed on others, so the small benchmark test failed at some hours on
+  `main`. `run_benchmark(now=...)` pins the clock as `ScanOptions.now` does, and the test uses
+  the day the benchmark was measured on.
 - The compose bundle's web container started only with `SAHIFA_DOMAIN` set; without a domain
   Caddy got an empty site address and exited. Found by the new quick-start CI job.
 - Two admins inviting the same address at once no longer make one of them fail, and cleanup

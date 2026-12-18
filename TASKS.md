@@ -565,6 +565,9 @@ databases and files, and get in by invitation link; staging serves demos.
       - The pack has `pack = "sap"`: the accuracy benchmark and `test_checks.py` cover the
         generic pack; `test_sap_pack.py` covers the anonymous SAP sample (`sap_sample.py`) and
         `test_postgres.py` runs the same sample on Postgres.
+      - `run_benchmark` takes `now`: the short-day drift fault depended on the real clock (the
+        shop's weekdays move with it) and `test_benchmark_small_run` was red at some hours on
+        `main`; the test now pins `now` to 2026-10-07 12:00 UTC.
 
 ## Maintenance (nightly runs)
 

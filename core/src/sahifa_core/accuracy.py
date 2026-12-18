@@ -126,24 +126,27 @@ def run_benchmark(
     rows: int = 5000,
     sample_rows: int = 500,
     progress: Callable[[str], None] | None = None,
+    now: datetime | None = None,
 ) -> AccuracyReport:
-    """Run the benchmark; raises `UsageError` on bad options."""
+    """Run the benchmark; raises `UsageError` on bad options. `now` is the moment the shops are
+    written for and scanned at (the clock when unset): the days and weekdays of the shop move
+    with it, so a test pins it as the conftest fixtures do."""
     validate(seeds, rows, sample_rows)
     say = progress or (lambda _m: None)
-    now = datetime.now(UTC).replace(microsecond=0)
+    at = (now or datetime.now(UTC)).replace(microsecond=0)
     acc = {t: CheckAccuracy(t, BY_TYPE[t].kind) for t in CHECKS}
-    report = AccuracyReport(seeds, rows, sample_rows, now.isoformat())
-    full = ScanOptions(sample_rows=0)
+    report = AccuracyReport(seeds, rows, sample_rows, at.isoformat())
+    full = ScanOptions(sample_rows=0, now=at)
     with tempfile.TemporaryDirectory(prefix="sahifa-accuracy-") as tmp:
         base = Path(tmp)
         for seed in range(1, seeds + 1):
-            faulty = shop_tables(rows=rows, seed=seed, now=now)
-            drift = shop_tables(drift=True, rows=rows, seed=seed, now=now)
+            faulty = shop_tables(rows=rows, seed=seed, now=at)
+            drift = shop_tables(drift=True, rows=rows, seed=seed, now=at)
             dirs = {form: base / f"{form}-{seed}" for form in ("faulty", "clean", "drift", "other")}
             faulty.write(dirs["faulty"])
-            shop_tables(clean=True, rows=rows, seed=seed, now=now).write(dirs["clean"])
+            shop_tables(clean=True, rows=rows, seed=seed, now=at).write(dirs["clean"])
             drift.write(dirs["drift"])
-            shop_tables(clean=True, rows=rows, seed=seed + OTHER_SEED, now=now).write(dirs["other"])
+            shop_tables(clean=True, rows=rows, seed=seed + OTHER_SEED, now=at).write(dirs["other"])
 
             a = run_scan(str(dirs["faulty"]), full)
             b = run_scan(str(dirs["clean"]), full)
@@ -152,7 +155,7 @@ def run_benchmark(
             d = run_scan(str(dirs["other"]), full, saved=locked)
             # Each seed draws its own sample: the synthetic faults sit at fixed row positions, so
             # one sample seed for all would always see, or always miss, the same rows.
-            e = run_scan(str(dirs["faulty"]), ScanOptions(sample_rows=sample_rows, seed=seed))
+            e = run_scan(str(dirs["faulty"]), ScanOptions(sample_rows=sample_rows, seed=seed, now=at))
 
             _detection(acc, faulty.faults, _results(a, "rule"))
             _detection(acc, drift.faults, _results(c, "baseline"))

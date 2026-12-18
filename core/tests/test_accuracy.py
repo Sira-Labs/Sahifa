@@ -160,7 +160,11 @@ def test_every_check_has_a_fault() -> None:
 
 
 def test_benchmark_small_run() -> None:
-    report = run_benchmark(seeds=2, rows=MIN_DRIFT_ROWS, sample_rows=300)
+    # Pinned like the conftest shop: the shop's days and their weekdays move with the clock, and
+    # the short-day baseline finds its fault on some calendars and not on others (`now` argument).
+    report = run_benchmark(
+        seeds=2, rows=MIN_DRIFT_ROWS, sample_rows=300, now=datetime(2026, 10, 7, 12, 0, tzinfo=UTC)
+    )
     by_check = report.by_check()
     assert set(by_check) == set(CHECKS)
     for m in report.checks:
