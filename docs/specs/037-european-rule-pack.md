@@ -1,0 +1,152 @@
+# Spec 037 — European rule pack
+
+Sprint 8, story S8-4. Depends on: 003 (checks), 007 (check lifecycle), 036 (the pack mechanism),
+ADR-0019 (European rule pack). Packages: `core/`, `docs/`.
+
+## Goal
+
+The `eu.*` rule pack of ADR-0019: on columns that name a European postcode, a VAT
+identification number or a national identification number, Sahifa checks each value by the
+rules of its country — a postcode by its country's format and range, a VAT number by its
+format and, where the country's number has one, its check digit, a national number by its
+published check digit. Done when the pack fires on an anonymised European sample with the exact
+counts below and is silent on the clean twin (the sprint plan's criterion for S8-4).
+
+## Interface
+
+### The checks
+
+Three rule checks of R2, generated from the profile, evaluated in Python over the grouped
+values, `Check.pack = "eu"`, key `eu.<name>:<asset label>:<column>`. Detection and value rules
+live in `core/src/sahifa_core/europe.py`, the checks in `checks/eu_pack.py`.
+
+- **`eu.postcode`** (validity, a column, severity medium, not personal). Applies to a text
+  column whose name names a postcode (`postcode`, `plz`, `postleitzahl`, `zip`, `postal`, `cp`,
+  `cap`, `psc`, `code_postal`, `codigo_postal`, `postcode_<cc>`, ...) or whose inferred type is
+  `postcode_de`, when the country is named: by the column name (`code_postal` → FR, `plz` →
+  DE, `postcode_pl` → PL, `postcode_de` → DE), else by the asset's country column when its
+  values name one country, else nothing. A postcode's digits alone do not say which country
+  they belong to; without a country named no check is generated. Parameter `{"country": "<CC>"}`
+  with CC in `europe.POSTCODES` (AT, BE, CH, CZ, DE, DK, ES, FI, FR, IT, LU, NL, NO, PL, PT,
+  SE); spaces and dashes are ignored, the value is upper-cased. **Fails:** a non-blank value
+  that is not a postcode of that country — the format and the range of the national operator
+  (DE `01001`–`99998`, NL four digits and two letters, FR five digits or `2A`/`2B` and three,
+  PL five digits with or without the dash, ...). **Explain:** "{k} of {n} values in
+  {asset}.{column} are not a valid {label} ({share})."
+- **`eu.vat_id`** (validity, a column, severity high, personal). Applies to a text column whose
+  inferred type is `eu_vat` or whose name has a VAT word (`vat`, `vat_id`, `ustidnr`, `tva`,
+  `tva_intra`, `btw`, `moms`, `alv`, `iva`, `partita_iva`, `nif`, `nip`, ...) — whole words or
+  prefixes, so `derivative` is not one. Each non-blank value is cleaned of spaces, dots,
+  dashes and slashes, upper-cased, and judged by its two-letter prefix: the format from
+  `semantics.EU_VAT` (28 prefixes, `EL` for Greece and `XI` included) and, where the country's
+  number has a check digit, the check digit (`europe.VAT_CHECK`: AT, BE, DE, DK, ES, FI, FR,
+  IT, LU, PL, PT, SE). The Netherlands is format only: since 2020 a one-person business may
+  hold a number that fails the 11-test (ADR-0019). **Fails:** a non-blank value that is not a
+  valid number of a known prefix. **Evidence rule (`accept`):** the check is kept only when at
+  least four in five of its non-blank values pass; a column whose values mostly fail is not a
+  list of VAT numbers and the check is dropped (the demo shop's `vat_id` is such a column).
+  **Explain:** "{k} of {n} values in {asset}.{column} are not valid VAT identification numbers
+  ({share})."
+- **`eu.national_id`** (validity, a column, severity high, personal). Applies to a text or
+  whole-number column whose name names one of three national identifiers: `de_steuer_id`
+  (German Steuer-ID: 11 digits, first digit not 0, among the first ten digits exactly one
+  appears two or three times, ISO 7064 MOD 11,10 check digit), `nl_bsn` (Dutch BSN: 9 digits,
+  11-test), `be_national_number` (Belgian national number: 11 digits, month 0–12, `97 −
+  first nine digits mod 97` as the last two, with a leading 2 for people born from 2000 on).
+  Parameter `{"kind": "<kind>"}` with kind in `europe.NATIONAL_IDS`. **Fails:** a non-blank
+  value that is not a valid number of that kind. **Evidence rule** as for `eu.vat_id`.
+  **Explain:** "{k} of {n} values in {asset}.{column} are not a valid {label} ({share})."
+
+### Contracts
+
+`contract.PARAMS` holds `eu.postcode: {"country"}` (a key of `europe.POSTCODES`) and
+`eu.national_id: {"kind"}` (a key of `europe.NATIONAL_IDS`); `eu.vat_id` takes none.
+
+### Sample
+
+`europe_sample.write_european_sample(directory, rows=300, seed=7, clean=False)` writes four
+anonymised CSV tables: `customers_de` (id, name, city, country, postcode, vat_id, steuer_id),
+`customers_nl` (id, name, city, country, postcode, vat_id, bsn), `clients_fr` (id, name, city,
+pays, code_postal, tva_intra) and `companies` (id, name, country, vat_id — mixed AT, BE, IT,
+ES, PL, PT, SE, DK, FI, LU). Every value is synthetic.
+
+## Behaviour
+
+1. The generic shop gets no `eu.*` check, and its clean scan still has no finding
+   (`test_the_generic_shop_gets_no_eu_check`, `test_clean_shop_has_no_findings`).
+2. On the sample with its faults the pack finds them all, with these exact counts: two
+   postcodes in `customers_de.postcode` (`1234`, `00000`), one in `customers_nl.postcode`
+   (`12345`), one in `clients_fr.code_postal` (`7500`); two VAT IDs in `customers_de.vat_id`
+   (wrong check digit, `DE12345`), one in `customers_nl.vat_id` (`NL12345678B01`), one in
+   `clients_fr.tva_intra`, one in `companies.vat_id`; one Steuer-ID in
+   `customers_de.steuer_id` and one BSN in `customers_nl.bsn`.
+3. On the clean twin the pack is silent: no finding at all, every pack check evaluated on 300
+   values with no failure.
+4. A finding carries its summary, next step and up to five examples. VAT IDs and national
+   numbers are personal data whatever their inferred type says: their examples are masked
+   (`Check.personal`). A postcode is shown.
+5. A candidate whose values pass fewer than four in five (`europe.KEEP_SHARE`) is dropped
+   from the scan; a check the owner locked stays.
+6. A national number read as a whole number (`INTEGER`) is checked with the digits as stored:
+   an identifier whose leading zero was lost in the load fails, as it would in any join on
+   the value.
+7. The generic checks are not changed: `sah.semantic_format` still validates the format of an
+   `eu_vat` column and may infer `postcode_de` for any five-digit postcode column (its name
+   hints include `postal`); the pack's postcode check names the country its own name says.
+8. No API, web or migration change: the pack's checks reach the API like every generated check.
+9. No lookup against VIES or any other register happens; a check digit finds a typo, it does
+   not say whether a number is registered.
+10. The check-digit algorithms were verified against python-stdnum (LGPL, not a dependency):
+    for each of the twelve VAT countries and three national numbers, 20 000 random candidates
+    gave the same verdict as that library.
+
+## Acceptance criteria
+
+- [x] The pack is three rule checks of R2 and the generic shop gets none
+      (`test_the_pack_is_three_rule_checks_of_r2`, `test_the_generic_shop_gets_no_eu_check`).
+- [x] The pack fires on the sample with the counts of behaviour 2
+      (`test_the_pack_fires_on_the_european_sample`).
+- [x] The clean twin has no finding and every pack check evaluated with no failure
+      (`test_clean_european_sample_is_silent`).
+- [x] VAT and national-id examples are masked, postcodes are shown
+      (`test_personal_pack_examples_are_masked`).
+- [x] The postcode's country comes from the column name or the asset's country column, and no
+      check is generated without a country (`test_the_country_of_a_postcode_comes_from_the_name`,
+      `test_the_country_of_a_postcode_comes_from_the_country_column`,
+      `test_a_postcode_column_with_a_country_in_the_name`,
+      `test_no_postcode_check_when_the_country_is_not_named`).
+- [x] A column of format-right random VAT numbers is dropped, a column with a few typos is
+      kept (`test_a_column_of_random_vat_numbers_is_dropped`,
+      `test_a_vat_column_with_some_typos_is_kept`).
+- [x] A national number read as an integer is checked (`test_a_national_id_read_as_an_integer`).
+- [x] VAT numbers are judged per country and national numbers by their check digit
+      (`test_vat_numbers_are_checked_by_country`, `test_national_ids_are_checked_by_their_check_digit`).
+- [x] Postcodes are judged per country (`test_postcodes_are_checked_by_country`).
+- [x] A word that merely contains `vat` is no VAT column
+      (`test_a_word_that_merely_contains_vat_is_no_vat_column`).
+- [x] Every pack parameter has a contract form (`test_pack_parameters_have_a_contract_form`).
+- [x] Every finding has summary, next step and examples (`test_eu_findings_explain_themselves`).
+
+## Test cases
+
+Unit (`core/tests/test_eu_pack.py`): the type list, detection, the faulty sample's exact
+counts, the clean twin's silence, masking, the country of a postcode, the evidence rule, the
+integer column, every check-digit vector, contract forms. `core/tests/test_checks.py` and
+`core/tests/test_accuracy.py` exclude the pack checks from the generic tests and list them.
+
+## Out of scope
+
+- **Code lists (check 11 `sah.code_list`) and checks 21 (`sah.mixed_types`) and 23
+  (`sah.aggregate_balance`)** of the story's line: they are not part of the pack. Built-in
+  reference lists (ISO 3166-2 subdivisions, NUTS regions, ICD-10) are licensed data (ISO, EU,
+  WHO) and cannot ship in an Apache-2.0 image without a licence decision; check 11 with an
+  owner-uploaded list is a story of its own, 21 and 23 are separate checks. All three stay
+  open in `TASKS.md`.
+- **National identifiers beyond the three**: France's NIR, Austria's SVNr and others need the
+  owner's decision on their lawful basis (ADR-0019).
+- **The Dutch 11-test on VAT numbers**: a one-person business's number need not pass it
+  (ADR-0019).
+- **A wider set of `postcode_*` semantic types** in `semantics`: the generic check 5 may still
+  infer `postcode_de` for a five-digit postcode column of another country; the pack's check
+  names the right country. A follow-up in `TASKS.md`.
+- **VIES or any registry lookup**, and checking that a VAT ID and a country column agree.

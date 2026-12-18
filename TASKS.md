@@ -546,6 +546,31 @@ databases and files, and get in by invitation link; staging serves demos.
         own error for one that cannot run (the error text can hold values from the data).
         Contracts show a custom rule and do not import one.
 
+- [x] **S8-4 European rule pack** — `docs/specs/037-european-rule-pack.md` (18 Dec)
+      - Three rule checks on columns whose name says what they hold: `eu.postcode` (16
+        countries, the country from the column name or the table's country column — never
+        guessed from the digits), `eu.vat_id` (format and check digit for AT, BE, DE, DK, ES,
+        FI, FR, IT, LU, PL, PT, SE; the Netherlands format only, since 2020 a one-person
+        business's number need not pass the 11-test) and `eu.national_id` (German Steuer-ID,
+        Dutch BSN, Belgian national number). ADR-0019.
+      - The evidence rule: a check on VAT or national numbers is kept only when four in five
+        values pass; a column of random digits with the right format is dropped (the demo
+        shop's `vat_id` is one), so the clean shop keeps its empty report. A locked check
+        stays. The check digits were verified against python-stdnum (LGPL, not a dependency).
+      - VAT IDs and national numbers are personal whatever the inferred type says:
+        `Check.personal` masks their examples. A national number read as a whole number is
+        checked with the digits as stored (a lost leading zero fails).
+      - The pack has `pack = "eu"`: the accuracy benchmark and `test_checks.py` cover the
+        generic pack; `test_eu_pack.py` covers the anonymised sample (`europe_sample.py`) and
+        `test_postcodes_are_checked_by_country` / `test_vat_numbers_are_checked_by_country`
+        the tables.
+      - Open from the story's line: check 11 `sah.code_list` (built-in ISO 3166-2, NUTS and
+        ICD-10 lists are licensed data; an owner-uploaded list is a story of its own), check
+        21 `sah.mixed_types` and check 23 `sah.aggregate_balance`. Not built: other national
+        IDs (FR NIR, AT SVNr: lawful basis is the owner's call), VIES lookups, per-country
+        `postcode_*` semantic types (check 5 can still read a five-digit postcode column of
+        another country as German).
+
 ## Maintenance (nightly runs)
 
 - [x] **CI red on every PR: vulnerable API dependencies and a core test that expired**
