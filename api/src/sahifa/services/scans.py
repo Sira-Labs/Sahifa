@@ -16,12 +16,13 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import anyio
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..db.models import Connection, Scan
 from ..logging import get_logger
 from ..settings import Settings
+from .alerts import queue_alerts
 from .checks import Saved, load_saved, persist_checks
 from .connections import resolve
 from .findings import record_findings
@@ -114,7 +115,7 @@ async def execute_scan(
         report = await anyio.to_thread.run_sync(
             lambda: _execute(source, names, scan_id, scan.sample_rows, settings, saved.specs, history)
         )
-        await _succeed(sessions, scan_id, report, saved)
+        await _succeed(sessions, settings, scan_id, report, saved)
         log.info("scan.succeeded", scan_id=str(scan_id), **where)
     except Exception as e:
         message = str(e)[:1000] or e.__class__.__name__
@@ -130,13 +131,14 @@ async def execute_scan(
 
 async def _succeed(
     sessions: async_sessionmaker[AsyncSession],
+    settings: Settings,
     scan_id: uuid.UUID,
     report: dict[str, Any],
     saved: Saved | None = None,
 ) -> None:
     """Store the report, its assets, columns and checks (spec 007), its findings with their
-    occurrences (spec 009), its scores (spec 011) and its columns' measures (spec 024) in one
-    transaction."""
+    occurrences (spec 009), its scores (spec 011), its columns' measures (spec 024) and its
+    alerts (spec 035) in one transaction."""
     async with sessions() as db:
         scan = await db.get(Scan, scan_id)
         if scan is None:
@@ -186,6 +188,34 @@ async def _succeed(
             ),
         )
         trimmed = await trim_measures(db, scan.connection_id)
+        # Spec 035: one alert per change (finding opened or reopened, score drop beyond the
+        # interval), written with the scan and delivered by the periodic job.
+        previous = await db.scalar(
+            select(Scan.score)
+            .where(
+                Scan.connection_id == scan.connection_id,
+                Scan.id != scan_id,
+                Scan.status == "succeeded",
+                Scan.score.is_not(None),
+                Scan.finished_at < finished,
+            )
+            .order_by(Scan.finished_at.desc())
+            .limit(1)
+        )
+        conn = await db.get(Connection, scan.connection_id)
+        queued = (
+            await queue_alerts(
+                db,
+                scan=scan,
+                connection=conn,
+                changes=linked.changes,
+                score=score,
+                previous_score=previous,
+                public_url=settings.public_url,
+            )
+            if conn is not None
+            else 0
+        )
         await db.commit()
     log.info(
         "scan.checks_persisted",
@@ -205,6 +235,7 @@ async def _succeed(
         auto_resolved=linked.auto_resolved,
         unlinked=linked.unlinked,
     )
+    log.info("scan.alerts_queued", scan_id=str(scan_id), queued=queued)
 
 
 def _execute(
