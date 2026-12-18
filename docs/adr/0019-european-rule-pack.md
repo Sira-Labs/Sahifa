@@ -43,7 +43,8 @@ profile, namespace `eu.`, `pack = "eu"`, evaluated in Python, with their own sam
 3. **`eu.national_id`** — the check digits of three numbers whose algorithm is published and
    stable: Germany's Steuer-ID (ISO 7064 MOD 11,10 with its repeat rule), the Netherlands' BSN
    (11-test) and Belgium's national number (mod 97, with the leading 2 of numbers from 2000
-   on). Others are left out until the owner decides on their lawful basis; the pack never
+   on; the month digits are 0–12, or 21–32 and 41–52 for BIS numbers, where 20 or 40 is
+   added). Others are left out until the owner decides on their lawful basis; the pack never
    requires such a column to exist, and no value is ever shown: the checks set
    `Check.personal = True` and their examples are masked whatever the inferred type says.
 4. **The evidence rule.** A check on VAT numbers or national numbers is kept only when at

@@ -564,6 +564,15 @@ databases and files, and get in by invitation link; staging serves demos.
         generic pack; `test_eu_pack.py` covers the anonymised sample (`europe_sample.py`) and
         `test_postcodes_are_checked_by_country` / `test_vat_numbers_are_checked_by_country`
         the tables.
+      - Review follow-ups (PR #96): `eu.postcode` needs four in five of the seen values to
+        look like a postcode of some known country (`postcode_column_holds_postcodes`), so a
+        `cap` column of words and a `postal_address` column get no check while a `plz` column
+        of Dutch postcodes stays checked; the Belgian number accepts BIS months 21–32 and
+        41–52; the sample's `MIN_ROWS` is 10 (at 4 the evidence rule dropped its broken VAT
+        and national-ID columns; at 10 the French postcode column can be read as an integer,
+        so that one fault shows only with more rows). The CHANGELOG limits the evidence rule
+        to VAT and national IDs, the catalogue names the inferred `postcode_de` route and the
+        shape gate, spec 037 and ADR-0019 follow.
       - Open from the story's line: check 11 `sah.code_list` (built-in ISO 3166-2, NUTS and
         ICD-10 lists are licensed data; an owner-uploaded list is a story of its own), check
         21 `sah.mixed_types` and check 23 `sah.aggregate_balance`. Not built: other national

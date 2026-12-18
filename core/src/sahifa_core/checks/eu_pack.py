@@ -85,7 +85,11 @@ class Postcode(_ValueCheck):
     )
 
     def applies(self, col: ColumnProfile, ctx: Context) -> bool:
-        return europe.is_postcode_column(col) and europe.postcode_country(col, ctx.asset) is not None
+        return (
+            europe.is_postcode_column(col)
+            and europe.postcode_country(col, ctx.asset) is not None
+            and europe.postcode_column_holds_postcodes(col)
+        )
 
     def params(self, col: ColumnProfile, ctx: Context) -> dict[str, Any]:
         return {"country": europe.postcode_country(col, ctx.asset)}

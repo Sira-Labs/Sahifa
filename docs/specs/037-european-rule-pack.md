@@ -26,7 +26,11 @@ live in `core/src/sahifa_core/europe.py`, the checks in `checks/eu_pack.py`.
   `postcode_de`, when the country is named: by the column name (`code_postal` → FR, `plz` →
   DE, `postcode_pl` → PL, `postcode_de` → DE), else by the asset's country column when its
   values name one country, else nothing. A postcode's digits alone do not say which country
-  they belong to; without a country named no check is generated. Parameter `{"country": "<CC>"}`
+  they belong to; without a country named no check is generated. Nor does a name alone make a
+  column a list of postcodes: at least four in five of the seen values must look like a
+  postcode of some known country (`europe.postcode_column_holds_postcodes`), so a `cap` column
+  of words or a `postal_address` column of addresses gets no check, while a `plz` column of
+  Dutch postcodes is still checked against the German rule. Parameter `{"country": "<CC>"}`
   with CC in `europe.POSTCODES` (AT, BE, CH, CZ, DE, DK, ES, FI, FR, IT, LU, NL, NO, PL, PT,
   SE); spaces and dashes are ignored, the value is upper-cased. **Fails:** a non-blank value
   that is not a postcode of that country — the format and the range of the national operator
@@ -51,8 +55,9 @@ live in `core/src/sahifa_core/europe.py`, the checks in `checks/eu_pack.py`.
   whole-number column whose name names one of three national identifiers: `de_steuer_id`
   (German Steuer-ID: 11 digits, first digit not 0, among the first ten digits exactly one
   appears two or three times, ISO 7064 MOD 11,10 check digit), `nl_bsn` (Dutch BSN: 9 digits,
-  11-test), `be_national_number` (Belgian national number: 11 digits, month 0–12, `97 −
-  first nine digits mod 97` as the last two, with a leading 2 for people born from 2000 on).
+  11-test), `be_national_number` (Belgian national number: 11 digits, month 0–12, or 21–32
+  and 41–52 for BIS numbers (month + 20 or + 40), `97 − first nine digits mod 97` as the last
+  two, with a leading 2 for people born from 2000 on).
   Parameter `{"kind": "<kind>"}` with kind in `europe.NATIONAL_IDS`. **Fails:** a non-blank
   value that is not a valid number of that kind. **Evidence rule** as for `eu.vat_id`.
   **Explain:** "{k} of {n} values in {asset}.{column} are not a valid {label} ({share})."
@@ -85,8 +90,10 @@ ES, PL, PT, SE, DK, FI, LU). Every value is synthetic.
 4. A finding carries its summary, next step and up to five examples. VAT IDs and national
    numbers are personal data whatever their inferred type says: their examples are masked
    (`Check.personal`). A postcode is shown.
-5. A candidate whose values pass fewer than four in five (`europe.KEEP_SHARE`) is dropped
-   from the scan; a check the owner locked stays.
+5. A VAT or national-ID candidate whose values pass fewer than four in five
+   (`europe.KEEP_SHARE`) is dropped from the scan; a check the owner locked stays. A postcode
+   candidate is gated before it is made: its seen values must look like postcodes of some
+   known country (four in five).
 6. A national number read as a whole number (`INTEGER`) is checked with the digits as stored:
    an identifier whose leading zero was lost in the load fails, as it would in any join on
    the value.
@@ -114,7 +121,10 @@ ES, PL, PT, SE, DK, FI, LU). Every value is synthetic.
       check is generated without a country (`test_the_country_of_a_postcode_comes_from_the_name`,
       `test_the_country_of_a_postcode_comes_from_the_country_column`,
       `test_a_postcode_column_with_a_country_in_the_name`,
-      `test_no_postcode_check_when_the_country_is_not_named`).
+      `test_no_postcode_check_when_the_country_is_not_named`). A postcode-named column whose
+      values are not postcodes gets no check (`test_a_postcode_named_column_of_words_gets_no_check`,
+      `test_a_postal_address_column_gets_no_postcode_check`); a postcode column of another
+      country is still checked (`test_a_postcode_column_of_another_country_is_still_checked`).
 - [x] A column of format-right random VAT numbers is dropped, a column with a few typos is
       kept (`test_a_column_of_random_vat_numbers_is_dropped`,
       `test_a_vat_column_with_some_typos_is_kept`).

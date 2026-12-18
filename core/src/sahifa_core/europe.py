@@ -355,6 +355,26 @@ def postcode_ok(country: str, value: str) -> bool:
     return fmt is not None and fmt.ok(_POSTCODE_STRIP.sub("", value).upper())
 
 
+def looks_like_postcode(value: str) -> bool:
+    """Whether `value` has the shape of a postcode of any country the pack knows — not
+    necessarily the column's own: a `plz` column of Dutch postcodes is a column of postcodes
+    that fail the German rule."""
+    s = _POSTCODE_STRIP.sub("", value).upper()
+    return any(fmt.ok(s) for fmt in POSTCODES.values())
+
+
+def postcode_column_holds_postcodes(col: ColumnProfile) -> bool:
+    """Whether at least four in five of the column's seen values look like a postcode of some
+    known country (counted by frequency). A name alone is not evidence that a column holds
+    postcodes: `cap` with "Large" and `postal_address` with full addresses get no check. A
+    column with no seen values keeps the check the name asks for."""
+    seen = [(v.value or "", v.count) for v in col.top if not v.masked and (v.value or "").strip()]
+    total = sum(c for _v, c in seen)
+    if total == 0:
+        return True
+    return sum(c for v, c in seen if looks_like_postcode(v)) / total >= KEEP_SHARE
+
+
 def country_column(asset: AssetProfile) -> ColumnProfile | None:
     for col in asset.columns:
         if col.semantic_type == "iso_country":
@@ -426,7 +446,11 @@ def _id_nl_bsn(d: str) -> bool:
 
 
 def _id_be_national_number(d: str) -> bool:
-    if len(d) != 11 or not _digits(d) or int(d) == 0 or int(d[2:4]) > 12:
+    if len(d) != 11 or not _digits(d) or int(d) == 0:
+        return False
+    month = int(d[2:4])
+    # 0-12 a National Register number; 21-32 and 41-52 BIS numbers (month + 20 or + 40).
+    if not (month <= 12 or 21 <= month <= 32 or 41 <= month <= 52):
         return False
     if 97 - int(d[:9]) % 97 == int(d[9:]):
         return True

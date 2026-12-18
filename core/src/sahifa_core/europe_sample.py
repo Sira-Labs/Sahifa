@@ -18,8 +18,9 @@ from pathlib import Path
 from . import europe
 from .errors import UsageError
 
-#: Rows the sample's faults need: each table's first rows hold them.
-MIN_ROWS = 4
+#: Rows the sample's faults need: each table's first rows hold them. Ten is the smallest count
+#: that keeps the evidence rule (four in five valid) for the broken VAT and national-ID columns.
+MIN_ROWS = 10
 
 FIRST = [
     "Anna",

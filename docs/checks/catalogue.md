@@ -350,11 +350,15 @@ Values are judged by the rules of their country: `core/src/sahifa_core/europe.py
 | `eu.national_id` | validity | German Steuer-ID, Dutch BSN or Belgian national number with a wrong check digit |
 
 - **`eu.postcode`:** parameter `country`. The country comes from the column name (`plz`,
-  `code_postal`, `postcode_pl`, ...) or the asset's country column when it holds one country;
-  without a country named there is no check (digits alone do not say which country). Spaces and
-  dashes are ignored. Known: AT, BE, CH, CZ, DE, DK, ES, FI, FR, IT, LU, NL, NO, PL, PT, SE,
-  each with its format and range (DE `01001`–`99998`, NL four digits and two letters, FR five
-  digits or `2A`/`2B` and three, PL with or without the dash). Not personal: examples are shown.
+  `code_postal`, `postcode_pl`, ...), the inferred type `postcode_de` (a postcode-named column
+  read as German five-digit postcodes, `sah.semantic_format`'s guess) or the asset's country
+  column when it holds one country; without a country named there is no check (digits alone do
+  not say which country). A postcode-named column whose values do not look like a postcode of
+  any known country gets no check either: a name alone is not evidence (`cap` holding words, a
+  `postal_address` column of addresses). Spaces and dashes are ignored. Known: AT, BE, CH, CZ,
+  DE, DK, ES, FI, FR, IT, LU, NL, NO, PL, PT, SE, each with its format and range (DE `01001`–
+  `99998`, NL four digits and two letters, FR five digits or `2A`/`2B` and three, PL with or
+  without the dash). Not personal: examples are shown.
 - **`eu.vat_id`:** the format of `semantics.EU_VAT` for the value's two-letter prefix (incl.
   `EL`, `XI`) and, where the country's number has one, the check digit. The Netherlands is
   format only (a one-person business's number need not pass the 11-test since 2020; ADR-0019).
@@ -364,8 +368,9 @@ Values are judged by the rules of their country: `core/src/sahifa_core/europe.py
   examples masked.
 - **`eu.national_id`:** parameter `kind`: `de_steuer_id` (11 digits, ISO 7064 MOD 11,10 and the
   repeat rule), `nl_bsn` (9 digits, 11-test), `be_national_number` (11 digits, mod 97, leading
-  2 for numbers from 2000 on). Found by the column name; a whole-number column is checked with
-  its digits as stored (a lost leading zero fails). Evidence rule as for `eu.vat_id`.
+  2 for numbers from 2000 on; month 0–12, or 21–32 and 41–52 for BIS numbers). Found by the
+  column name; a whole-number column is checked with its digits as stored (a lost leading zero
+  fails). Evidence rule as for `eu.vat_id`.
   Personal: examples masked. Other national numbers (France's NIR, ...) are out of scope until
   the owner decides on their lawful basis.
 

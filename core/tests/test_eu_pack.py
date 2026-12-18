@@ -10,7 +10,7 @@ import pytest
 
 from sahifa_core import contract, europe
 from sahifa_core.checks import BY_TYPE, CATALOGUE
-from sahifa_core.europe_sample import write_european_sample
+from sahifa_core.europe_sample import MIN_ROWS, write_european_sample
 from sahifa_core.models import AssetProfile, AssetRef, ColumnProfile, LogicalType, ScanReport
 from sahifa_core.scan import ScanOptions, run_scan
 
@@ -166,6 +166,59 @@ def test_no_postcode_check_when_the_country_is_not_named(tmp_path: Path) -> None
     assert not [s for s in report.checks if s.type == "eu.postcode"]
 
 
+def test_a_postcode_named_column_of_words_gets_no_check(tmp_path: Path) -> None:
+    # `cap` names Italy's postcode, but the values are words: a name alone is not evidence that
+    # the column holds postcodes.
+    rows = [[str(i), word] for i, word in enumerate(["Large", "Mid", "Small"] * 7, start=1)]
+    write_csv(tmp_path, "shops", ["id", "cap"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    assert not [s for s in report.checks if s.type == "eu.postcode"]
+    assert not [f for f in report.findings if f.check_type == "eu.postcode"]
+
+
+def test_a_postal_address_column_gets_no_postcode_check(tmp_path: Path) -> None:
+    # `postal_address` starts with `postal`, and the country column names DE, but the values
+    # are addresses, not postcodes.
+    rows = [[str(i), "DE", f"Hauptstrasse {i} 10115 Berlin"] for i in range(1, 21)]
+    write_csv(tmp_path, "shops", ["id", "country", "postal_address"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    assert not [s for s in report.checks if s.type == "eu.postcode"]
+
+
+def test_a_postcode_column_of_another_country_is_still_checked(tmp_path: Path) -> None:
+    # A `plz` column of Dutch postcodes looks like postcodes, just not German ones: the check
+    # stays and reports them against the named country's rule.
+    rows = [[str(i), f"{1000 + i} AB"] for i in range(1, 21)]
+    write_csv(tmp_path, "shops", ["id", "plz"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "eu.postcode", "shops", "plz")
+    assert result.spec.params == {"country": "DE"}
+    assert result.evaluated == 20 and result.failed == 20
+
+
+def test_the_minimum_sample_is_ten_rows_and_reports_its_vat_and_national_faults(
+    tmp_path: Path,
+) -> None:
+    # With four rows the evidence rule drops the broken VAT and national-ID columns (three of
+    # four valid is below four in five); ten is the smallest row count that keeps them.
+    assert MIN_ROWS == 10
+    write_european_sample(tmp_path, rows=MIN_ROWS)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    failed = {
+        (f.check_type, f.asset, f.column): f.failed
+        for f in report.findings
+        if f.check_type in ("eu.vat_id", "eu.national_id")
+    }
+    assert failed == {
+        ("eu.vat_id", "customers_de", "vat_id"): 2,
+        ("eu.vat_id", "customers_nl", "vat_id"): 1,
+        ("eu.vat_id", "clients_fr", "tva_intra"): 1,
+        ("eu.vat_id", "companies", "vat_id"): 1,
+        ("eu.national_id", "customers_de", "steuer_id"): 1,
+        ("eu.national_id", "customers_nl", "bsn"): 1,
+    }
+
+
 def test_a_column_of_random_vat_numbers_is_dropped(tmp_path: Path) -> None:
     # The format is right (DE and nine digits) but at most a few check digits pass: not a VAT
     # column (the demo shop's `vat_id` is such a column and must stay without a pack finding).
@@ -263,6 +316,9 @@ def test_vat_numbers_are_checked_by_country(value: str, ok: bool) -> None:
         ("nl_bsn", "486398610", False),
         ("be_national_number", "95051709468", True),
         ("be_national_number", "85073003328", True),
+        ("be_national_number", "85490100160", True),  # a BIS number: month 49
+        ("be_national_number", "90250100194", True),  # a BIS number: month 25
+        ("be_national_number", "90130100110", False),  # month 13 is neither a month nor a BIS one
         ("be_national_number", "95051709460", False),
     ],
 )
