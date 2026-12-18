@@ -26,7 +26,11 @@ data (the sprint plan's criterion for S8-3).
 - `sahifa_core.sap_sample.write_sap_sample(directory, rows=300, seed=7, clean=False,
   deletion_flags=False)` writes the anonymised sample as CSV files: `MARA`, `MARC`, `T001`,
   `T001W`, `KNA1`, `BSEG`, and the SAP tables the checks look up (`TCURC`, `T006`). Every name
-  and value is synthetic.
+  and value is synthetic. The sample needs at least 20 `BSEG` rows (`sap_sample.MIN_ROWS`,
+  `UsageError` below): at 20 the two `KUNNR` misses are still a 90 % match and `BELNR` holds
+  ten values, so every planted fault is found; a smaller sample would omit documented
+  findings. The planted orphan's `KUNNR` is derived from the generated customer keys
+  (`10 + len(customers)`), so it is never a generated customer at any row count.
 
 ### The checks
 
@@ -43,8 +47,9 @@ All are rule checks of severity high, key `sap.<name>:<asset label>:<column or c
   the non-null values other than the zero date (counted as empty, not invalid, per ADR-0014);
   fails a value that is not a valid calendar date in `YYYYMMDD` (month 13, 30 February, a
   year 0000). Evaluated in Python over the grouped values, evaluated and failing counts
-  exclude the zero-date rows; the zero date is the check's domain, not a value left unread,
-  so the result is not marked `truncated`.
+  exclude the zero-date rows; the zero date is the check's domain, not a value left unread:
+  `truncated` is decided by the grouped read itself (at most `MAX_GROUPS` groups; cut off when
+  their counts fall short of the column's non-null values), not by the evaluated count.
 - **`sap.alpha_conversion`** (consistency, a column). Applies to a text column with at least 10
   values, all digits, at least one with a leading zero (ALPHA-converted content). Parameter
   `width`: the most frequent value length (by row count, the longer on a tie), counted over all
@@ -167,7 +172,10 @@ neither marked truncated), `TCURC`, `T006`, the preferred key columns
 (`test_waers_is_the_key_when_two_currency_keys_exist`,
 `test_meins_is_the_key_when_several_unit_keys_exist`), the ALPHA width over all rows
 (`test_alpha_width_comes_from_all_rows_not_the_shown_top`) and of a space-padded key
-(`test_space_padded_alpha_keys_are_measured_after_trim`), the client share
+(`test_space_padded_alpha_keys_are_measured_after_trim`), the sample's minimum size
+(`test_the_minimum_sample_still_finds_every_planted_fault`), the orphan key
+(`test_the_planted_orphan_is_no_generated_customer`) and a cut-off grouped read
+(`test_a_cut_off_grouped_read_is_marked_truncated`), the client share
 (`test_clients_are_a_tenth_of_all_rows`), a parent holding several clients
 (`test_a_parent_holding_several_clients_is_still_a_candidate`), the dropped guess, deletion
 flags, contract forms, the missing parent. `core/tests/test_postgres.py`:

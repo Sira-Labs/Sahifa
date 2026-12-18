@@ -605,12 +605,21 @@ databases and files, and get in by invitation link; staging serves demos.
         every row (one count query; `numeric_like` also matched `-3.25`, `1e5`, `12,5`) and
         its domain is digit-only so a saved check skips them too; deletion flags count any
         non-blank value (`L` in `EKPO-LOEKZ`, not only `X`) and include `LVORM` (the material
-        master's flag; the sample now uses `MARA.LVORM`). Still open: `sap.dats_valid` cannot
-        be marked `truncated` when the grouped value list reaches `MAX_GROUPS`.
+        master's flag; the sample now uses `MARA.LVORM`).
       - Review of #95 (CodeRabbit): `sap.alpha_conversion` measured the padding for a space-padded
         ALPHA key (`" 0000000001"`, width 10): `fail()` now measures `trim()` as the domain
         does, and the width in `params()` is counted over trimmed lengths too
         (`test_space_padded_alpha_keys_are_measured_after_trim`).
+      - Review of #95 (CodeRabbit, next round): `sap_sample.MIN_ROWS` is 20 (at 8..19 rows the
+        planted `KUNNR` reference guess fell below 90 % and was dropped, and `BELNR` had fewer
+        than ten values so the ALPHA check did not apply: the sample accepted sizes that omit
+        documented findings); the planted orphan's key is derived from the generated customer
+        keys (the fixed `0000009999` collided from 39 960 rows on); `truncated` is decided by
+        the grouped read itself — its counts short of the column's non-null values — instead
+        of `n < non_null`, so `sap.dats_valid` is marked truncated when `MAX_GROUPS` cuts the
+        read (closes the open point above; `counts_every_value` is gone). Not changed: a
+        truncated deletion-flag count assumes any non-blank value is a flag, as the spec says
+        (`L` and `S` count, not only `X`).
 
 ## Maintenance (nightly runs)
 

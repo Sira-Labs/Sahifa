@@ -17,8 +17,10 @@ from pathlib import Path
 
 from .errors import UsageError
 
-#: `BSEG` rows the sample's faults need: the last one sits in the seventh row.
-MIN_ROWS = 8
+#: `BSEG` rows the sample's faults need to be found, not only planted: at 20 rows the two
+#: `KUNNR` misses still leave a 90 % match (the reference guess is kept) and `BELNR` has
+#: ten values (the ALPHA check applies). A smaller sample drops documented findings.
+MIN_ROWS = 20
 
 MANDT = "100"
 START = date(2019, 1, 1)
@@ -184,7 +186,7 @@ def sap_tables(
         bseg[4][7] = "QQQ"  # not a unit of T006
         customers[-1][0] = "200"  # a row of another client
         bseg[5][8] = customers[-1][1]  # refers to that customer, who lives in client 200
-        bseg[6][8] = "0000009999"  # refers to no customer at all
+        bseg[6][8] = f"{10 + len(customers):010d}"  # refers to no customer at all
     return [
         ("MARA", mara_header, mara),
         ("MARC", ["MANDT", "MATNR", "WERKS"], marc),

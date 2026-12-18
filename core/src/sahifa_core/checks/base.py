@@ -163,12 +163,6 @@ class Check:
     def evaluate_profile(self, spec: CheckSpec, ctx: Context) -> tuple[int, int, list[tuple[str, int]]]:
         raise NotImplementedError
 
-    def counts_every_value(self, spec: CheckSpec) -> bool:
-        """Whether every non-null value is in the evaluated count (the default). A check that
-        leaves values out by definition (SAP's zero date) overrides this, so its result is
-        not marked truncated although the grouped value list was read in full."""
-        return True
-
     def accept(self, spec: CheckSpec, n: int, k: int) -> bool:
         """Keep the result? Candidates (inferred foreign keys) are dropped when the evidence is weak."""
         return True

@@ -503,7 +503,15 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
                 continue
             skipped = s.id not in fetch
         try:
-            result = result_of(c, s, n, k, examples, ctx)
+            result = result_of(
+                c,
+                s,
+                n,
+                k,
+                examples,
+                ctx,
+                values_cache.get(s.column or "") if c.evaluation == "python" else None,
+            )
         except Exception as e:
             if not _manual(s):
                 raise
@@ -677,7 +685,13 @@ MAX_GROUPS = 50_000
 
 
 def result_of(
-    c: Check, s: CheckSpec, n: int, k: int, examples: list[tuple[str, int]], ctx: Context
+    c: Check,
+    s: CheckSpec,
+    n: int,
+    k: int,
+    examples: list[tuple[str, int]],
+    ctx: Context,
+    values: list[tuple[str, int]] | None = None,
 ) -> CheckResult:
     population = n
     if c.level == "column" or s.columns or c.row_level:
@@ -697,6 +711,16 @@ def result_of(
         sql = c.examples_sql(s, ctx) or ctx.rel.query(
             f"SELECT {c.n_expr(s, ctx)} AS evaluated, {c.k_expr(s, ctx)} AS failed FROM {ctx.rel.ref} AS s"
         )
+    # A Python check reads the column's grouped values, at most MAX_GROUPS groups; the read
+    # was cut off when their counts fall short of the column's non-null values. The evaluated
+    # count itself can be smaller by definition (SAP's zero date is the check's domain), so
+    # the grouped read, not `n`, says whether a value was left unread.
+    cut_off = (
+        c.evaluation == "python"
+        and col is not None
+        and values is not None
+        and sum(count for _v, count in values) < col.non_null
+    )
     return CheckResult(
         spec=s,
         evaluated=n,
@@ -710,7 +734,7 @@ def result_of(
         next_step=c.next_step,
         examples=shown,
         sql=sql,
-        truncated=c.evaluation == "python" and n < (col.non_null if col else n) and c.counts_every_value(s),
+        truncated=cut_off,
     )
 
 

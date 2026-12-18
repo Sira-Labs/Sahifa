@@ -12,7 +12,7 @@ from sahifa_core import contract, sap
 from sahifa_core.checks import BY_TYPE, CATALOGUE
 from sahifa_core.errors import UsageError
 from sahifa_core.models import AssetProfile, AssetReport, CheckSpec, CheckStatus, ScanReport
-from sahifa_core.sap_sample import sap_tables, write_sap_sample
+from sahifa_core.sap_sample import MIN_ROWS, sap_tables, write_sap_sample
 from sahifa_core.scan import ScanOptions, run_scan
 
 NOW = datetime(2026, 10, 2, 6, 0, tzinfo=UTC)
@@ -243,6 +243,52 @@ def test_a_parent_holding_several_clients_is_still_a_candidate(tmp_path: Path) -
 def test_the_sample_refuses_too_few_rows() -> None:
     with pytest.raises(UsageError):
         sap_tables(rows=3)
+
+
+def test_the_minimum_sample_still_finds_every_planted_fault(tmp_path: Path) -> None:
+    # At 20 rows the two KUNNR misses are still 90 % matches (both guesses kept) and BELNR
+    # holds ten values (the ALPHA check applies). A smaller sample would omit documented
+    # findings; MIN_ROWS is that boundary.
+    assert MIN_ROWS == 20
+    with pytest.raises(UsageError):
+        sap_tables(rows=MIN_ROWS - 1)
+    write_sap_sample(tmp_path, rows=MIN_ROWS)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    found = {
+        (f.check_type, f.asset, f.column): f.failed for f in report.findings if f.check_type in SAP_TYPES
+    }
+    assert found == {
+        ("sap.dats_valid", "MARA", "ERSDA"): 2,
+        ("sap.alpha_conversion", "BSEG", "BELNR"): 1,
+        ("sap.currency_reference", "BSEG", "DMBTR, WAERS"): 2,
+        ("sap.unit_reference", "BSEG", "MENGE, MEINS"): 2,
+        ("sap.client_consistency", "KNA1", "MANDT"): 1,
+        ("sap.client_consistency", "BSEG", "KUNNR"): 2,
+    }
+
+
+def test_the_planted_orphan_is_no_generated_customer() -> None:
+    # A fixed orphan key would collide with a generated customer once the sample grows past
+    # it and the planted orphan fault would silently disappear; the orphan is derived from
+    # the generated key range instead.
+    for rows in (MIN_ROWS, 300, 40_000):
+        tables = {name: table for name, _header, table in sap_tables(rows=rows)}
+        keys = {row[1] for row in tables["KNA1"]}
+        orphan = tables["BSEG"][6][8]
+        assert orphan not in keys, rows
+
+
+def test_a_cut_off_grouped_read_is_marked_truncated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The grouped read stops at MAX_GROUPS groups: the zero date is the check's domain, not a
+    # value left unread, but a value the grouped read never saw must still be flagged.
+    rows = ["100,000000000000001000,20260115"] * 8
+    rows += ["100,000000000000001001,00000000", "100,000000000000001002,20261332"]
+    (tmp_path / "MARA.csv").write_text("MANDT,MATNR,ERSDA\n" + "\n".join(rows) + "\n")
+    monkeypatch.setattr("sahifa_core.scan.MAX_GROUPS", 2)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "sap.dats_valid", "MARA", "ERSDA")
+    assert result.evaluated == 8  # the two groups read: the valid dates and the zero date
+    assert result.truncated  # the invalid date was in a group that was cut off
 
 
 def test_unit_keys_are_read_from_t006(tmp_path: Path) -> None:

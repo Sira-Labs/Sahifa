@@ -38,9 +38,6 @@ class DatsValid(Check):
     def failing_values(self, spec: CheckSpec, values: list[tuple[str, int]]) -> list[str] | None:
         return [v for v, _c in values if not sap.is_empty_dats(v) and not sap.is_dats_value(v)]
 
-    def counts_every_value(self, spec: CheckSpec) -> bool:
-        return False  # the zero date is outside the domain, not a value left unread
-
     def summary(self, spec: CheckSpec, n: int, k: int) -> str:
         return (
             f"{k:,} of {n:,} date values in {where(spec)} are not valid YYYYMMDD dates "
