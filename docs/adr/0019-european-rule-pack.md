@@ -47,9 +47,11 @@ profile, namespace `eu.`, `pack = "eu"`, evaluated in Python, with their own sam
    added). Others are left out until the owner decides on their lawful basis; the pack never
    requires such a column to exist, and no value is ever shown: the checks set
    `Check.personal = True`, their examples are masked whatever the inferred type says, and
-   the column's profile is masked with them (top values masked, numeric min, max and
+   the column's profile is masked with them (top values masked, numeric min, max, mean and
    quantiles dropped) — a national number read as a whole number has no semantic type of
-   its own.
+   its own, and the mean of a column that carries the same number in every row is that
+   number. When an asset's checks cannot run, nothing says which of its columns are personal,
+   so the value-bearing part of its whole profile is withheld and the asset carries the error.
 4. **The evidence rule.** A check on VAT numbers or national numbers is kept only when at
    least four in five of the column's non-blank values pass (`europe.KEEP_SHARE`); below that
    the name is not evidence enough and the candidate is dropped like a weak inferred foreign

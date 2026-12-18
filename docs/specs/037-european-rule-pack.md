@@ -90,7 +90,9 @@ ES, PL, PT, SE, DK, FI, LU). Every value is synthetic.
 4. A finding carries its summary, next step and up to five examples. VAT IDs and national
    numbers are personal data whatever their inferred type says: their examples are masked
    (`Check.personal`), and so is the column's profile in the report — top values masked,
-   numeric min, max and quantiles dropped (`profile.mask_personal`). A postcode is shown.
+   numeric min, max, mean and quantiles dropped (`profile.mask_personal`). A postcode is
+   shown. An asset whose checks could not run reports the error and no profile values: which
+   columns are personal is a result of the checks.
 5. A VAT or national-ID candidate whose values pass fewer than four in five
    (`europe.KEEP_SHARE`) is dropped from the scan; a check the owner locked stays. A postcode
    candidate is gated before it is made: its seen values must look like postcodes of some

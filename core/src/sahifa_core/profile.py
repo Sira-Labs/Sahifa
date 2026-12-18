@@ -279,8 +279,9 @@ def mask_personal(prof: AssetProfile, columns: set[str]) -> None:
     """Hide the values of columns whose check says they are personal data (ADR-0019).
 
     `Check.personal` masks a check's examples; the column profile is in the report too, so its
-    top values are masked and the numeric min, max and quantiles (raw values of one row) are
-    dropped. A column with a personal semantic type was masked when it was profiled."""
+    top values are masked and the numeric min, max, mean and quantiles (raw values of one row,
+    or the value itself when every row carries the same number) are dropped. A column with a
+    personal semantic type was masked when it was profiled."""
     for p in prof.columns:
         if p.name not in columns:
             continue
@@ -290,6 +291,7 @@ def mask_personal(prof: AssetProfile, columns: set[str]) -> None:
         ]
         p.min = None
         p.max = None
+        p.mean = None
         p.quantiles = None
 
 

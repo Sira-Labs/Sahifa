@@ -279,6 +279,46 @@ def test_a_national_id_read_as_an_integer(tmp_path: Path) -> None:
     assert result.evaluated == 21 and result.failed == 0
 
 
+def test_a_repeated_national_id_is_not_the_columns_mean(tmp_path: Path) -> None:
+    # A national number read as an integer keeps its check, so the column is personal: its
+    # mean is the number itself when every row carries the same one.
+    rows = [[str(i), "486398614"] for i in range(1, 21)]
+    write_csv(tmp_path, "people", ["id", "bsn"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    bsn = next(c.profile for a in report.assets for c in a.columns if c.profile.name == "bsn")
+    assert bsn.mean is None
+    assert "486398614" not in report.model_dump_json()
+
+
+def test_a_failed_evaluation_withholds_the_profile_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Checks that cannot run leave the asset with an error; nothing knows any more which of
+    # its columns are personal, so no value of its profile is reported.
+    import sahifa_core.scan as scan_module
+    from sahifa_core.checks import Context
+    from sahifa_core.errors import SahifaError
+
+    rows = [[str(i), "486398614", "12053"] for i in range(1, 21)]
+    write_csv(tmp_path, "people", ["id", "bsn", "postcode"], rows)
+    real = scan_module.grouped_values
+
+    def fail_for_bsn(ctx: Context, column: str) -> list[tuple[str, int]]:
+        if column == "bsn":
+            raise SahifaError("the source could not read the column")
+        return real(ctx, column)
+
+    monkeypatch.setattr(scan_module, "grouped_values", fail_for_bsn)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    asset = next(a for a in report.assets if a.ref.name == "people")
+    assert asset.error
+    dump = report.model_dump_json()
+    assert "486398614" not in dump
+    prof = next(c.profile for c in asset.columns if c.profile.name == "bsn")
+    assert prof.top and all(t.masked and "•" in (t.value or "") for t in prof.top)
+    assert prof.min is None and prof.max is None and prof.mean is None and prof.quantiles is None
+
+
 def test_pack_parameters_have_a_contract_form(eu_report: ScanReport) -> None:
     for s in eu_report.checks:
         if s.type in EU_TYPES:

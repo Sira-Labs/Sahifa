@@ -220,6 +220,9 @@ def run_scan(
                     log.warning("asset.checks_failed %s: %s", label, e)
                     prof.error = str(e)
                     evaluation = AssetEvaluation()
+                    # Which of the columns are personal is a result of the checks, so a failed
+                    # evaluation cannot say: withhold the value-bearing part of the whole profile.
+                    mask_personal(prof, {p.name for p in prof.columns})
                 finally:
                     con.release(rel)
                 if evaluation.personal_columns:

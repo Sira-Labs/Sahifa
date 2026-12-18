@@ -14,7 +14,8 @@ All notable changes to this project are documented here. The format follows
   LU, PL, PT, SE, the check digit), `eu.national_id` (German Steuer-ID, Dutch BSN, Belgian
   national number). VAT and national-ID checks are kept only when at least four in five values
   pass; VAT IDs and national numbers are masked in examples and in the column's profile
-  (top values masked, min, max and quantiles dropped). No VIES lookup, and the generic
+  (top values masked, min, max, mean and quantiles dropped; an asset whose checks could not
+  run reports the error and no profile values). No VIES lookup, and the generic
   checks are unchanged.
 - **Alerts to email and webhooks** (spec 035). A workspace can register email addresses and
   webhook URLs (`POST /api/alerts/channels`, admin) and reads what was sent in
