@@ -7,6 +7,14 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **SAP rule pack** (spec 036, ADR-0014). On an extract whose columns look like SAP data (a
+  `MANDT` column, or names such as `MATNR`, `KUNNR`, `ERSDA`), each scan checks SAP's own
+  conventions: DATS dates (`sap.dats_valid`; `00000000` counts as empty, not invalid), keys
+  that lost their leading zeros (`sap.alpha_conversion`), non-zero amounts without a valid
+  currency key (`sap.currency_reference`, the keys of `TCURC` when the source has it),
+  quantities without a unit of measure (`sap.unit_reference`, `T006` when there), and rows or
+  references across clients (`sap.client_consistency`). Rows flagged for deletion (`LOEKZ`,
+  `LOEVM`) are reported as store health. The generic checks are unchanged.
 - **Custom rules** (spec 034, ADR-0018). Write a rule of your own for a table: the condition
   that is true for a failing row, for example `status = 'paid' AND shipped_at IS NULL` or
   `NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = customer_id)`. On a table's page under

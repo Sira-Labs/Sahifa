@@ -16,20 +16,24 @@ pytestmark = pytest.mark.skipif(not URL, reason="SAHIFA_TEST_SOURCE_URL not set"
 
 @pytest.fixture(scope="module")
 def loaded(shop: Path) -> str:
+    return _load(shop, "sahifa_test")
+
+
+def _load(directory: Path, schema: str) -> str:
     assert URL
     with psycopg.connect(URL, autocommit=True) as con:
-        con.execute("DROP SCHEMA IF EXISTS sahifa_test CASCADE")
-        con.execute("CREATE SCHEMA sahifa_test")
+        con.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+        con.execute(f"CREATE SCHEMA {schema}")
         import duckdb
 
-        for f in sorted(shop.glob("*.csv")):
+        for f in sorted(directory.glob("*.csv")):
             rel = duckdb.sql(f"SELECT * FROM read_csv('{f}', auto_detect=true, sample_size=-1)")
             cols = ", ".join(f'"{n}" {_pg(t)}' for n, t in zip(rel.columns, rel.dtypes, strict=True))
-            con.execute(f'CREATE TABLE sahifa_test."{f.stem}" ({cols})')
-            with con.cursor().copy(f'COPY sahifa_test."{f.stem}" FROM STDIN') as cp:
+            con.execute(f'CREATE TABLE {schema}."{f.stem}" ({cols})')
+            with con.cursor().copy(f'COPY {schema}."{f.stem}" FROM STDIN') as cp:
                 for row in rel.fetchall():
                     cp.write_row(row)
-    return f"{URL}?schemas=sahifa_test" if "?" not in URL else f"{URL}&schemas=sahifa_test"
+    return f"{URL}?schemas={schema}" if "?" not in URL else f"{URL}&schemas={schema}"
 
 
 def _pg(t: object) -> str:
@@ -142,3 +146,40 @@ def test_every_construct_on_the_list_runs_on_postgres(loaded: str) -> None:
             src.query(f'SELECT count(*) FROM "sahifa_probe"."orders" AS {ROW} WHERE {compiled.sql}')
             ran += 1
     assert ran == len(CONDITIONS) >= 15
+
+
+@pytest.fixture(scope="module")
+def sap_samples(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, str, Path, Path]:
+    from sahifa_core.sap_sample import write_sap_sample
+
+    faulty_dir = tmp_path_factory.mktemp("sap_faulty")
+    clean_dir = tmp_path_factory.mktemp("sap_clean")
+    write_sap_sample(faulty_dir)
+    write_sap_sample(clean_dir, clean=True)
+    return (
+        _load(faulty_dir, "sahifa_sap"),
+        _load(clean_dir, "sahifa_sap_clean"),
+        faulty_dir,
+        clean_dir,
+    )
+
+
+def test_sap_pack_finds_the_same_on_postgres(sap_samples) -> None:  # type: ignore[no-untyped-def]
+    """Spec 036: the pack's SQL runs on Postgres and finds the same rows as on DuckDB."""
+    from datetime import UTC, datetime
+
+    pg_faulty, pg_clean, faulty, clean = sap_samples
+    now = datetime(2026, 10, 2, 6, 0, tzinfo=UTC)
+
+    def sap_findings(report) -> list[tuple[str, str, str | None, int]]:  # type: ignore[no-untyped-def]
+        return sorted(
+            (f.check_type, f.asset.split(".")[-1], f.column, f.failed)
+            for f in report.findings
+            if f.check_type.startswith("sap.")
+        )
+
+    expected = sap_findings(run_scan(str(faulty), ScanOptions(sample_rows=0, now=now)))
+    assert expected
+    assert sap_findings(run_scan(pg_faulty, ScanOptions(sample_rows=0, now=now))) == expected
+    assert sap_findings(run_scan(str(clean), ScanOptions(sample_rows=0, now=now))) == []
+    assert sap_findings(run_scan(pg_clean, ScanOptions(sample_rows=0, now=now))) == []

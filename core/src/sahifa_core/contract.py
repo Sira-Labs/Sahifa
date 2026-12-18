@@ -241,6 +241,11 @@ PARAMS: dict[str, tuple[Form, ...]] = {
     "sah.schema_drift": ({"columns": _schema_columns},),
     "sah.freshness": ({"max_age_hours": lambda v: _number(v) and v > 0},),
     "sah.volume_trend": ({"rate": _rate, "days": lambda v: _whole(v) and 7 <= v <= 366},),
+    "sap.alpha_conversion": ({"width": lambda v: _whole(v) and v >= 2},),
+    "sap.client_consistency": (
+        {"clients": _texts},
+        {"parent": _name, "parent_column": _name},
+    ),
 }
 
 NUMERIC = frozenset({"integer", "decimal"})

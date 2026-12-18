@@ -546,6 +546,26 @@ databases and files, and get in by invitation link; staging serves demos.
         own error for one that cannot run (the error text can hold values from the data).
         Contracts show a custom rule and do not import one.
 
+- [x] **S8-3 SAP rule pack** — `docs/specs/036-sap-rule-pack.md` (18 Dec)
+      - Generated only on assets that look like SAP: a `MANDT` column or three SAP field names
+        (`sap.looks_like_sap`). Five rule checks — `sap.dats_valid`, `sap.alpha_conversion`,
+        `sap.currency_reference`, `sap.unit_reference`, `sap.client_consistency` — and the
+        store health item `sap.deletion_flag_share` for `LOEKZ`/`LOEVM`.
+      - A DATS column is found by its values (`YYYYMMDD` among the top values) and counts
+        `00000000` as empty, not invalid; a DATS export read as an integer is found too, while
+        a `00000000` keeps the column text.
+      - `TCURC` and `T006` are read when the source lists them as assets; otherwise ISO 4217
+        plus SAP's legacy currencies and the common SAP units apply.
+      - References are guessed by SAP key names (the parent named in `sap.SAP_KEY_PARENT` or
+        the only candidate with distinct values and `MANDT`), kept only at a 90 % match, and
+        required to match in the same client. Data-dictionary foreign keys (DD03L/DD08L) are
+        not built: their field names need a real extract or a HANA instance (S7-4) to verify.
+      - Not built: excluding deletion-flagged rows from completeness scoring on request; a
+        measure for the share of `00000000`.
+      - The pack has `pack = "sap"`: the accuracy benchmark and `test_checks.py` cover the
+        generic pack; `test_sap_pack.py` covers the anonymous SAP sample (`sap_sample.py`) and
+        `test_postgres.py` runs the same sample on Postgres.
+
 ## Maintenance (nightly runs)
 
 - [x] **CI red on every PR: vulnerable API dependencies and a core test that expired**

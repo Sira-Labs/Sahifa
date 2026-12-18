@@ -1,0 +1,205 @@
+"""The SAP rule pack (spec 036): detection, the checks on the synthetic SAP sample, the clean
+twin's silence, `TCURC` and `T006`, deletion flags as store health, and contract parameters."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from sahifa_core import contract, sap
+from sahifa_core.checks import BY_TYPE, CATALOGUE
+from sahifa_core.models import AssetProfile, AssetReport, CheckStatus, ScanReport
+from sahifa_core.sap_sample import write_sap_sample
+from sahifa_core.scan import ScanOptions, run_scan
+
+NOW = datetime(2026, 10, 2, 6, 0, tzinfo=UTC)
+
+SAP_TYPES = {
+    "sap.dats_valid",
+    "sap.alpha_conversion",
+    "sap.currency_reference",
+    "sap.unit_reference",
+    "sap.client_consistency",
+}
+
+
+@pytest.fixture(scope="session")
+def sap_report(tmp_path_factory: pytest.TempPathFactory) -> ScanReport:
+    d = tmp_path_factory.mktemp("sap_faulty")
+    write_sap_sample(d)
+    return run_scan(str(d), ScanOptions(sample_rows=0, now=NOW))
+
+
+@pytest.fixture(scope="session")
+def sap_clean_report(tmp_path_factory: pytest.TempPathFactory) -> ScanReport:
+    d = tmp_path_factory.mktemp("sap_clean")
+    write_sap_sample(d, clean=True)
+    return run_scan(str(d), ScanOptions(sample_rows=0, now=NOW))
+
+
+def sap_findings(report: ScanReport) -> dict[tuple[str, str | None], int]:
+    return {(f.asset, f.column): f.failed for f in report.findings if f.check_type in SAP_TYPES}
+
+
+def result_of(report: ScanReport, check_type: str, asset: str, column: str | None = None):  # type: ignore[no-untyped-def]
+    return next(
+        r
+        for a in report.assets
+        if a.ref.label == asset
+        for r in a.checks
+        if r.spec.type == check_type
+        and (column is None or (r.spec.column or ", ".join(r.spec.columns)) == column)
+    )
+
+
+def test_the_pack_is_five_rule_checks_of_r2() -> None:
+    assert {c.type for c in CATALOGUE if c.pack == "sap"} == SAP_TYPES
+    for t in SAP_TYPES:
+        check = BY_TYPE[t]
+        assert check.generated and check.release == "R2" and check.kind == "rule"
+
+
+def test_detection_needs_mandt_or_three_sap_fields(sap_clean_report: ScanReport) -> None:
+    assets = {a.ref.name: a for a in sap_clean_report.assets}
+
+    def profile(asset: AssetReport) -> AssetProfile:
+        return AssetProfile(ref=asset.ref, columns=[c.profile for c in asset.columns])
+
+    assert sap.looks_like_sap(profile(assets["BSEG"]))
+    assert sap.looks_like_sap(profile(assets["MARA"]))
+    # TCURC and T006 have no MANDT and too few SAP field names; the pack ignores them.
+    assert not sap.looks_like_sap(profile(assets["TCURC"]))
+    assert not sap.looks_like_sap(profile(assets["T006"]))
+    assert not [
+        c for c in sap_clean_report.checks if c.type in SAP_TYPES and c.asset.name in ("TCURC", "T006")
+    ]
+
+
+def test_the_generic_shop_gets_no_sap_check(shop_report: ScanReport) -> None:
+    assert not [c for c in shop_report.checks if c.type in SAP_TYPES]
+
+
+def test_the_pack_fires_on_the_sap_sample(sap_report: ScanReport) -> None:
+    by_type: dict[str, dict[tuple[str, str | None], int]] = {}
+    for f in sap_report.findings:
+        if f.check_type in SAP_TYPES:
+            by_type.setdefault(f.check_type, {})[(f.asset, f.column)] = f.failed
+    assert by_type == {
+        "sap.dats_valid": {("MARA", "ERSDA"): 2},
+        "sap.alpha_conversion": {("BSEG", "BELNR"): 1},
+        "sap.currency_reference": {("BSEG", "DMBTR, WAERS"): 2},
+        "sap.unit_reference": {("BSEG", "MENGE, MEINS"): 2},
+        "sap.client_consistency": {("KNA1", "MANDT"): 1, ("BSEG", "KUNNR"): 2},
+    }
+
+
+def test_clean_sap_sample_is_silent(sap_clean_report: ScanReport) -> None:
+    assert sap_clean_report.findings == []
+    assert not [h for h in sap_clean_report.health if h.type == "sap.deletion_flag_share"]
+    # The pack did run: every check of the sample was evaluated, with no failure.
+    evaluated = {
+        r.spec.type: r.evaluated
+        for a in sap_clean_report.assets
+        for r in a.checks
+        if r.spec.type in SAP_TYPES
+    }
+    assert set(evaluated) == SAP_TYPES
+    assert all(n > 0 for n in evaluated.values())
+    assert result_of(sap_clean_report, "sap.currency_reference", "BSEG").failed == 0
+    assert result_of(sap_clean_report, "sap.client_consistency", "BSEG", "KUNNR").failed == 0
+
+
+def test_sap_findings_explain_themselves(sap_report: ScanReport) -> None:
+    for f in sap_report.findings:
+        if f.check_type not in SAP_TYPES:
+            continue
+        assert f.summary and f.next_step and f.failed > 0
+        assert f.examples, f"{f.check_type} {f.column} has no examples"
+    dats = next(f for f in sap_report.findings if f.check_type == "sap.dats_valid")
+    assert {e.value for e in dats.examples} == {"20260230", "20261332"}
+    alpha = next(f for f in sap_report.findings if f.check_type == "sap.alpha_conversion")
+    assert [e.value for e in alpha.examples] == ["4711"]
+
+
+def test_zero_date_is_empty_not_invalid(tmp_path: Path) -> None:
+    rows = ["100,000000000000001000,20260115"] * 8
+    rows += ["100,000000000000001001,00000000", "100,000000000000001002,20261332"]
+    (tmp_path / "MARA.csv").write_text("MANDT,MATNR,ERSDA\n" + "\n".join(rows) + "\n")
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "sap.dats_valid", "MARA", "ERSDA")
+    assert result.evaluated == 9  # the 00000000 row is not in the domain
+    assert result.failed == 1
+    assert [e.value for e in result.examples] == ["20261332"]
+
+
+def test_currency_keys_are_read_from_tcurc(tmp_path: Path) -> None:
+    (tmp_path / "TCURC.csv").write_text("WAERS,ISOCD\nZ01,Z01\nZ02,Z02\n")
+    rows = ["100,Z01,12.50"] * 5 + ["100,Z02,99.00"] * 4 + ["100,QQQ,7.00"]
+    (tmp_path / "BSEG.csv").write_text("MANDT,WAERS,DMBTR\n" + "\n".join(rows) + "\n")
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "sap.currency_reference", "BSEG")
+    assert result.evaluated == 10
+    assert result.failed == 1  # Z01 and Z02 are valid: TCURC was read; QQQ is not
+
+
+def test_unit_keys_are_read_from_t006(tmp_path: Path) -> None:
+    write_sap_sample(tmp_path, clean=True)
+    clean = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    assert result_of(clean, "sap.unit_reference", "BSEG").failed == 0
+    # Without T006 the sample's own unit ZST is unknown: the lookup is what kept it clean.
+    (tmp_path / "T006.csv").unlink()
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "sap.unit_reference", "BSEG")
+    assert 0 < result.failed < result.evaluated
+
+
+def test_a_reference_guess_without_evidence_is_dropped(tmp_path: Path) -> None:
+    write_sap_sample(tmp_path, clean=True)
+    # KNA1 holds other customer numbers than BSEG refers to: the guess is kept only at 90 %.
+    rows = (tmp_path / "KNA1.csv").read_text().splitlines()
+    header = rows[0]
+    changed = [header]
+    for line in rows[1:]:
+        parts = line.split(",")
+        parts[1] = f"{int(parts[1]) + 5000:010d}"
+        changed.append(",".join(parts))
+    (tmp_path / "KNA1.csv").write_text("\n".join(changed) + "\n")
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    assert "sap.client_consistency" not in {
+        r.spec.type
+        for a in report.assets
+        for r in a.checks
+        if a.ref.name == "BSEG" and r.spec.column == "KUNNR"
+    }
+
+
+def test_deletion_flags_are_store_health(tmp_path: Path) -> None:
+    write_sap_sample(tmp_path, clean=True, deletion_flags=True)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    items = [h for h in report.health if h.type == "sap.deletion_flag_share"]
+    assert len(items) == 1
+    assert (items[0].asset, items[0].column) == ("MARA", "LOEVM")
+    assert "2 of 75" in items[0].summary
+    assert report.findings == []
+
+
+def test_pack_parameters_have_a_contract_form(sap_report: ScanReport) -> None:
+    for s in sap_report.checks:
+        if s.type in SAP_TYPES:
+            assert contract.params_problem(s.type, contract.clean_params(s.params)) is None, s
+
+
+def test_a_missing_parent_is_unevaluated(tmp_path: Path) -> None:
+    write_sap_sample(tmp_path, clean=True)
+    first = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    saved: dict[str, list] = {}
+    for s in first.checks:
+        if s.type in SAP_TYPES:
+            saved.setdefault(s.asset.label, []).append(s.model_copy(update={"status": CheckStatus.LOCKED}))
+    (tmp_path / "KNA1.csv").unlink()
+    again = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW), saved=saved)
+    bseg = next(a for a in again.assets if a.ref.name == "BSEG")
+    assert bseg.error is None
+    assert any(u.reason == "parent_missing" and u.spec.column == "KUNNR" for u in bseg.unevaluated)

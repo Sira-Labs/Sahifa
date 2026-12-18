@@ -54,6 +54,7 @@ ignore = ["S101", "S608", "RUF001", "RUF002", "RUF003"]
 "tests/*" = ["S", "T20"]
 "src/sahifa_core/cli.py" = ["T20"]
 "src/sahifa_core/synth.py" = ["S311"]  # demo data, not security
+"src/sahifa_core/sap_sample.py" = ["S311"]  # sample data, not security
 
 [tool.mypy]
 python_version = "3.11"

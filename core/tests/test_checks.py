@@ -7,8 +7,10 @@ import pytest
 from sahifa_core.checks import CATALOGUE
 
 # A check only a person writes has its fault and clean tests where it is tested (spec 034).
-RULES = sorted(c.type for c in CATALOGUE if c.kind == "rule" and c.generated)
+RULES = sorted(c.type for c in CATALOGUE if c.kind == "rule" and c.generated and c.pack is None)
 BASELINES = sorted(c.type for c in CATALOGUE if c.kind == "baseline")
+# The SAP pack's checks run on SAP data only and have their fault and clean tests on the SAP
+# sample (spec 036, test_sap_pack.py).
 
 
 @pytest.mark.parametrize("check", RULES)

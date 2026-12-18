@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, TypeVar
 
-from . import semantics
+from . import sap, semantics
 from .checks import BY_TYPE, CATALOGUE, VALUE_CHECKS, Check, Context
 from .checks.base import pct
 from .checks.lifecycle import keeps_saved, reconcile
@@ -302,9 +302,21 @@ def missing_reason(s: CheckSpec, ctx: Context) -> str | None:
     present = {c.name for c in ctx.asset.columns}
     if any(c not in present for c in [s.column or "", *s.columns] if c):
         return "column_missing"
-    parent = s.params.get("parent") if s.type == "sah.foreign_key" else None
+    parent = (
+        s.params.get("parent")
+        if s.type == "sah.foreign_key" or (s.type == "sap.client_consistency" and "parent" in s.params)
+        else None
+    )
     if parent is not None and parent not in ctx.assets:
         return "parent_missing"
+    if s.type == "sap.client_consistency" and "parent" in s.params and parent is not None:
+        other = ctx.assets[parent]
+        if (
+            other.column(str(s.params.get("parent_column", ""))) is None
+            or sap.mandt_column(other) is None
+            or sap.mandt_column(ctx.asset) is None
+        ):
+            return "column_missing"
     if s.type == CUSTOM_SQL:
         try:
             BY_TYPE[s.type].fail(s, ctx)
@@ -822,4 +834,24 @@ def health_items(profiles: list[AssetProfile], kind: str) -> list[Any]:
                         f"({pct(c.non_null, c.non_null)} of values are numeric).",
                     )
                 )
+        if sap.looks_like_sap(p):
+            for c in p.columns:
+                if c.name.upper() not in sap.SAP_DELETION_FLAGS or p.sample_rows == 0:
+                    continue
+                flagged = sum(
+                    v.count for v in c.top if v.value is not None and v.value.strip().upper() == "X"
+                )
+                if c.top_truncated:
+                    # "X" or blank only: what is not blank is flagged (profile counts blanks).
+                    flagged = max(flagged, c.non_null - (c.blanks or 0))
+                if flagged:
+                    items.append(
+                        HealthItem(
+                            type="sap.deletion_flag_share",
+                            asset=p.ref.label,
+                            column=c.name,
+                            summary=f"{p.ref.label}.{c.name} has {flagged:,} of {c.rows:,} rows "
+                            f"flagged for deletion ({pct(flagged, c.rows)}).",
+                        )
+                    )
     return items
