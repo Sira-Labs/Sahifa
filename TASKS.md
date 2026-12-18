@@ -602,6 +602,24 @@ databases and files, and get in by invitation link; staging serves demos.
         profile as well (`profile.mask_personal`, called after the asset's checks and before
         the report is built), and `test_no_value_of_a_personal_pack_column_is_in_the_report`
         greps the whole report for the sample's raw VAT and national-ID values.
+      - Second review round of PR #96 (GLM second opinion and CodeRabbit): the column a pack
+        check names personal is now masked from the check candidates before the evidence rule
+        can drop one (`test_a_dropped_pack_candidate_still_masks_its_column`), and is never a
+        segment column of an explanation, which printed a BSN value in its text
+        (`test_a_personal_pack_column_is_never_a_segment_column`). `eu.postcode` applies to a
+        whole-number column as the national-ID check does
+        (`test_a_postcode_read_as_a_whole_number_is_checked`); French postcodes admit the
+        overseas departments and Monaco (`test_french_overseas_postcodes_are_valid`, 01000–
+        99999). The postcode country is the name's last word only (`zip_at_checkout` is no
+        Austrian column, `test_a_country_word_in_the_middle_of_a_name_is_not_the_country`),
+        then the table's country column, and only then the inferred `postcode_de`
+        (`test_the_country_column_beats_the_inferred_postcode_type`). Spec 037, ADR-0019 and
+        the catalogue follow.
+      - Not changed from that round (nits, recorded): alpha-3 country codes are not mapped to
+        alpha-2 for postcode detection; the dead `code_postal`/`codigo_postal` entries in
+        `_POSTCODE_PREFIXES` (`_words` splits on `_`); the Belgian national number has no
+        scan-level vector in the sample (unit vectors only); `test_benchmark_small_run` still
+        allows the measured `sah.volume_trend` miss instead of taking `now` in `run_benchmark`.
       - Open from the story's line: check 11 `sah.code_list` (built-in ISO 3166-2, NUTS and
         ICD-10 lists are licensed data; an owner-uploaded list is a story of its own), check
         21 `sah.mixed_types` and check 23 `sah.aggregate_balance`. Not built: other national

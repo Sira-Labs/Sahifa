@@ -20,23 +20,26 @@ Three rule checks of R2, generated from the profile, evaluated in Python over th
 values, `Check.pack = "eu"`, key `eu.<name>:<asset label>:<column>`. Detection and value rules
 live in `core/src/sahifa_core/europe.py`, the checks in `checks/eu_pack.py`.
 
-- **`eu.postcode`** (validity, a column, severity medium, not personal). Applies to a text
-  column whose name names a postcode (`postcode`, `plz`, `postleitzahl`, `zip`, `postal`, `cp`,
-  `cap`, `psc`, `code_postal`, `codigo_postal`, `postcode_<cc>`, ...) or whose inferred type is
-  `postcode_de`, when the country is named: by the column name (`code_postal` → FR, `plz` →
-  DE, `postcode_pl` → PL, `postcode_de` → DE), else by the asset's country column when its
-  values name one country, else nothing. A postcode's digits alone do not say which country
-  they belong to; without a country named no check is generated. Nor does a name alone make a
-  column a list of postcodes: at least four in five of the seen values must look like a
-  postcode of some known country (`europe.postcode_column_holds_postcodes`), so a `cap` column
-  of words or a `postal_address` column of addresses gets no check, while a `plz` column of
-  Dutch postcodes is still checked against the German rule. Parameter `{"country": "<CC>"}`
-  with CC in `europe.POSTCODES` (AT, BE, CH, CZ, DE, DK, ES, FI, FR, IT, LU, NL, NO, PL, PT,
-  SE); spaces and dashes are ignored, the value is upper-cased. **Fails:** a non-blank value
-  that is not a postcode of that country — the format and the range of the national operator
-  (DE `01001`–`99998`, NL four digits and two letters, FR five digits or `2A`/`2B` and three,
-  PL five digits with or without the dash, ...). **Explain:** "{k} of {n} values in
-  {asset}.{column} are not a valid {label} ({share})."
+- **`eu.postcode`** (validity, a column, severity medium, not personal). Applies to a text or
+  whole-number column whose name names a postcode (`postcode`, `plz`, `postleitzahl`, `zip`,
+  `postal`, `cp`, `cap`, `psc`, `code_postal`, `codigo_postal`, `postcode_<cc>`, ...) or whose
+  inferred type is `postcode_de`, when the country is named: by the column name (`code_postal`
+  → FR, `plz` → DE, `postcode_pl` → PL, `postcode_de` → DE; a country code counts as the last
+  word of the name only, so `zip_at_checkout` names no country), else by the asset's country
+  column when its values name one country, else by the inferred type (`postcode_de` → DE),
+  else nothing. A postcode's digits alone do not say which country they belong to; without a
+  country named no check is generated. Nor does a name alone make a column a list of
+  postcodes: at least four in five of the seen values must look like a postcode of some known
+  country (`europe.postcode_column_holds_postcodes`), so a `cap` column of words or a
+  `postal_address` column of addresses gets no check, while a `plz` column of Dutch postcodes
+  is still checked against the German rule. A postcode read as a whole number is checked with
+  the digits as stored, as the national-ID check does. Parameter `{"country": "<CC>"}` with CC
+  in `europe.POSTCODES` (AT, BE, CH, CZ, DE, DK, ES, FI, FR, IT, LU, NL, NO, PL, PT, SE);
+  spaces and dashes are ignored, the value is upper-cased. **Fails:** a non-blank value that is
+  not a postcode of that country — the format and the range of the national operator (DE
+  `01001`–`99998`, NL four digits and two letters, FR five digits `01000`–`99999` (overseas
+  departments included) or `2A`/`2B` and three, PL five digits with or without the dash, ...).
+  **Explain:** "{k} of {n} values in {asset}.{column} are not a valid {label} ({share})."
 - **`eu.vat_id`** (validity, a column, severity high, personal). Applies to a text column whose
   inferred type is `eu_vat` or whose name has a VAT word (`vat`, `vat_id`, `ustidnr`, `tva`,
   `tva_intra`, `btw`, `moms`, `alv`, `iva`, `partita_iva`, `nif`, `nip`, ...) — whole words or
@@ -90,19 +93,23 @@ ES, PL, PT, SE, DK, FI, LU). Every value is synthetic.
 4. A finding carries its summary, next step and up to five examples. VAT IDs and national
    numbers are personal data whatever their inferred type says: their examples are masked
    (`Check.personal`), and so is the column's profile in the report — top values masked,
-   numeric min, max, mean and quantiles dropped (`profile.mask_personal`). A postcode is
-   shown. An asset whose checks could not run reports the error and no profile values: which
-   columns are personal is a result of the checks.
+   numeric min, max, mean and quantiles dropped (`profile.mask_personal`). A column a check
+   names personal is masked also when the evidence rule drops that check: the name is what
+   makes the column personal, and a column whose values mostly fail is the last one to print.
+   Such a column is never a segment column either: a finding's explanation prints no value of
+   it. A postcode is shown. An asset whose checks could not run reports the error and no
+   profile values: which columns are personal is a result of the checks.
 5. A VAT or national-ID candidate whose values pass fewer than four in five
    (`europe.KEEP_SHARE`) is dropped from the scan; a check the owner locked stays. A postcode
    candidate is gated before it is made: its seen values must look like postcodes of some
    known country (four in five).
-6. A national number read as a whole number (`INTEGER`) is checked with the digits as stored:
-   an identifier whose leading zero was lost in the load fails, as it would in any join on
-   the value.
+6. A national number or postcode read as a whole number (`INTEGER`) is checked with the
+   digits as stored: an identifier whose leading zero was lost in the load fails, as it would
+   in any join on the value.
 7. The generic checks are not changed: `sah.semantic_format` still validates the format of an
    `eu_vat` column and may infer `postcode_de` for any five-digit postcode column (its name
-   hints include `postal`); the pack's postcode check names the country its own name says.
+   hints include `postal`); the pack's postcode check names the country its own name says,
+   else the table's country column, and only then falls back to the inferred type.
 8. No API, web or migration change: the pack's checks reach the API like every generated check.
 9. No lookup against VIES or any other register happens; a check digit finds a typo, it does
    not say whether a number is registered.
@@ -131,7 +138,18 @@ ES, PL, PT, SE, DK, FI, LU). Every value is synthetic.
 - [x] A column of format-right random VAT numbers is dropped, a column with a few typos is
       kept (`test_a_column_of_random_vat_numbers_is_dropped`,
       `test_a_vat_column_with_some_typos_is_kept`).
-- [x] A national number read as an integer is checked (`test_a_national_id_read_as_an_integer`).
+- [x] A national number read as an integer is checked (`test_a_national_id_read_as_an_integer`);
+      so is a postcode (`test_a_postcode_read_as_a_whole_number_is_checked`).
+- [x] A personal column is masked also when its check is dropped by the evidence rule and is
+      never a segment column of an explanation
+      (`test_a_dropped_pack_candidate_still_masks_its_column`,
+      `test_a_personal_pack_column_is_never_a_segment_column`).
+- [x] The country of a postcode is the name's last word, else the table's country column,
+      else the inferred `postcode_de` — not a two-letter word inside a name, not the inferred
+      type over a country column (`test_a_country_word_in_the_middle_of_a_name_is_not_the_country`,
+      `test_the_country_column_beats_the_inferred_postcode_type`).
+- [x] French postcodes of the overseas departments and Monaco are valid
+      (`test_french_overseas_postcodes_are_valid`).
 - [x] VAT numbers are judged per country and national numbers by their check digit
       (`test_vat_numbers_are_checked_by_country`, `test_national_ids_are_checked_by_their_check_digit`).
 - [x] Postcodes are judged per country (`test_postcodes_are_checked_by_country`).
@@ -161,5 +179,6 @@ integer column, every check-digit vector, contract forms. `core/tests/test_check
   (ADR-0019).
 - **A wider set of `postcode_*` semantic types** in `semantics`: the generic check 5 may still
   infer `postcode_de` for a five-digit postcode column of another country; the pack's check
-  names the right country. A follow-up in `TASKS.md`.
+  follows the column name, then the table's country column, and falls back to the inferred
+  type only for a table that names no country. A follow-up in `TASKS.md`.
 - **VIES or any registry lookup**, and checking that a VAT ID and a country column agree.

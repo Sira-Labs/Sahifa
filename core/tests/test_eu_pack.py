@@ -419,3 +419,79 @@ def test_national_ids_are_checked_by_their_check_digit(kind: str, value: str, ok
 )
 def test_postcodes_are_checked_by_country(country: str, value: str, ok: bool) -> None:
     assert europe.postcode_ok(country, value) is ok
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["97100", "97200", "97400", "97600", "98000", "01000"],
+)
+def test_french_overseas_postcodes_are_valid(value: str) -> None:
+    # Guadeloupe, Martinique, Réunion, Mayotte, Monaco and a metropolitan code with a leading
+    # zero: all assigned French postcodes, none inside 1000–95999.
+    assert europe.postcode_ok("FR", value)
+
+
+def test_a_personal_pack_column_is_never_a_segment_column(tmp_path: Path) -> None:
+    # A column whose name says national number is personal even when the check on it is not
+    # what carries the finding: a segment explanation must not print one of its values.
+    bsns = ["486398614", "111222333", "123456782", "950517094"]
+    rows = [[str(i), bsn, "DE", "1011" if bsn == bsns[0] else "10115"] for i, bsn in enumerate(bsns * 10)]
+    write_csv(tmp_path, "people", ["id", "bsn", "country", "postcode"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    finding = next(f for f in report.findings if f.check_type == "eu.postcode")
+    text = finding.explanation.text if finding.explanation else ""
+    assert "bsn" not in text
+    dump = report.model_dump_json()
+    assert not [b for b in bsns if b in dump], "a BSN is in the report"
+
+
+def test_a_dropped_pack_candidate_still_masks_its_column(tmp_path: Path) -> None:
+    # The evidence rule drops a national-ID check whose values mostly fail the check digit.
+    # The column's name still says national number, so its profile must not show the values.
+    bad = ["36574261800", "98415238700"]
+    rows = [[str(i), n] for i, n in enumerate(bad * 10, start=1)]
+    write_csv(tmp_path, "people", ["id", "steuer_id"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    assert not [s for s in report.checks if s.type == "eu.national_id"]
+    assert "36574261800" not in report.model_dump_json()
+    prof = next(c.profile for a in report.assets for c in a.columns if c.profile.name == "steuer_id")
+    assert prof.top and all(t.masked and "•" in (t.value or "") for t in prof.top)
+    assert prof.min is None and prof.max is None and prof.mean is None and prof.quantiles is None
+
+
+def test_a_postcode_read_as_a_whole_number_is_checked(tmp_path: Path) -> None:
+    # `code_postal` without a leading zero is read as INTEGER by a file source; the check
+    # applies to the digits as stored, as the national-ID check does.
+    rows = [[str(i), "FR", "75008"] for i in range(1, 20)]
+    rows.append(["20", "FR", "7500"])
+    write_csv(tmp_path, "clients", ["id", "pays", "code_postal"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    postcode = next(c.profile for a in report.assets for c in a.columns if c.profile.name == "code_postal")
+    assert postcode.logical_type.value == "integer"
+    result = result_of(report, "eu.postcode", "clients", "code_postal")
+    assert result.spec.params == {"country": "FR"}
+    assert result.evaluated == 20 and result.failed == 1
+
+
+def test_a_country_word_in_the_middle_of_a_name_is_not_the_country(tmp_path: Path) -> None:
+    # `at` is an English word: `zip_at_checkout` holds German postcodes in a German table.
+    rows = [[str(i), "DE", f"{10115 + i}"] for i in range(1, 21)]
+    write_csv(tmp_path, "shops", ["id", "country", "zip_at_checkout"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "eu.postcode", "shops", "zip_at_checkout")
+    assert result.spec.params == {"country": "DE"}
+    assert result.failed == 0
+
+
+def test_the_country_column_beats_the_inferred_postcode_type(tmp_path: Path) -> None:
+    # Five-digit Italian postcodes look German to `sah.semantic_format` (country `IT` is in the
+    # table): the pack must follow the table's country, not the inferred type.
+    rows = [[str(i), "IT", "20100"] for i in range(1, 18)]
+    rows += [["18", "IT", "00118"], ["19", "IT", "90100"], ["20", "IT", "40100"]]
+    write_csv(tmp_path, "shops", ["id", "country", "postcode"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    postcode = next(c.profile for a in report.assets for c in a.columns if c.profile.name == "postcode")
+    assert postcode.semantic_type == "postcode_de"
+    result = result_of(report, "eu.postcode", "shops", "postcode")
+    assert result.spec.params == {"country": "IT"}
+    assert result.failed == 0

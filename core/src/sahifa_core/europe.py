@@ -271,7 +271,9 @@ def _five(s: str, lo: int, hi: int) -> bool:
 def _postcode_fr(s: str) -> bool:
     if s[:2] in ("2A", "2B"):
         return len(s) == 5 and _digits(s[2:])
-    return _five(s, 1000, 95999)
+    # 01000–95999 metropolitan, 97100–98899 the overseas departments and collectivities and
+    # Monaco's 98000: every assigned French postcode is a five-digit number from 01000 on.
+    return _five(s, 1000, 99999)
 
 
 def _postcode_nl(s: str) -> bool:
@@ -340,7 +342,9 @@ _COUNTRY_WORDS = frozenset({"country", "land", "nation", "ctry", "pays", "paese"
 
 
 def is_postcode_column(col: ColumnProfile) -> bool:
-    if col.logical_type != LogicalType.TEXT:
+    """A column that may hold postcodes: a text or whole-number column whose name or inferred
+    type says postcode. A number read as an integer is checked with its digits as stored."""
+    if col.logical_type not in (LogicalType.TEXT, LogicalType.INTEGER):
         return False
     if col.semantic_type == "postcode_de":
         return True
@@ -404,8 +408,10 @@ def _country_of(asset: AssetProfile) -> str | None:
 def postcode_country(col: ColumnProfile, asset: AssetProfile) -> str | None:
     """The country whose postcode format applies to this column, or None when the country is
     not named: a postcode's digits alone do not say which country's format they follow. A name
-    that names a country (`code_postal`, `postcode_de`) comes before the inferred type, which
-    may be `postcode_de` for any five-digit postcode column (`sah.semantic_format`'s guess)."""
+    that names a country (`code_postal`, `postcode_de`, or a country code as the name's last
+    word: `postcode_pl`, `plz_at`) comes before the asset's country column, which comes
+    before the inferred type, which may be `postcode_de` for any five-digit postcode column
+    (`sah.semantic_format`'s guess)."""
     lowered = col.name.lower()
     words = _words(col.name)
     if lowered in _POSTCODE_NAMES:
@@ -413,12 +419,16 @@ def postcode_country(col: ColumnProfile, asset: AssetProfile) -> str | None:
     for name, country in _POSTCODE_NAMES.items():
         if "_" in name and name in lowered:
             return country
-    for word in words:
-        if len(word) == 2 and word.upper() in POSTCODES:
-            return word.upper()
+    # Only the last word: `at`, `de`, `it`, `no` are ordinary words inside a name
+    # (`zip_at_checkout`, `no_postcode`), a country code after the postcode word is one.
+    if words and len(words[-1]) == 2 and words[-1].upper() in POSTCODES:
+        return words[-1].upper()
+    asset_country: str | None = _country_of(asset)
+    if asset_country is not None:
+        return asset_country
     if col.semantic_type == "postcode_de":
         return "DE"
-    return _country_of(asset)
+    return None
 
 
 # --- national identification numbers ---------------------------------------------------------

@@ -385,6 +385,10 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
                 cannot_run(s, e)
                 continue
         specs.append((BY_TYPE[s.type], copy))
+    # A column whose check names it as personal data stays personal whatever happens to the
+    # check: the evidence rule drops a check whose values mostly fail, and a column with the
+    # worst values is the last one to print. Taken from the candidates, before `accept`.
+    out.personal_columns = {s.column for c, s in specs if c.personal and s.column}
     counts: dict[str, tuple[int, int, list[tuple[str, int]]]] = {}
     # A condition a person wrote is counted in a statement of its own, within the statement
     # timeout on every engine: it must not cost the table's other checks their one query.
@@ -479,7 +483,6 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
             dropped.add(s.id)
             continue
         kept.append((c, s))
-    out.personal_columns = {s.column for c, s in kept if c.personal and s.column}
     # Examples for at most EXAMPLES_PER_ASSET failing SQL checks: those that score (findings)
     # before proposals, the most severe first.
     wants = [(c, s) for c, s in kept if counts[s.id][1] > 0 and c.evaluation == "sql" and not counts[s.id][2]]
@@ -509,7 +512,7 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
             continue
         result.examples_skipped = skipped
         out.results.append(result)
-    explain_findings(ctx, kept, out.results, values_cache)
+    explain_findings(ctx, kept, out.results, values_cache, out.personal_columns)
     out.specs = [s for s in out.specs if s.id not in dropped]
     return out
 
@@ -525,9 +528,10 @@ SEGMENT_VALUE_SHOWN = 200
 FAILING_VALUES = 500
 
 
-def segment_columns(ctx: Context) -> list[str]:
+def segment_columns(ctx: Context, personal: set[str] | frozenset[str] = frozenset()) -> list[str]:
     """The columns whose values split a table into a few segments: few distinct values, known
-    in full, not personal data. Fewest values first."""
+    in full, not personal data — including the columns a pack check declared personal, whose
+    values a segment would otherwise print. Fewest values first."""
     found = [
         c
         for c in ctx.asset.columns
@@ -535,6 +539,7 @@ def segment_columns(ctx: Context) -> list[str]:
         and 2 <= (c.distinct or 0) <= SEGMENT_VALUES
         and not c.top_truncated
         and c.semantic_type not in semantics.PERSONAL
+        and c.name not in personal
     ]
     return [c.name for c in sorted(found, key=lambda c: (c.distinct or 0, c.position))[:SEGMENT_COLUMNS]]
 
@@ -571,6 +576,7 @@ def explain_findings(
     evaluated: list[tuple[Check, CheckSpec]],
     results: list[CheckResult],
     values_cache: dict[str, list[tuple[str, int]]],
+    personal: set[str] | frozenset[str] = frozenset(),
 ) -> None:
     """Attach to each finding of the asset the segment its failing rows cluster in, if there is
     one. Reads the sample once per segment column; an asset without findings costs nothing."""
@@ -585,7 +591,7 @@ def explain_findings(
             wanted.append((s, *predicates))
     wanted.sort(key=lambda w: list(SEVERITY_ORDER).index(w[0].severity))
     wanted = wanted[:EXPLAINED_PER_ASSET]
-    columns = segment_columns(ctx) if wanted else []
+    columns = segment_columns(ctx, personal) if wanted else []
     found: dict[str, list[Cluster]] = {}
     for column in columns:
         about = [w for w in wanted if column != w[0].column and column not in w[0].columns]

@@ -30,10 +30,11 @@ profile, namespace `eu.`, `pack = "eu"`, evaluated in Python, with their own sam
 (`europe_sample.py`, `test_eu_pack.py`). The generic catalogue is not changed.
 
 1. **`eu.postcode`** — the postcode of one named country. The country is named by the column
-   name (`plz`, `code_postal`, `postcode_pl`, ...), else by the asset's country column when it
-   holds one country; a postcode's digits alone do not say which country's format they follow,
-   so without a country there is no check. Nothing about the country is guessed from the
-   values. Not personal: examples show the value.
+   name (`plz`, `code_postal`, `postcode_pl`, ..., a country code as the last word only), else
+   by the asset's country column when it holds one country, else — for a text or whole-number
+   column whose inferred type is `postcode_de` — Germany; a postcode's digits alone do not say
+   which country's format they follow, so without a country there is no check. Nothing about
+   the country is guessed from the values. Not personal: examples show the value.
 2. **`eu.vat_id`** — format and, where the country's number has one, the check digit after the
    two-letter prefix. Check digits are verified for AT, BE, DE, DK, ES, FI, FR, IT, LU, PL,
    PT, SE; other prefixes of `semantics.EU_VAT` (including `EL` and `XI`) are held to their
@@ -50,8 +51,11 @@ profile, namespace `eu.`, `pack = "eu"`, evaluated in Python, with their own sam
    the column's profile is masked with them (top values masked, numeric min, max, mean and
    quantiles dropped) — a national number read as a whole number has no semantic type of
    its own, and the mean of a column that carries the same number in every row is that
-   number. When an asset's checks cannot run, nothing says which of its columns are personal,
-   so the value-bearing part of its whole profile is withheld and the asset carries the error.
+   number. The column is masked because a check candidate names it personal, so the evidence
+   rule cannot un-mask it by dropping the check, and it is never a segment column of an
+   explanation. When an asset's checks cannot run, nothing says which of its columns are
+   personal, so the value-bearing part of its whole profile is withheld and the asset carries
+   the error.
 4. **The evidence rule.** A check on VAT numbers or national numbers is kept only when at
    least four in five of the column's non-blank values pass (`europe.KEEP_SHARE`); below that
    the name is not evidence enough and the candidate is dropped like a weak inferred foreign
