@@ -11,6 +11,7 @@ from ..models import CheckSpec, ColumnProfile, Dimension, LogicalType, Role, Sev
 from ..profile import pattern_regex
 from ..sql import DATE_LIKE, LEADING_ZERO_NUMBER, NON_PRINTING_CLASS, NUMERIC_LIKE
 from .base import Check, Context, pct, where
+from .eu_pack import EU_CHECKS
 
 KEYISH = (Role.KEY, Role.FOREIGN_KEY)
 FUTURE_OK = (
@@ -1213,6 +1214,7 @@ CATALOGUE: tuple[Check, ...] = (
     SchemaDrift(),
     VolumeTrend(),
     CustomSql(),
+    *EU_CHECKS,
 )
 BY_TYPE: dict[str, Check] = {c.type: c for c in CATALOGUE}
 # Checks that count values. On a column of personal data a hand-written one would answer "is

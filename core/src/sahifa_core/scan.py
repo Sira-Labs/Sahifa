@@ -674,7 +674,7 @@ def result_of(
         population = max(n, round(n * ctx.asset.population / rows)) if ctx.asset.sampled else n
     ratio, low, high = check_interval(n, k, population)
     col = ctx.asset.column(s.column) if s.column else None
-    personal = bool(col and col.semantic_type in semantics.PERSONAL)
+    personal = bool((col and col.semantic_type in semantics.PERSONAL) or c.personal)
     shown = [
         ValueCount(value=semantics.mask(v) if personal else v[:200], count=m, masked=personal)
         for v, m in examples[: c.max_examples]

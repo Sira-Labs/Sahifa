@@ -21,7 +21,7 @@ from typing import Any
 
 import yaml
 
-from . import semantics
+from . import europe, semantics
 from .checks import BY_TYPE, VALUE_CHECKS
 from .errors import UsageError
 from .models import AssetRef, CheckSpec, CheckStatus, Dimension, LogicalType, ScanReport, Severity
@@ -241,6 +241,8 @@ PARAMS: dict[str, tuple[Form, ...]] = {
     "sah.schema_drift": ({"columns": _schema_columns},),
     "sah.freshness": ({"max_age_hours": lambda v: _number(v) and v > 0},),
     "sah.volume_trend": ({"rate": _rate, "days": lambda v: _whole(v) and 7 <= v <= 366},),
+    "eu.postcode": ({"country": lambda v: _text(v) and v in europe.POSTCODES},),
+    "eu.national_id": ({"kind": lambda v: _text(v) and v in europe.NATIONAL_IDS},),
 }
 
 NUMERIC = frozenset({"integer", "decimal"})

@@ -1,0 +1,296 @@
+"""The European rule pack (spec 037): the checks on the synthetic sample, the clean twin's
+silence, the evidence rule, masking, country detection, and the check-digit vectors."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from sahifa_core import contract, europe
+from sahifa_core.checks import BY_TYPE, CATALOGUE
+from sahifa_core.europe_sample import write_european_sample
+from sahifa_core.models import AssetProfile, AssetRef, ColumnProfile, LogicalType, ScanReport
+from sahifa_core.scan import ScanOptions, run_scan
+
+NOW = datetime(2026, 10, 2, 6, 0, tzinfo=UTC)
+
+EU_TYPES = {
+    "eu.postcode",
+    "eu.vat_id",
+    "eu.national_id",
+}
+
+
+@pytest.fixture(scope="session")
+def eu_report(tmp_path_factory: pytest.TempPathFactory) -> ScanReport:
+    d = tmp_path_factory.mktemp("eu_faulty")
+    write_european_sample(d)
+    return run_scan(str(d), ScanOptions(sample_rows=0, now=NOW))
+
+
+@pytest.fixture(scope="session")
+def eu_clean_report(tmp_path_factory: pytest.TempPathFactory) -> ScanReport:
+    d = tmp_path_factory.mktemp("eu_clean")
+    write_european_sample(d, clean=True)
+    return run_scan(str(d), ScanOptions(sample_rows=0, now=NOW))
+
+
+def result_of(report: ScanReport, check_type: str, asset: str, column: str | None = None):  # type: ignore[no-untyped-def]
+    return next(
+        r
+        for a in report.assets
+        if a.ref.label == asset
+        for r in a.checks
+        if r.spec.type == check_type
+        and (column is None or (r.spec.column or ", ".join(r.spec.columns)) == column)
+    )
+
+
+def text_asset(name: str, semantic: str | None = None) -> AssetProfile:
+    col = ColumnProfile(
+        name=name,
+        position=1,
+        physical_type="VARCHAR",
+        logical_type=LogicalType.TEXT,
+        semantic_type=semantic,
+    )
+    return AssetProfile(ref=AssetRef(name="shops"), columns=[col])
+
+
+def write_csv(directory: Path, name: str, header: list[str], rows: list[list[str]]) -> None:
+    lines = [",".join(header)] + [",".join(r) for r in rows]
+    (directory / f"{name}.csv").write_text("\n".join(lines) + "\n")
+
+
+def test_the_pack_is_three_rule_checks_of_r2() -> None:
+    assert {c.type for c in CATALOGUE if c.pack == "eu"} == EU_TYPES
+    for t in EU_TYPES:
+        check = BY_TYPE[t]
+        assert check.generated and check.release == "R2" and check.kind == "rule"
+    assert BY_TYPE["eu.vat_id"].personal and BY_TYPE["eu.national_id"].personal
+    assert not BY_TYPE["eu.postcode"].personal
+
+
+def test_the_generic_shop_gets_no_eu_check(shop_report: ScanReport) -> None:
+    assert not [s for s in shop_report.checks if s.type in EU_TYPES]
+
+
+def test_the_pack_fires_on_the_european_sample(eu_report: ScanReport) -> None:
+    by_type: dict[str, dict[tuple[str, str | None], int]] = {}
+    for f in eu_report.findings:
+        if f.check_type in EU_TYPES:
+            by_type.setdefault(f.check_type, {})[(f.asset, f.column)] = f.failed
+    assert by_type == {
+        "eu.postcode": {
+            ("customers_de", "postcode"): 2,
+            ("customers_nl", "postcode"): 1,
+            ("clients_fr", "code_postal"): 1,
+        },
+        "eu.vat_id": {
+            ("customers_de", "vat_id"): 2,
+            ("customers_nl", "vat_id"): 1,
+            ("clients_fr", "tva_intra"): 1,
+            ("companies", "vat_id"): 1,
+        },
+        "eu.national_id": {
+            ("customers_de", "steuer_id"): 1,
+            ("customers_nl", "bsn"): 1,
+        },
+    }
+
+
+def test_clean_european_sample_is_silent(eu_clean_report: ScanReport) -> None:
+    assert eu_clean_report.findings == []
+    results = [r for a in eu_clean_report.assets for r in a.checks if r.spec.type in EU_TYPES]
+    assert {r.spec.type for r in results} == EU_TYPES
+    assert all(r.evaluated == 300 and r.failed == 0 and r.passed for r in results)
+
+
+def test_eu_findings_explain_themselves(eu_report: ScanReport) -> None:
+    for f in eu_report.findings:
+        if f.check_type not in EU_TYPES:
+            continue
+        assert f.summary and f.next_step and f.examples
+        assert f.failed > 0 and f.evaluated >= f.failed
+
+
+def test_personal_pack_examples_are_masked(eu_report: ScanReport) -> None:
+    vat = result_of(eu_report, "eu.vat_id", "customers_de", "vat_id")
+    assert vat.examples and all(e.masked and "•" in (e.value or "") for e in vat.examples)
+    steuer = result_of(eu_report, "eu.national_id", "customers_de", "steuer_id")
+    assert steuer.examples and all(e.masked and "•" in (e.value or "") for e in steuer.examples)
+    # A postcode is not personal data: the failing value is shown.
+    postcode = result_of(eu_report, "eu.postcode", "customers_de", "postcode")
+    assert {e.value for e in postcode.examples} == {"1234", "00000"}
+    assert not any(e.masked for e in postcode.examples)
+
+
+def test_the_country_of_a_postcode_comes_from_the_name() -> None:
+    def country(name: str, semantic: str | None = None) -> str | None:
+        asset = text_asset(name, semantic)
+        return europe.postcode_country(asset.columns[0], asset)
+
+    assert country("postcode_de") == "DE"
+    assert country("plz") == "DE"
+    assert country("code_postal") == "FR"
+    assert country("postcode_pl") == "PL"
+    assert country("postcode") is None  # no country named, no country column
+    assert country("postcode", "postcode_de") == "DE"
+
+
+def test_the_country_of_a_postcode_comes_from_the_country_column(
+    eu_clean_report: ScanReport,
+) -> None:
+    asset = next(a for a in eu_clean_report.assets if a.ref.name == "customers_nl")
+    profile = AssetProfile(ref=asset.ref, columns=[c.profile for c in asset.columns])
+    postcode = profile.column("postcode")
+    assert postcode is not None
+    assert europe.postcode_country(postcode, profile) == "NL"
+
+
+def test_a_postcode_column_with_a_country_in_the_name(tmp_path: Path) -> None:
+    rows = [[str(i), "00-950" if i % 2 else "00950"] for i in range(1, 21)]
+    rows.append(["21", "1234"])
+    write_csv(tmp_path, "shops", ["id", "postcode_pl"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "eu.postcode", "shops", "postcode_pl")
+    assert result.spec.params == {"country": "PL"}
+    assert result.evaluated == 21 and result.failed == 1
+
+
+def test_no_postcode_check_when_the_country_is_not_named(tmp_path: Path) -> None:
+    write_csv(tmp_path, "shops", ["id", "postcode"], [[str(i), "10115"] for i in range(1, 21)])
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    assert not [s for s in report.checks if s.type == "eu.postcode"]
+
+
+def test_a_column_of_random_vat_numbers_is_dropped(tmp_path: Path) -> None:
+    # The format is right (DE and nine digits) but at most a few check digits pass: not a VAT
+    # column (the demo shop's `vat_id` is such a column and must stay without a pack finding).
+    rows = [[str(i), f"DE{100000000 + i * 7919}"] for i in range(1, 21)]
+    write_csv(tmp_path, "invoices", ["id", "vat_id"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    assert not [s for s in report.checks if s.type == "eu.vat_id"]
+    assert not [f for f in report.findings if f.check_type == "eu.vat_id"]
+
+
+def test_a_vat_column_with_some_typos_is_kept(tmp_path: Path) -> None:
+    valid = ["DE136695976", "DE786999039", "DE811907980"]
+    rows = [[str(i + 1), n] for i, n in enumerate(valid * 7)]
+    rows.append(["99", "DE136695977"])  # wrong check digit
+    write_csv(tmp_path, "invoices", ["id", "vat_id"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "eu.vat_id", "invoices", "vat_id")
+    assert result.evaluated == 22 and result.failed == 1
+
+
+def test_a_national_id_read_as_an_integer(tmp_path: Path) -> None:
+    rows = [[str(i), bsn] for i, bsn in enumerate(["486398614", "111222333", "123456782"] * 7, start=1)]
+    write_csv(tmp_path, "people", ["id", "bsn"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    bsn = next(c.profile for a in report.assets for c in a.columns if c.profile.name == "bsn")
+    assert bsn.logical_type.value == "integer"
+    result = result_of(report, "eu.national_id", "people", "bsn")
+    assert result.spec.params == {"kind": "nl_bsn"}
+    assert result.evaluated == 21 and result.failed == 0
+
+
+def test_pack_parameters_have_a_contract_form(eu_report: ScanReport) -> None:
+    for s in eu_report.checks:
+        if s.type in EU_TYPES:
+            assert contract.params_problem(s.type, contract.clean_params(s.params)) is None, s
+    assert contract.params_problem("eu.postcode", {"country": "XX"}) is not None
+    assert contract.params_problem("eu.national_id", {"kind": "fr_nir"}) is not None
+
+
+def test_a_word_that_merely_contains_vat_is_no_vat_column() -> None:
+    derivative = text_asset("derivative")
+    assert not europe.is_vat_column(derivative.columns[0])
+    vat = text_asset("vat_id")
+    assert europe.is_vat_column(vat.columns[0])
+
+
+@pytest.mark.parametrize(
+    "value,ok",
+    [
+        ("DE136695976", True),
+        ("DE 136 695 976", True),
+        ("de136695976", True),
+        ("DE136695978", False),
+        ("DE12345", False),
+        ("ATU02607884", True),
+        ("ATU02607880", False),
+        ("BE0465228133", True),
+        ("BE0465228130", False),
+        ("DK98130594", True),
+        ("DK98130590", False),
+        ("ES30355357A", True),
+        ("ES303553570", False),
+        ("FI55236862", True),
+        ("FI55236860", False),
+        ("FR04556584316", True),
+        ("FR04556584310", False),
+        ("IT60444860757", True),
+        ("IT60444860750", False),
+        ("LU62155063", True),
+        ("LU62155060", False),
+        ("PL3603987904", True),
+        ("PL3603987900", False),
+        ("PT415658764", True),
+        ("PT415658760", False),
+        ("SE892053781101", True),
+        ("SE892053781100", False),
+        ("NL864772545B80", True),  # the Netherlands: format only (ADR-0019)
+        ("NL12345678B01", False),
+        ("US123456789", False),
+    ],
+)
+def test_vat_numbers_are_checked_by_country(value: str, ok: bool) -> None:
+    assert europe.vat_ok(value) is ok
+
+
+@pytest.mark.parametrize(
+    "kind,value,ok",
+    [
+        ("de_steuer_id", "36574261809", True),
+        ("de_steuer_id", "98415238701", True),
+        ("de_steuer_id", "36574261890", False),
+        ("de_steuer_id", "36554266806", False),  # the repeat rule of the Steuer-ID
+        ("nl_bsn", "486398614", True),
+        ("nl_bsn", "111222333", True),
+        ("nl_bsn", "486398610", False),
+        ("be_national_number", "95051709468", True),
+        ("be_national_number", "85073003328", True),
+        ("be_national_number", "95051709460", False),
+    ],
+)
+def test_national_ids_are_checked_by_their_check_digit(kind: str, value: str, ok: bool) -> None:
+    assert europe.national_id_ok(kind, value) is ok
+
+
+@pytest.mark.parametrize(
+    "country,value,ok",
+    [
+        ("DE", "10115", True),
+        ("DE", "01067", True),
+        ("DE", "00000", False),
+        ("DE", "1234", False),
+        ("AT", "1010", True),
+        ("AT", "999", False),
+        ("NL", "1234AB", True),
+        ("NL", "1234 AB", True),
+        ("NL", "12345", False),
+        ("FR", "75008", True),
+        ("FR", "20000", True),
+        ("FR", "2A004", True),
+        ("FR", "7500", False),
+        ("PL", "00-950", True),
+        ("PL", "1234", False),
+        ("PT", "1000-001", True),
+        ("PT", "10000", False),
+    ],
+)
+def test_postcodes_are_checked_by_country(country: str, value: str, ok: bool) -> None:
+    assert europe.postcode_ok(country, value) is ok

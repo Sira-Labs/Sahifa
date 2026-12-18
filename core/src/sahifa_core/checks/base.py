@@ -44,6 +44,13 @@ class Check:
     evaluation: ClassVar[Evaluation] = "sql"
     next_step: ClassVar[str] = ""
     release: ClassVar[str] = "R1"
+    # Which rule pack generates it: None for the generic catalogue, "sap" for the SAP pack
+    # (spec 036), "eu" for the European pack (spec 037). The accuracy benchmark and the shop's
+    # fault tests cover the generic pack.
+    pack: ClassVar[str | None] = None
+    # The check's own values are personal data, whatever the column's inferred type says (a
+    # national identification number has no semantic type): its examples are masked.
+    personal: ClassVar[bool] = False
     # Examples kept per result. More where an example is a difference to act on, not a sample.
     max_examples: ClassVar[int] = 5
     # Judges by what earlier scans measured; a scan without that history has nothing to find.

@@ -35,9 +35,10 @@ from .synth import MIN_DRIFT_ROWS, Fault, shop_tables
 log = logging.getLogger(__name__)
 
 R1_CHECKS = tuple(c.type for c in CATALOGUE if c.release == "R1")
-# What the benchmark measures: every check of the catalogue that exists and can find a fault
-# in one scan (a check that judges by earlier scans' measures has its own gate, spec 025).
-CHECKS = tuple(c.type for c in CATALOGUE if c.generated and not c.needs_history)
+# What the benchmark measures: every check of the generic catalogue that exists and can find a
+# fault in one scan (a check that judges by earlier scans' measures has its own gate, spec 025).
+# The rule packs (SAP spec 036, European spec 037) run on their own samples only.
+CHECKS = tuple(c.type for c in CATALOGUE if c.generated and not c.needs_history and c.pack is None)
 OTHER_SEED = 10_000
 
 Key = tuple[str, str, str | None]
