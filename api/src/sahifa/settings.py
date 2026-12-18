@@ -66,6 +66,19 @@ class Settings(BaseSettings):
     log_level: str = "info"
     commit: str = "unknown"
 
+    # Spec 035: alert emails go through this SMTP server. Unset means email channels cannot be
+    # delivered (webhooks still work); a channel's delivery records the reason.
+    smtp_host: str | None = None
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_from: str | None = None
+    smtp_user: str | None = None
+    smtp_password: SecretStr | None = None
+    smtp_starttls: bool = True
+    smtp_timeout_s: int = Field(default=10, ge=1, le=120)
+    # Spec 035: minutes before a failed alert delivery is tried again, and how often in all.
+    alert_retry_minutes: int = Field(default=5, ge=1)
+    alert_attempts: int = Field(default=3, ge=1, le=10)
+
     # Sign-in (spec 006). Unset `auth_mode` resolves to oidc in prod (proxy when the basic-auth
     # gate is declared) and dev elsewhere; see `resolved_auth_mode`.
     auth_mode: AuthMode | None = None
@@ -85,7 +98,16 @@ class Settings(BaseSettings):
     session_absolute: timedelta = timedelta(days=30)
 
     @field_validator(
-        "auth_mode", "oidc_issuer", "oidc_client_secret", "session_secret", "admin_email", mode="before"
+        "auth_mode",
+        "oidc_issuer",
+        "oidc_client_secret",
+        "session_secret",
+        "admin_email",
+        "smtp_host",
+        "smtp_from",
+        "smtp_user",
+        "smtp_password",
+        mode="before",
     )
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:

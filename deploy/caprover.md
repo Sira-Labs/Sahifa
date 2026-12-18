@@ -187,6 +187,11 @@ Rules:
     | `SAHIFA_SCAN_WORKERS` | `2` | Postgres sessions one scan uses to scan tables at once (spec 013); a source sees this many read-only connections per running scan |
     | `SAHIFA_DUCKDB_MEMORY` | `1GB` | DuckDB's memory limit per scan |
     | `SAHIFA_STATEMENT_TIMEOUT_S` | `60` | per statement against a source |
+    | `SAHIFA_SMTP_HOST` | unset | SMTP server for alert emails (spec 035); unset, email channels fail and webhooks still deliver |
+    | `SAHIFA_SMTP_PORT`, `SAHIFA_SMTP_FROM` | `587`, unset | the SMTP port and the sender address of alert emails |
+    | `SAHIFA_SMTP_USER`, `SAHIFA_SMTP_PASSWORD` | unset | SMTP login; STARTTLS is on unless `SAHIFA_SMTP_STARTTLS=false` |
+    | `SAHIFA_ALERT_RETRY_MINUTES`, `SAHIFA_ALERT_ATTEMPTS` | `5`, `3` | retry spacing and attempts before an alert delivery is marked failed |
+    | `SAHIFA_ALERT_<NAME>` | — | the HMAC secret of a webhook alert channel, named by the channel's `secret_ref` (spec 035) |
     | `SAHIFA_LOG_LEVEL` | `info` | |
 
     **Upload size at nginx.** CapRover's nginx refuses request bodies above its

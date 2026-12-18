@@ -64,10 +64,21 @@ def add_member(owner: Engine, workspace_id: str, email: str, role: str) -> None:
 
 
 def make_tree(owner: Engine, workspace_id: str, *, scan_status: str = "succeeded") -> dict[str, str]:
-    """A connection in the workspace with one row in each of the other eleven tables."""
+    """A connection in the workspace with a row in every workspace-owned table (spec 016's
+    twelve, plus an alert channel and one of its deliveries, spec 035)."""
     ids = {
         name: str(uuid.uuid4())
-        for name in ("connection", "scan", "asset", "check", "finding", "schedule", "audit")
+        for name in (
+            "connection",
+            "scan",
+            "asset",
+            "check",
+            "finding",
+            "schedule",
+            "audit",
+            "channel",
+            "delivery",
+        )
     }
     statements = (
         "INSERT INTO connections (id, name, kind, workspace_id) VALUES (:connection, :name, 'duckdb', :ws)",
@@ -100,6 +111,10 @@ def make_tree(owner: Engine, workspace_id: str, *, scan_status: str = "succeeded
         "INSERT INTO column_measures (id, scan_id, connection_id, asset_id, column_name, measured_at, rows,"
         " measures) VALUES (gen_random_uuid(), :scan, :connection, :asset, 'c', now(), 10,"
         " '{\"null_share\": 0.1}'::jsonb)",
+        "INSERT INTO alert_channels (id, workspace_id, kind, target, created_by)"
+        " VALUES (:channel, :ws, 'email', :alert_target, 'test')",
+        "INSERT INTO alert_deliveries (id, channel_id, scan_id, event, dedupe_key, payload)"
+        " VALUES (:delivery, :channel, :scan, 'finding_opened', :alert_key, '{}'::jsonb)",
     )
     with owner.connect() as conn:
         for statement in statements:
@@ -111,6 +126,8 @@ def make_tree(owner: Engine, workspace_id: str, *, scan_status: str = "succeeded
                     "name": f"t-{ids['connection']}",
                     "key": f"sah.range:t:c:{ids['check']}",
                     "status": scan_status,
+                    "alert_target": f"alerts-{ids['channel']}@example.org",
+                    "alert_key": f"finding:{ids['delivery']}:opened:1",
                 },
             )
     return ids
