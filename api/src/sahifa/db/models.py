@@ -60,6 +60,11 @@ CHECK_ACTIONS = (
     "edited",
 )
 FINDING_STATUSES = ("open", "acknowledged", "resolved", "muted")
+# Alert channels and their outbox (spec 035).
+ALERT_KINDS = ("email", "webhook")
+# What triggers an alert: a finding opened or reopened, or the store's score dropping beyond its interval.
+ALERT_EVENTS = ("finding_opened", "finding_reopened", "score_drop")
+ALERT_STATUSES = ("pending", "sent", "failed")
 # The scanner's actions (past tense), then people's (imperative), as for check events.
 FINDING_ACTIONS = (
     "opened",
@@ -625,3 +630,65 @@ class Invitation(Base):
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     accepted_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class AlertChannel(Base):
+    """Where a workspace's alerts go (spec 035): an email address or a webhook URL.
+
+    A webhook's signing secret is never stored: `secret_ref` names the environment variable that
+    holds it, like a connection's `secret_ref`. Under row-level security; the API sets the
+    workspace."""
+
+    __tablename__ = "alert_channels"
+    __table_args__ = (
+        CheckConstraint(f"kind IN {ALERT_KINDS}", name="ck_alert_channels_kind"),
+        UniqueConstraint("workspace_id", "kind", "target", name="uq_alert_channels_workspace_kind_target"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE", name="fk_alert_channels_workspace_id"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(20))
+    target: Mapped[str] = mapped_column(Text)
+    secret_ref: Mapped[str | None] = mapped_column(Text)
+    enabled: Mapped[bool] = mapped_column(Boolean, server_default=text("true"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_by: Mapped[str] = mapped_column(Text)
+
+
+class AlertDelivery(Base):
+    """One alert for one channel and one change (spec 035), an outbox row written with the scan.
+
+    `dedupe_key` names the change; the unique constraint on (channel, dedupe_key) keeps a scan
+    from alerting twice. The delivery job sends pending rows and retries a failed attempt a few
+    times. The workspace comes from the scan by trigger. Under row-level security."""
+
+    __tablename__ = "alert_deliveries"
+    __table_args__ = (
+        CheckConstraint(f"event IN {ALERT_EVENTS}", name="ck_alert_deliveries_event"),
+        CheckConstraint(f"status IN {ALERT_STATUSES}", name="ck_alert_deliveries_status"),
+        UniqueConstraint("channel_id", "dedupe_key", name="uq_alert_deliveries_channel_dedupe"),
+        Index("ix_alert_deliveries_pending", "status", "last_attempt_at"),
+        Index("ix_alert_deliveries_workspace_created", "workspace_id", text("created_at DESC")),
+        Index("ix_alert_deliveries_scan_id", "scan_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE", name="fk_alert_deliveries_workspace_id"),
+        index=True,
+        server_default=FetchedValue(),
+    )
+    channel_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("alert_channels.id", ondelete="CASCADE"))
+    scan_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("scans.id", ondelete="CASCADE"))
+    finding_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("findings.id", ondelete="SET NULL"))
+    event: Mapped[str] = mapped_column(String(30))
+    dedupe_key: Mapped[str] = mapped_column(Text)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    status: Mapped[str] = mapped_column(String(20), server_default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0")
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

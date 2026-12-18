@@ -6,6 +6,7 @@
 | `reap()` | `maintenance` | every 5 minutes |
 | `clean_uploads()` | `maintenance` | hourly |
 | `run_due_schedules()` | `maintenance` | every minute (spec 010) |
+| `deliver_alerts()` | `maintenance` | every minute (spec 035) |
 
 The app is defined at import, so the tasks can be declared on it; `opened()` gives it a
 connection pool for one process, with the connections named `sahifa-<role>/<commit>` so that
@@ -39,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from .db.models import Connection, Scan, ScanSchedule
 from .logging import get_logger
+from .services.alerts import deliver_pending
 from .services.scans import ScanRunner, execute_scan
 from .services.schedules import next_run
 from .services.uploads import clean_uploads as clean_upload_folders
@@ -362,6 +364,13 @@ async def clean_uploads_task(context: JobContext, timestamp: int) -> None:
 async def run_due_schedules_task(context: JobContext, timestamp: int) -> None:
     rt = _runtime(context)
     await run_due_schedules(rt.sessions, rt.settings)
+
+
+@app.periodic(cron="* * * * *")
+@app.task(name="deliver_alerts", queue=MAINTENANCE, pass_context=True, queueing_lock="deliver_alerts")
+async def deliver_alerts_task(context: JobContext, timestamp: int) -> None:
+    rt = _runtime(context)
+    await deliver_pending(rt.sessions, rt.settings)
 
 
 async def work(

@@ -9,7 +9,7 @@ new one. Evidence and notes are never logged: examples can hold values from the 
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -41,6 +41,16 @@ ATTEMPTS = 3
 
 
 @dataclass
+class Change:
+    """A finding that opened or reopened in this scan (spec 035), for the alerts."""
+
+    finding_id: uuid.UUID
+    action: str  # "opened" | "reopened"
+    version: int
+    finding: dict[str, Any]  # the report's finding, for the alert's summary
+
+
+@dataclass
 class Linked:
     """What linking one scan's findings changed (the `scan.findings_linked` log line)."""
 
@@ -50,6 +60,7 @@ class Linked:
     unmuted: int = 0
     auto_resolved: int = 0
     unlinked: int = 0
+    changes: list[Change] = field(default_factory=list)
 
 
 def occurrence_of(scan_id: uuid.UUID, f: dict[str, Any], finding_id: uuid.UUID | None) -> FindingOccurrence:
@@ -137,7 +148,13 @@ def _recur(
 
 
 async def _link(
-    db: AsyncSession, out: Linked, check_id: uuid.UUID, scan_id: uuid.UUID, seen_at: datetime, severity: str
+    db: AsyncSession,
+    out: Linked,
+    check_id: uuid.UUID,
+    scan_id: uuid.UUID,
+    seen_at: datetime,
+    severity: str,
+    finding: dict[str, Any],
 ) -> uuid.UUID:
     """The finding of a failing check after this scan (behaviours 1 and 5), its row locked."""
     for _ in range(ATTEMPTS):
@@ -172,6 +189,7 @@ async def _link(
             except IntegrityError:
                 continue  # a concurrent scan opened a finding for this check first: recur on it
             out.reopened += 1
+            out.changes.append(Change(last.id, "reopened", last.version, finding))
             db.add(_event(last, "reopened", "resolved"))
             return last.id
         new_id = (
@@ -194,6 +212,7 @@ async def _link(
         if new_id is None:
             continue  # inserted by a concurrent scan of the same connection: recur on it
         out.opened += 1
+        out.changes.append(Change(new_id, "opened", 1, finding))
         db.add(FindingEvent(finding_id=new_id, actor=SCANNER, action="opened", to_status="open"))
         return new_id
     raise RuntimeError("could not link a finding to its check after concurrent changes")
@@ -227,7 +246,7 @@ async def record_findings(
         hit = checks.get((f["asset"], f["check_id"]))
         finding_id = None
         if hit is not None and hit[1] in SCORING:
-            finding_id = await _link(db, out, hit[0], scan_id, seen_at, f["severity"])
+            finding_id = await _link(db, out, hit[0], scan_id, seen_at, f["severity"], f)
         else:
             out.unlinked += 1
         db.add(occurrence_of(scan_id, f, finding_id))

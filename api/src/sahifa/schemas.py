@@ -522,3 +522,47 @@ class ContractImportOut(BaseModel):
     updated: int = 0
     unchanged: int = 0
     skipped: list[ContractSkipped] = Field(default_factory=list)
+
+
+class AlertChannelIn(BaseModel):
+    """`POST /api/alerts/channels` (spec 035): an email address or a webhook URL."""
+
+    kind: Literal["email", "webhook"]
+    target: str = Field(min_length=1, max_length=2000)
+    # A webhook's HMAC secret is named by an environment variable (`SAHIFA_ALERT_*`), never sent.
+    secret_ref: str | None = Field(default=None, max_length=200)
+    enabled: bool = True
+    # Required when the caller is admin of several workspaces.
+    workspace_id: uuid.UUID | None = None
+
+
+class AlertChannelPatch(BaseModel):
+    """`PATCH /api/alerts/channels/{id}`: switch a channel on or off."""
+
+    enabled: bool
+
+
+class AlertChannelOut(InWorkspace):
+    id: uuid.UUID
+    kind: str
+    target: str
+    secret_ref: str | None
+    enabled: bool
+    created_at: datetime
+    created_by: str
+
+
+class AlertDeliveryOut(InWorkspace):
+    """One alert for one channel and one change; its payload is not repeated in lists."""
+
+    id: uuid.UUID
+    channel_id: uuid.UUID
+    scan_id: uuid.UUID
+    finding_id: uuid.UUID | None
+    event: str
+    status: str
+    attempts: int
+    created_at: datetime
+    last_attempt_at: datetime | None
+    sent_at: datetime | None
+    error: str | None
