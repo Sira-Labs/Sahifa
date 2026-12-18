@@ -47,9 +47,10 @@ function AddChannel({ adminOf }: { adminOf: { id: string; name: string; is_defau
   const [target, setTarget] = useState("");
   const [secret, setSecret] = useState("");
   const [enabled, setEnabled] = useState(true);
-  const [chosen, setChosen] = useState(
-    adminOf.find((w) => w.id === filter)?.id ?? adminOf.find((w) => w.is_default)?.id ?? adminOf[0]?.id ?? "",
-  );
+  const preferred = adminOf.find((w) => w.id === filter)?.id ?? adminOf.find((w) => w.is_default)?.id ?? adminOf[0]?.id ?? "";
+  // Until the admin picks a workspace themselves, the header filter preselects it.
+  const [picked, setPicked] = useState<string | null>(null);
+  const chosen = picked && adminOf.some((w) => w.id === picked) ? picked : preferred;
   const create = useMutation({
     mutationFn: (body: AlertChannelCreate) => api.createAlertChannel(body),
     onSuccess: () => {
@@ -57,6 +58,7 @@ function AddChannel({ adminOf }: { adminOf: { id: string; name: string; is_defau
       setSecret("");
       setEnabled(true);
       void client.invalidateQueries({ queryKey: ["alert-channels"] });
+      void client.invalidateQueries({ queryKey: ["alert-deliveries"] });
       void client.invalidateQueries({ queryKey: ["audit"] });
     },
   });
@@ -133,7 +135,7 @@ function AddChannel({ adminOf }: { adminOf: { id: string; name: string; is_defau
             id={workspaceId}
             className="input input-small"
             value={chosen}
-            onChange={(e) => setChosen(e.target.value)}
+            onChange={(e) => setPicked(e.target.value)}
           >
             {adminOf.map((w) => (
               <option key={w.id} value={w.id}>
@@ -250,15 +252,18 @@ export function Alerts() {
     queryKey: ["alert-channels", workspace ?? null],
     queryFn: () => api.listAlertChannels(workspace),
   });
+  const items = channels.data?.items ?? [];
+  // A channel filter that no longer exists (its channel was removed, or the header switched to
+  // another workspace) is not applied: the select and the request must agree.
+  const channelFilter = items.some((c) => c.id === deliveriesOf) ? deliveriesOf : "";
   const deliveries = useQuery({
-    queryKey: ["alert-deliveries", workspace ?? null, deliveriesOf, status],
+    queryKey: ["alert-deliveries", workspace ?? null, channelFilter, status],
     queryFn: () =>
       api.listAlertDeliveries({
-        channel_id: deliveriesOf || undefined,
+        channel_id: channelFilter || undefined,
         status_filter: status || undefined,
       }),
   });
-  const items = channels.data?.items ?? [];
   // The deliveries route has no workspace parameter (spec 035): narrow its 200 newest here.
   const sent = (deliveries.data?.items ?? []).filter((d) => !workspace || d.workspace?.id === workspace);
   const targetOf = new Map(items.map((c) => [c.id, c.target]));
@@ -324,7 +329,7 @@ export function Alerts() {
           <h2>What was sent</h2>
         </div>
       </div>
-      <p className="muted">The 200 most recent alerts of the workspace, newest first. A failed alert is retried.</p>
+      <p className="muted">The 200 most recent alerts, newest first. A failed alert is retried.</p>
       <div className="card filters" aria-label="Filter the deliveries">
         <div className="filter">
           <label htmlFor={channelId} className="field-label">
@@ -333,7 +338,7 @@ export function Alerts() {
           <select
             id={channelId}
             className="input"
-            value={deliveriesOf}
+            value={channelFilter}
             onChange={(e) => setDeliveriesOf(e.target.value)}
           >
             <option value="">All channels</option>
@@ -370,7 +375,9 @@ export function Alerts() {
           onRetry={() => void deliveries.refetch()}
         />
       )}
-      {deliveries.isSuccess && sent.length === 0 && <p className="muted">Nothing was sent yet.</p>}
+      {deliveries.isSuccess && sent.length === 0 && (
+        <p className="muted">{workspace || channelFilter || status ? "None of the 200 most recent alerts match." : "Nothing was sent yet."}</p>
+      )}
       {sent.length > 0 && (
         <div className="table-card">
           <table className="rtable">

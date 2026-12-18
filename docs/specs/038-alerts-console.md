@@ -51,13 +51,14 @@ environment variables through an API client.
   the target. For someone below admin both are disabled, with `title` naming what is missing:
   the editor note ("Only a workspace admin can change alert channels.") for an editor, the
   viewer note of spec 016 for a viewer. Empty: "No alert channels yet" with who adds one.
-- **What was sent**: heading "What was sent", the note that these are the 200 most recent alerts
-  of the workspace, newest first; a **Channel** select (all channels or one) and a **Status**
-  select (All, Pending, Sent, Failed); the table "Alerts, newest first": Created, Event
+- **What was sent**: heading "What was sent", the note that these are the 200 most recent alerts,
+  newest first; a **Channel** select (all channels or one) and a **Status** select (All, Pending,
+  Sent, Failed); the table "Alerts, newest first": Created, Event
   (Finding opened / Finding reopened / Score dropped, any other value as the API sent it),
   Channel (the channel's target), Workspace (when more than one), Status (chip Pending, Sent,
   Failed; any other value in a muted chip), Attempts, Sent, Error ("—" when none). Markup in
-  the error is text. Empty: "Nothing was sent yet.".
+  the error is text. Empty: "Nothing was sent yet."; when the header workspace or a filter is
+  set and nothing matches: "None of the 200 most recent alerts match.".
 
 ### API client (`web/src/api.ts`)
 
@@ -79,7 +80,10 @@ five routes of spec 035 as they are, with the types `AlertChannel`, `AlertChanne
 4. **The deliveries are filtered by the API.** The Channel and Status selects are query
    parameters of `GET /api/alerts/deliveries` (`channel_id`, `status_filter`). The route has no
    workspace parameter; the page narrows the 200 newest to the header's workspace itself and
-   says so in spec only (no API change in this story).
+   says so in spec only (no API change in this story). A channel filter that is no longer listed —
+   its channel was removed, or the header switched to a workspace that does not list it — is not
+   applied: the select shows "All channels" and the request carries no `channel_id`, so the
+   select and the request agree.
 5. **A viewer reads, an editor reads, only an admin changes.** No form and disabled buttons for
    a viewer or an editor; `title` names the reason. The form appears when the person
    administers at least one workspace, and its workspace select lists only those workspaces:
@@ -122,7 +126,10 @@ Unit (`web/src/__tests__/Alerts.test.tsx`), rendering the app at `/alerts` with 
 `an editor cannot change channels either, and is told that an admin is needed`,
 `names each item's workspace and narrows the deliveries to the chosen one`,
 `says what is missing when nothing is configured and when the API fails`,
-`renders markup from an error as text`.
+`renders markup from an error as text`,
+`drops the channel filter when the filtered channel is removed or the header workspace changes`,
+`shows a failed toggle or removal on its row and leaves the other rows alone`,
+`says when a filter matches none of the 200 most recent alerts`.
 
 ## Out of scope
 

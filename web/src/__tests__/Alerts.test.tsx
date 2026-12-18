@@ -61,7 +61,13 @@ type Call = { method: string; url: string; body: unknown };
 /** A fake alerts API: channels and deliveries change as the server would; every call is kept. */
 function serve(
   initial: { channels?: AlertChannel[]; deliveries?: AlertDelivery[] } = {},
-  opts: { me?: Me; failChannels?: boolean; onCreate?: (body: unknown) => Response | undefined } = {},
+  opts: {
+    me?: Me;
+    failChannels?: boolean;
+    failPatch?: boolean;
+    failDelete?: boolean;
+    onCreate?: (body: unknown) => Response | undefined;
+  } = {},
 ) {
   let channels = initial.channels ?? [channel(), hook()];
   const deliveries = initial.deliveries ?? [delivery()];
@@ -94,11 +100,13 @@ function serve(
       }
       const id = path.split("/").pop();
       if (method === "PATCH") {
+        if (opts.failPatch) return json({ detail: "only a workspace admin can change alert channels" }, 403);
         const enabled = (body as { enabled: boolean }).enabled;
         channels = channels.map((c) => (c.id === id ? { ...c, enabled } : c));
         return channels.find((c) => c.id === id)!;
       }
       if (method === "DELETE") {
+        if (opts.failDelete) return json({ detail: "the channel could not be removed" }, 500);
         channels = channels.filter((c) => c.id !== id);
         return new Response(null, { status: 204 });
       }
@@ -403,5 +411,106 @@ describe("the alerts page (spec 038)", () => {
     const sent = await screen.findByRole("table", { name: "Alerts, newest first" });
     expect(within(sent).getByText('<img src=x onerror=alert(1)>')).toBeTruthy();
     expect(sent.querySelector("img")).toBeNull();
+  });
+
+  it("drops the channel filter when the filtered channel is removed or the header workspace changes", async () => {
+    const FINANCE_CHANNEL = "a0000000-0000-4000-8000-000000000003";
+    const ana: Me = {
+      ...ME,
+      admin: false,
+      org_admin: false,
+      workspaces: [
+        { ...DEFAULT_WORKSPACE, role: "admin" },
+        { ...FINANCE, role: "admin" },
+      ],
+    };
+    const { calls } = serve(
+      {
+        channels: [
+          channel(),
+          channel({
+            id: FINANCE_CHANNEL,
+            target: "finance@example.org",
+            workspace: { id: FINANCE.id, name: FINANCE.name },
+            role: "admin",
+          }),
+          hook(),
+        ],
+        deliveries: [
+          delivery(),
+          delivery({
+            id: "d0000000-0000-4000-8000-000000000002",
+            channel_id: HOOK_ID,
+            event: "score_drop",
+          }),
+          delivery({
+            id: "d0000000-0000-4000-8000-000000000003",
+            channel_id: FINANCE_CHANNEL,
+            workspace: { id: FINANCE.id, name: FINANCE.name },
+            role: "admin",
+          }),
+        ],
+      },
+      { me: ana },
+    );
+    renderApp("/alerts");
+    const user = userEvent.setup();
+
+    await screen.findByRole("table", { name: "Alerts, newest first" });
+    const channelSelect = () => screen.getByRole("combobox", { name: "Channel" }) as HTMLSelectElement;
+    await user.selectOptions(channelSelect(), EMAIL_ID);
+    await waitFor(() => expect(calls.some((c) => c.url.includes(`channel_id=${EMAIL_ID}`))).toBe(true));
+
+    // Removing the filtered channel leaves the select on "All channels" and drops the filter.
+    const table = screen.getByRole("table", { name: "Alert channels" });
+    await user.click(within(table).getByRole("button", { name: "Remove ops@example.org" }));
+    await waitFor(() => expect(channelSelect().value).toBe(""));
+    await waitFor(() => {
+      const last = calls.filter((c) => c.url.startsWith("/api/alerts/deliveries")).at(-1);
+      expect(last?.url).not.toContain("channel_id=");
+    });
+    expect(screen.getByRole("table", { name: "Alerts, newest first" }).textContent).toContain("Score dropped");
+
+    // A filter set on a channel of another workspace is dropped when the header switches.
+    await user.selectOptions(channelSelect(), HOOK_ID);
+    await waitFor(() => expect(calls.some((c) => c.url.includes(`channel_id=${HOOK_ID}`))).toBe(true));
+    setWorkspaceFilter(FINANCE.id);
+    await waitFor(() => expect(channelSelect().value).toBe(""));
+    await waitFor(() => {
+      const last = calls.filter((c) => c.url.startsWith("/api/alerts/deliveries")).at(-1);
+      expect(last?.url).not.toContain("channel_id=");
+    });
+    const sent = screen.getByRole("table", { name: "Alerts, newest first" });
+    const rows = within(sent).getAllByRole("row").filter((r) => r.closest("tbody"));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.textContent).toContain("finance@example.org");
+  });
+
+  it("shows a failed toggle or removal on its row and leaves the other rows alone", async () => {
+    serve({}, { failPatch: true, failDelete: true });
+    renderApp("/alerts");
+    const user = userEvent.setup();
+
+    const table = await screen.findByRole("table", { name: "Alert channels" });
+    const rowOf = (name: string) => within(table).getByRole("rowheader", { name }).closest("tr")!;
+    await user.click(within(table).getByRole("button", { name: "Switch off ops@example.org" }));
+    const email = rowOf("ops@example.org");
+    expect((await within(email).findByRole("alert")).textContent).toContain("only a workspace admin can change");
+    expect(within(rowOf("https://ops.example.org/hooks/sahifa")).queryByRole("alert")).toBeNull();
+
+    await user.click(within(table).getByRole("button", { name: "Remove https://ops.example.org/hooks/sahifa" }));
+    const hook = rowOf("https://ops.example.org/hooks/sahifa");
+    expect((await within(hook).findByRole("alert")).textContent).toContain("could not be removed");
+    expect(rowOf("ops@example.org")).toBeTruthy();
+  });
+
+  it("says when a filter matches none of the 200 most recent alerts", async () => {
+    serve();
+    renderApp("/alerts");
+    const user = userEvent.setup();
+
+    await screen.findByRole("table", { name: "Alerts, newest first" });
+    await user.selectOptions(screen.getByRole("combobox", { name: "Status" }), "pending");
+    expect(await screen.findByText("None of the 200 most recent alerts match.")).toBeTruthy();
   });
 });
