@@ -48,14 +48,18 @@ All are rule checks of severity high, key `sap.<name>:<asset label>:<column or c
   key column (`WAERS`, `HWAER`, `KWAER`, `RWAER`, or a name ending in `WAERS`) and numeric
   amount columns (names with `AMT`, `AMOUNT`, `BETRAG`, `BETR`, `BTR`, `WERT`, `NETWR`,
   `NETPR`). One check per amount column, `columns = [amount, currency]`, no parameters.
+  One key column qualifies every amount of the asset: `WAERS` where the asset has one, else
+  the first currency key column in column order. An asset with two currency keys (`WAERS` and
+  `HWAER`) is not paired per amount — the second key is not looked at.
   Evaluated: rows with a non-null, non-zero amount. Fails: the currency key is null or blank,
   or (upper-cased, trimmed) is neither ISO 4217 nor one of the SAP legacy currencies
   (`sap.SAP_LEGACY_CURRENCIES`) and not in a `TCURC` asset of the scan (a table named `TCURC`
   with a `WAERS` column) when the source has one. Counted in its own query.
 - **`sap.unit_reference`** (consistency, an asset). The same for quantities: quantity columns
   (names with `MENGE`, `QTY`, `QUANTITY`) and unit columns (`MEINS`, `MSEHI`, `GEWEI`,
-  `VOLEH`); known units are `sap.SAP_UNITS` plus the units of a `T006` asset of the scan
-  (`MSEHI` or `MEINS` column) when there is one.
+  `VOLEH`; `MEINS` when the asset has it, else the first of these); known units are
+  `sap.SAP_UNITS` plus the units of a `T006` asset of the scan (`MSEHI` or `MEINS` column)
+  when there is one.
 - **`sap.client_consistency`** (consistency), two forms in one check type:
   - *Rows*: on the `MANDT` column of an SAP asset with at least 10 values and an untruncated
     value list, the expected clients are the values holding at least a tenth of the rows

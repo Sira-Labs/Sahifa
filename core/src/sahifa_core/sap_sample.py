@@ -15,6 +15,11 @@ import random
 from datetime import date, timedelta
 from pathlib import Path
 
+from .errors import UsageError
+
+#: `BSEG` rows the sample's faults need: the last one sits in the seventh row.
+MIN_ROWS = 8
+
 MANDT = "100"
 START = date(2019, 1, 1)
 END = date(2025, 12, 31)
@@ -118,7 +123,10 @@ def _write(directory: Path, table: Table) -> None:
 def sap_tables(
     *, rows: int = 300, seed: int = 7, clean: bool = False, deletion_flags: bool = False
 ) -> list[Table]:
-    """The tables of the sample as `(name, header, rows)`; `rows` is the number of `BSEG` rows."""
+    """The tables of the sample as `(name, header, rows)`; `rows` is the number of `BSEG` rows
+    (at least `MIN_ROWS`)."""
+    if rows < MIN_ROWS:
+        raise UsageError(f"the sample needs at least {MIN_ROWS} BSEG rows")
     rng = random.Random(seed)
     span = (END - START).days
     materials = [

@@ -845,13 +845,22 @@ def health_items(profiles: list[AssetProfile], kind: str) -> list[Any]:
                     # "X" or blank only: what is not blank is flagged (profile counts blanks).
                     flagged = max(flagged, c.non_null - (c.blanks or 0))
                 if flagged:
+                    if p.sampled:
+                        text = (
+                            f"{p.ref.label}.{c.name} has {flagged:,} of {c.rows:,} sampled rows "
+                            f"flagged for deletion ({pct(flagged, c.rows)} of the sample)."
+                        )
+                    else:
+                        text = (
+                            f"{p.ref.label}.{c.name} has {flagged:,} of {c.rows:,} rows flagged "
+                            f"for deletion ({pct(flagged, c.rows)})."
+                        )
                     items.append(
                         HealthItem(
                             type="sap.deletion_flag_share",
                             asset=p.ref.label,
                             column=c.name,
-                            summary=f"{p.ref.label}.{c.name} has {flagged:,} of {c.rows:,} rows "
-                            f"flagged for deletion ({pct(flagged, c.rows)}).",
+                            summary=text,
                         )
                     )
     return items

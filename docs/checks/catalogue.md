@@ -344,7 +344,9 @@ anonymised sample: `sap_sample.py`.
 - **`sap.currency_reference`:** one check per amount column of an asset with a currency key
   column (`WAERS`, `HWAER`, `KWAER`, `RWAER`); evaluated are the non-zero amounts; fails a
   missing, blank or unknown key. Known keys are ISO 4217 and SAP's legacy currencies, plus the
-  keys of a `TCURC` asset of the scan when the source has one.
+  keys of a `TCURC` asset of the scan when the source has one. One key column qualifies every
+  amount of the asset: `WAERS` when the asset has it, else the first key column; a second
+  currency key is not paired per amount.
 - **`sap.unit_reference`:** likewise for quantities (`MENGE`, ...) and unit columns (`MEINS`,
   `MSEHI`, `GEWEI`, `VOLEH`); known units are the common SAP units, plus the units of a
   `T006` asset of the scan when the source has one.

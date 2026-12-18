@@ -129,11 +129,12 @@ def run_benchmark(
     now: datetime | None = None,
 ) -> AccuracyReport:
     """Run the benchmark; raises `UsageError` on bad options. `now` is the moment the shops are
-    written for and scanned at (the clock when unset): the days and weekdays of the shop move
-    with it, so a test pins it as the conftest fixtures do."""
+    written for and scanned at (the clock when unset; a naive value is the host's local time, as
+    in `run_scan`): the days and weekdays of the shop move with it, so a test pins it as the
+    conftest fixtures do."""
     validate(seeds, rows, sample_rows)
     say = progress or (lambda _m: None)
-    at = (now or datetime.now(UTC)).replace(microsecond=0)
+    at = (now or datetime.now(UTC)).astimezone(UTC).replace(microsecond=0)
     acc = {t: CheckAccuracy(t, BY_TYPE[t].kind) for t in CHECKS}
     report = AccuracyReport(seeds, rows, sample_rows, at.isoformat())
     full = ScanOptions(sample_rows=0, now=at)

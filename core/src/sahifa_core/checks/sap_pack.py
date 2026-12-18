@@ -75,7 +75,8 @@ class AlphaConversion(Check):
             if v.value is not None and not v.masked:
                 lengths[len(v.value)] = lengths.get(len(v.value), 0) + v.count
         width = max(lengths, key=lambda n: (lengths[n], n)) if lengths else int(col.max_length or 0)
-        return {"width": int(width)}
+        # The check applies from 2 characters; a contract refuses a width below that.
+        return {"width": max(2, int(width))}
 
     def fail(self, spec: CheckSpec, ctx: Context) -> str:
         t = ctx.d.as_text(ctx.q(spec.column or ""))
@@ -130,7 +131,10 @@ class _ReferenceCheck(Check):
     def generate(self, ctx: Context) -> list[CheckSpec]:
         if not sap.looks_like_sap(ctx.asset):
             return []
-        key = next((c for c in ctx.asset.columns if self._key(c.name)), None)
+        keys = [c for c in ctx.asset.columns if self._key(c.name)]
+        # One key column qualifies every measure of the asset: WAERS where there is one, else
+        # the first key column in column order (the spec states that limitation).
+        key = next((c for c in keys if c.name.upper() == "WAERS"), keys[0] if keys else None)
         if key is None:
             return []
         return [self.spec(ctx, columns=[c.name, key.name]) for c in ctx.asset.columns if self._measure(c)]

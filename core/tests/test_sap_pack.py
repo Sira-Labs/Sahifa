@@ -10,8 +10,9 @@ import pytest
 
 from sahifa_core import contract, sap
 from sahifa_core.checks import BY_TYPE, CATALOGUE
+from sahifa_core.errors import UsageError
 from sahifa_core.models import AssetProfile, AssetReport, CheckStatus, ScanReport
-from sahifa_core.sap_sample import write_sap_sample
+from sahifa_core.sap_sample import sap_tables, write_sap_sample
 from sahifa_core.scan import ScanOptions, run_scan
 
 NOW = datetime(2026, 10, 2, 6, 0, tzinfo=UTC)
@@ -98,15 +99,10 @@ def test_the_pack_fires_on_the_sap_sample(sap_report: ScanReport) -> None:
 def test_clean_sap_sample_is_silent(sap_clean_report: ScanReport) -> None:
     assert sap_clean_report.findings == []
     assert not [h for h in sap_clean_report.health if h.type == "sap.deletion_flag_share"]
-    # The pack did run: every check of the sample was evaluated, with no failure.
-    evaluated = {
-        r.spec.type: r.evaluated
-        for a in sap_clean_report.assets
-        for r in a.checks
-        if r.spec.type in SAP_TYPES
-    }
-    assert set(evaluated) == SAP_TYPES
-    assert all(n > 0 for n in evaluated.values())
+    # The pack did run: every one of its checks was evaluated, and none failed.
+    results = [r for a in sap_clean_report.assets for r in a.checks if r.spec.type in SAP_TYPES]
+    assert {r.spec.type for r in results} == SAP_TYPES
+    assert all(r.evaluated > 0 and r.failed == 0 for r in results)
     assert result_of(sap_clean_report, "sap.currency_reference", "BSEG").failed == 0
     assert result_of(sap_clean_report, "sap.client_consistency", "BSEG", "KUNNR").failed == 0
 
@@ -142,6 +138,19 @@ def test_currency_keys_are_read_from_tcurc(tmp_path: Path) -> None:
     result = result_of(report, "sap.currency_reference", "BSEG")
     assert result.evaluated == 10
     assert result.failed == 1  # Z01 and Z02 are valid: TCURC was read; QQQ is not
+
+
+def test_waers_is_the_key_when_two_currency_keys_exist(tmp_path: Path) -> None:
+    rows = ["100,EUR,USD,12.50"] * 10
+    (tmp_path / "BSEG.csv").write_text("MANDT,HWAER,WAERS,DMBTR\n" + "\n".join(rows) + "\n")
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "sap.currency_reference", "BSEG")
+    assert result.spec.columns == ["DMBTR", "WAERS"]  # one key column per asset: WAERS first
+
+
+def test_the_sample_refuses_too_few_rows() -> None:
+    with pytest.raises(UsageError):
+        sap_tables(rows=3)
 
 
 def test_unit_keys_are_read_from_t006(tmp_path: Path) -> None:
