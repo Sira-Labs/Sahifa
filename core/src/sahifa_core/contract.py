@@ -754,7 +754,11 @@ def import_contract(
         said = kind_problem(check_type, params, [known[c].logical_type for c in named])
         if said:
             return said
-        if check_type in VALUE_CHECKS and any(known[c].semantic_type in semantics.PERSONAL for c in named):
+        if check_type in VALUE_CHECKS and any(
+            known[c].semantic_type in semantics.PERSONAL
+            or europe.personal_column_names(known[c].name, known[c].logical_type, known[c].semantic_type)
+            for c in named
+        ):
             return "a check on the values of a personal column is not imported"
         if check_type == "sah.foreign_key" and parents is not None:
             if params["parent"] not in parents:

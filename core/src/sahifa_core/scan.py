@@ -300,11 +300,13 @@ class AssetEvaluation:
     specs: list[CheckSpec] = field(default_factory=list)
     results: list[CheckResult] = field(default_factory=list)
     unevaluated: list[UnevaluatedCheck] = field(default_factory=list)
-    # Columns a kept check declared personal data (`Check.personal`); their profile is masked.
+    # Names of columns that are personal data; their profile is masked.
     personal_columns: set[str] = field(default_factory=set)
 
 
-def missing_reason(s: CheckSpec, ctx: Context) -> str | None:
+def missing_reason(
+    s: CheckSpec, ctx: Context, personal_columns: set[str] | frozenset[str] = frozenset()
+) -> str | None:
     """Why a (saved) check cannot run against this asset now, or None when it can."""
     if s.type not in BY_TYPE:
         return "unknown_type"
@@ -323,7 +325,9 @@ def missing_reason(s: CheckSpec, ctx: Context) -> str | None:
             return None  # listed as `cannot_run` with its reason when the scan tries it
     if s.origin == "manual" and s.type in VALUE_CHECKS:
         column = ctx.asset.column(s.column or "")
-        if column is not None and column.semantic_type in semantics.PERSONAL:
+        if column is not None and (
+            column.semantic_type in semantics.PERSONAL or column.name in personal_columns
+        ):
             return "personal_column"
     return None
 
@@ -419,7 +423,7 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
             out.specs.append(held)
             out.unevaluated.append(UnevaluatedCheck(spec=held, reason="personal_column"))
             continue
-        reason = missing_reason(s, ctx)
+        reason = missing_reason(s, ctx, out.personal_columns)
         if reason is not None:
             out.specs.append(s)
             out.unevaluated.append(UnevaluatedCheck(spec=s, reason=reason))  # type: ignore[arg-type]

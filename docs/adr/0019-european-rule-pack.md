@@ -37,12 +37,17 @@ personal column gets no generic candidate whose parameters would repeat its valu
    own word for the postcode (`plz`, `code_postal`, `codice_postale`, ...), else — only for
    a text or whole-number column whose inferred type is `postcode_de` in a table without a
    country column — Germany; a postcode's digits alone do not say which country's format
-   they follow, so without a country there is no check. Nothing about the country is guessed
+   they follow, so without a country there is no check. A country column that names several
+   countries gives no fallback (not to the name's word either); a country code as the name's
+   last word outside the pack means no check; `no` in a name is "number", not Norway; and a
+   whole-number column needs a strong postcode name (`cap`, `cp` are cost cap / cost price
+   there, postcodes only as text). Nothing about the country is guessed
    from the values. Not personal: examples show the value.
 2. **`eu.vat_id`** — format and, where the country's number has one, the check digit after the
    two-letter prefix. Applies to an `eu_vat` column or a name that is a known VAT identifier
    (`vat_id`, `ust_idnr`, `tva_intra`, `partita_iva`, ...) or whose words are all VAT words
-   or identifier words (`vat_id_number`); `vat_status`, `vat_rate`, `tva_rate`, `iva_amount`,
+   or identifier words (`vat_id_number`); `codice` and `partita` are qualifiers that need `iva`
+   (a plain `codice` or `partita` is no VAT column); `vat_status`, `vat_rate`, `tva_rate`, `iva_amount`,
    `vatican_city` and `derivative` are ordinary columns. Check digits are verified for AT,
    BE, DE, DK, ES, FI, FR, IT, LU, PL, PT, SE; other prefixes of `semantics.EU_VAT`
    (including `EL` and `XI`) are held to their format only. **The Netherlands is format
@@ -55,8 +60,12 @@ personal column gets no generic candidate whose parameters would repeat its valu
    added). Others are left out until the owner decides on their lawful basis; the pack never
    requires such a column to exist, and no value is ever shown: a column is personal by its
    name — a hint as the whole flattened name (`steuer_id`, `steuerid`) or as a whole word
-   (`steuer_idnr`, `bsn`), never a substring (`kunden_id_nr`, `obs_num`, `insza`) — decided
-   before checks are generated (`scan._personal_columns`). Every check on such a column masks
+   (`steuer_idnr`, `bsn`), never a substring (`kunden_id_nr`, `obs_num`, `insza`); `idnr` alone
+   is a plain "ID number" and only counts as the whole name or beside `steuer`, never on a
+   VAT name (`ust_idnr`) — decided
+   before checks are generated (`scan._personal_columns`, `europe.personal_column_names`).
+   That one predicate is the answer for every path — the scan's `missing_reason`, a custom
+   rule (`custom_sql.Table.personal`) and a contract import. Every check on such a column masks
    its examples, not only the pack's own — a `sah.column_order` pair that names one of them
    too — and a saved check whose parameters carry the column's values (a locked `sah.range`
    from before the name was known) is not evaluated: it is listed as unevaluated
@@ -75,7 +84,10 @@ personal column gets no generic candidate whose parameters would repeat its valu
    the name is not evidence enough and the candidate is dropped like a weak inferred foreign
    key. A column of random digits with the right format is not a list of VAT numbers, and the
    demo shop keeps its clean report. The generic check 5 still reports a column whose format
-   is wrong. A check the owner locked is never dropped.
+   is wrong. The rule is decided afresh at each scan: a check kept in an earlier scan is
+   dropped like any candidate when the share of passing values falls below the threshold (the
+   generic format check still reports the column; only a locked check stays). A check the
+   owner locked is never dropped.
 5. **No register lookup.** No VIES or other registry call: a check digit finds a typo, it
    does not say whether a number is registered. No network access is added.
 6. **The algorithms are the published ones.** Each check-digit algorithm was verified against

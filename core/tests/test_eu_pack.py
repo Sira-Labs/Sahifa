@@ -423,8 +423,10 @@ def test_national_ids_are_checked_by_their_check_digit(kind: str, value: str, ok
         ("NL", "12345", False),
         ("FR", "75008", True),
         ("FR", "20000", True),
-        ("FR", "2A004", True),
+        ("FR", "2A004", False),  # 2A/2B are department codes; Corsican postcodes are 20xxx
         ("FR", "7500", False),
+        ("DK", "0800", True),  # Høje Taastrup
+        ("DK", "1000", True),
         ("PL", "00-950", True),
         ("PL", "1234", False),
         ("PT", "1000-001", True),
@@ -520,6 +522,7 @@ def test_the_country_column_beats_the_inferred_postcode_type(tmp_path: Path) -> 
         ("steuer_id", "de_steuer_id"),
         ("steuerid", "de_steuer_id"),
         ("steuer_idnr", "de_steuer_id"),
+        ("idnr", "de_steuer_id"),
         ("insz", "be_national_number"),
         ("niss", "be_national_number"),
         ("rijksregisternummer", "be_national_number"),
@@ -545,6 +548,10 @@ def test_national_id_names_match_as_words_or_the_whole_name(name: str, kind: str
         "tabs_name",
         "tennis_score",
         "admin_issue",
+        # `idnr` is a plain "ID number" unless it is the whole name or beside `steuer`.
+        "kunden_idnr",
+        "artikel_idnr",
+        "ust_idnr",
     ],
 )
 def test_a_word_that_only_contains_a_national_id_hint_is_no_national_id_column(name: str) -> None:
@@ -587,6 +594,9 @@ def test_vat_column_names_are_whole_identifiers(name: str) -> None:
         "ustensile",
         "momsen",
         "derivative",
+        # Qualifiers need `iva`: a plain `codice` ("code") or `partita` ("item") is no VAT column.
+        "codice",
+        "partita",
     ],
 )
 def test_a_plain_word_is_no_vat_column(name: str) -> None:
@@ -796,3 +806,125 @@ def test_a_country_column_with_two_countries_gives_no_inferred_postcode_fallback
     zip_col = next(c.profile for a in report.assets for c in a.columns if c.profile.name == "zip")
     assert zip_col.semantic_type == "postcode_de"
     assert not [s for s in report.checks if s.type == "eu.postcode"]
+
+
+def test_an_integer_column_named_cap_or_cp_is_no_postcode_column(tmp_path: Path) -> None:
+    # `credit_cap`, `market_cap` and `cp` (cost price) are ordinary whole-number columns: the
+    # short postcode words `cap` and `cp` name a postcode on a text column only.
+    values = [1000, 2500, 5000, 7500, 15000, 20000, 50000]
+    rows = [
+        [
+            str(i),
+            "DE",
+            str(values[i % len(values)]),
+            str(values[i % len(values)] * 100),
+            str(values[i % len(values)]),
+        ]
+        for i in range(1, 31)
+    ]
+    write_csv(tmp_path, "kunden", ["id", "country", "credit_cap", "market_cap", "cp"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    assert not [s for s in report.checks if s.type == "eu.postcode"]
+    assert not [f for f in report.findings if f.check_type == "eu.postcode"]
+
+
+def test_a_postcode_word_with_no_is_not_norway(tmp_path: Path) -> None:
+    # `postal_no` is "postal number", not Norway: the table's country column decides.
+    rows = [[str(i), "DE", f"{10115 + i % 20}"] for i in range(1, 21)]
+    write_csv(tmp_path, "kunden", ["id", "country", "postal_no"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "eu.postcode", "kunden", "postal_no")
+    assert result.spec.params == {"country": "DE"}
+    assert result.failed == 0
+
+
+def test_a_postcode_word_in_a_table_of_several_countries_gets_no_check(tmp_path: Path) -> None:
+    # `plz` is German, Austrian and Swiss: a country column that names three countries gives
+    # no check rather than judging every Austrian and Swiss row by the German rule.
+    countries = ["DE", "AT", "CH"]
+    rows = [[str(i), countries[i % 3], f"{1010 + i}"] for i in range(1, 61)]
+    write_csv(tmp_path, "kunden", ["id", "land", "plz"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    assert not [s for s in report.checks if s.type == "eu.postcode"]
+
+
+def test_a_postcode_named_for_a_country_outside_the_pack_gets_no_check(tmp_path: Path) -> None:
+    # `code_postal_us` names the United States: no German fallback, even beside a DE table.
+    rows = [[str(i), "DE", "10010"] for i in range(1, 21)]
+    write_csv(tmp_path, "shops", ["id", "country", "code_postal_us"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    assert not [s for s in report.checks if s.type == "eu.postcode"]
+
+
+def test_a_manual_value_check_on_a_national_id_column_is_not_evaluated(tmp_path: Path) -> None:
+    # A national number has no semantic type; the name-based personal set holds for a
+    # hand-written check too (spec 037 behaviour 4).
+    bsns = ["486398614", "111222333", "123456782"]
+    rows = [[str(i), bsns[i % 3]] for i in range(1, 31)]
+    write_csv(tmp_path, "people", ["id", "bsn"], rows)
+    first = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    ref = first.assets[0].ref
+    saved = CheckSpec(
+        id=f"sah.pattern:{ref.label}:bsn",
+        type="sah.pattern",
+        asset=ref,
+        column="bsn",
+        params={"patterns": ["[0-9]{9}"]},
+        dimension=Dimension.VALIDITY,
+        severity=Severity.MEDIUM,
+        kind="manual",
+        status=CheckStatus.ACTIVE,
+        origin="manual",
+    )
+    second = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW), saved={ref.label: [saved]})
+    asset = next(a for a in second.assets if a.ref.label == ref.label)
+    held = [u for u in asset.unevaluated if u.spec.id == saved.id]
+    assert held and held[0].reason == "personal_column"
+    assert not [r for r in asset.checks if r.spec.id == saved.id]
+
+
+def test_a_custom_rule_that_names_a_national_id_value_is_not_evaluated(tmp_path: Path) -> None:
+    bsns = ["486398614", "111222333", "123456782"]
+    rows = [[str(i), bsns[i % 3]] for i in range(1, 31)]
+    write_csv(tmp_path, "people", ["id", "bsn"], rows)
+    first = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    ref = first.assets[0].ref
+    rule = CheckSpec(
+        id=f"sah.custom_sql:{ref.label}:A bsn that is in the table",
+        type="sah.custom_sql",
+        asset=ref,
+        params={"name": "A bsn that is in the table", "sql": "bsn = 486398614"},
+        dimension=Dimension.CONSISTENCY,
+        severity=Severity.HIGH,
+        kind="rule",
+        status=CheckStatus.ACTIVE,
+        origin="manual",
+    )
+    second = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW), saved={ref.label: [rule]})
+    asset = next(a for a in second.assets if a.ref.label == ref.label)
+    held = [u for u in asset.unevaluated if u.spec.id == rule.id]
+    assert held and held[0].reason == "personal_column"
+    assert not [r for r in asset.checks if r.spec.id == rule.id]
+
+
+def test_a_contract_value_check_on_a_national_id_column_is_not_imported() -> None:
+    asset = AssetRef(name="people", kind="table")
+    columns = [
+        contract.ContractColumn("id", "BIGINT", "integer", key=True),
+        contract.ContractColumn("bsn", "VARCHAR", "text"),
+    ]
+    check = CheckSpec(
+        id="sah.accepted_values:people:bsn",
+        type="sah.accepted_values",
+        asset=asset,
+        column="bsn",
+        params={"values": ["486398614"]},
+        dimension=Dimension.VALIDITY,
+        severity=Severity.HIGH,
+        kind="rule",
+        status=CheckStatus.ACTIVE,
+    )
+    doc = contract.export_contract(asset, columns, [check], contract_id="x")
+    out = contract.import_contract(doc, asset, columns=columns)
+    assert not [s for s in out.specs if s.column == "bsn"]
+    assert any("personal column" in s.reason for s in out.skipped)

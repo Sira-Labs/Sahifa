@@ -657,8 +657,38 @@ databases and files, and get in by invitation link; staging serves demos.
           the fallback now needs a table without a country column
           (`test_a_country_column_with_two_countries_gives_no_inferred_postcode_fallback`).
         Spec 037, ADR-0019 and CHANGELOG follow.
-      - Not changed (nits, recorded): the dead `code_postal`/`codigo_postal` entries in
-        `_POSTCODE_PREFIXES` (`_words` splits on `_`, detection still works through `postal`);
+      - Fifth review round of PR #96 (Fable 5.2 and GLM-5.4 second opinion, head 520d217):
+        * **Blocker (Fable) — the name-based personal set reached only the profile masking.**
+          A hand-written value check (`sah.pattern`, `sah.accepted_values`,
+          `sah.distribution_shift`) or a custom rule comparing a `bsn`/`steuer_id` column with a
+          fixed value was still evaluated, so the count answered "is this number in the
+          table?". `europe.personal_column_names` is now the single predicate: `missing_reason`
+          takes the personal set, `custom_sql.Table` carries `personal`, the contract import
+          checks the same set (`test_a_manual_value_check_on_a_national_id_column_is_not_evaluated`,
+          `test_a_custom_rule_that_names_a_national_id_value_is_not_evaluated`,
+          `test_a_contract_value_check_on_a_national_id_column_is_not_imported`).
+        * **Blocker (GLM) — `eu.postcode` fired on whole-number columns named `cap`/`cp`**
+          (`credit_cap`, `market_cap`, `cp`): `cap` and `cp` name a postcode on a text column
+          only (`test_an_integer_column_named_cap_or_cp_is_no_postcode_column`).
+        * `postal_no` read as Norway (`no` is "number"); `code_postal_us` fell back to the
+          table's country; a country column naming several countries let the name's word
+          decide (`plz` as German in a DE/AT/CH table): all three now give no check or follow
+          the country column (`test_a_postcode_word_with_no_is_not_norway`,
+          `test_a_postcode_named_for_a_country_outside_the_pack_gets_no_check`,
+          `test_a_postcode_word_in_a_table_of_several_countries_gets_no_check`), and the name's
+          own word is matched on the whole flattened name, not a substring.
+        * `idnr` alone is a plain "ID number" (only the whole name or beside `steuer`, never on
+          `ust_idnr`); `codice` / `partita` are qualifiers that need `iva`
+          (`test_a_word_that_only_contains_a_national_id_hint_is_no_national_id_column`,
+          `test_a_plain_word_is_no_vat_column`). Danish postcodes admit 0800–9999; French
+          postcodes drop `2A`/`2B` (department codes, not postcodes).
+        * Evidence rule: ADR-0019 states it is decided afresh at each scan (a check kept
+          earlier is dropped below four in five; the generic format check still reports the
+          column).
+        Spec 037, ADR-0019 and CHANGELOG follow.
+      - Not changed (nits, recorded): a written country prefix on a postcode (`L-1009`,
+        `D-10115`) still counts as invalid; `europe._this_year` reads the wall clock instead of
+        the scan's `now`, so a Belgian number of the current birth year depends on the clock;
         the Belgian national number has no scan-level vector in the sample (unit vectors only).
       - Open from the story's line: check 11 `sah.code_list` (built-in ISO 3166-2, NUTS and
         ICD-10 lists are licensed data; an owner-uploaded list is a story of its own), check
