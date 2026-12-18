@@ -31,12 +31,15 @@ class DatsValid(Check):
     def evaluate_values(
         self, spec: CheckSpec, values: list[tuple[str, int]]
     ) -> tuple[int, int, list[tuple[str, int]]]:
-        dates = [(v, c) for v, c in values if v != sap.DATS_EMPTY]
+        dates = [(v, c) for v, c in values if not sap.is_empty_dats(v)]
         bad = [(v, c) for v, c in dates if not sap.is_dats_value(v)]
         return sum(c for _, c in dates), sum(c for _, c in bad), sorted(bad, key=lambda x: -x[1])[:5]
 
     def failing_values(self, spec: CheckSpec, values: list[tuple[str, int]]) -> list[str] | None:
-        return [v for v, _c in values if v != sap.DATS_EMPTY and not sap.is_dats_value(v)]
+        return [v for v, _c in values if not sap.is_empty_dats(v) and not sap.is_dats_value(v)]
+
+    def counts_every_value(self, spec: CheckSpec) -> bool:
+        return False  # the zero date is outside the domain, not a value left unread
 
     def summary(self, spec: CheckSpec, n: int, k: int) -> str:
         return (
@@ -70,13 +73,18 @@ class AlphaConversion(Check):
         )
 
     def params(self, col: ColumnProfile, ctx: Context) -> dict[str, Any]:
-        lengths: dict[int, int] = {}
-        for v in col.top:
-            if v.value is not None and not v.masked:
-                lengths[len(v.value)] = lengths.get(len(v.value), 0) + v.count
-        width = max(lengths, key=lambda n: (lengths[n], n)) if lengths else int(col.max_length or 0)
+        # The width is the most frequent length over ALL rows, not over the 20 shown top values:
+        # with >20 distinct values the shown top is exactly the repeated (here unpadded) ones.
+        t = ctx.d.as_text(ctx.q(col.name))
+        rows = ctx.src.query(
+            ctx.rel.query(
+                f"SELECT length({t}) AS l, count(*) AS n FROM {ctx.rel.ref} AS s "
+                f"WHERE {t} IS NOT NULL GROUP BY length({t}) ORDER BY n DESC, l DESC LIMIT 1"
+            )
+        )
+        width = int(rows[0][0]) if rows and rows[0][0] is not None else int(col.max_length or 0)
         # The check applies from 2 characters; a contract refuses a width below that.
-        return {"width": max(2, int(width))}
+        return {"width": max(2, width)}
 
     def fail(self, spec: CheckSpec, ctx: Context) -> str:
         t = ctx.d.as_text(ctx.q(spec.column or ""))
@@ -118,6 +126,8 @@ class _ReferenceCheck(Check):
     codes: frozenset[str]
     table: str
     table_columns: tuple[str, ...]
+    #: The key column taken when the asset has several (`WAERS` for currencies, `MEINS` for units).
+    preferred_key: str
 
     def applies(self, col: ColumnProfile, ctx: Context) -> bool:
         return False
@@ -132,9 +142,9 @@ class _ReferenceCheck(Check):
         if not sap.looks_like_sap(ctx.asset):
             return []
         keys = [c for c in ctx.asset.columns if self._key(c.name)]
-        # One key column qualifies every measure of the asset: WAERS where there is one, else
-        # the first key column in column order (the spec states that limitation).
-        key = next((c for c in keys if c.name.upper() == "WAERS"), keys[0] if keys else None)
+        # One key column qualifies every measure of the asset: the preferred key where the
+        # asset has it, else the first key column in column order (spec 036).
+        key = next((c for c in keys if c.name.upper() == self.preferred_key), keys[0] if keys else None)
         if key is None:
             return []
         return [self.spec(ctx, columns=[c.name, key.name]) for c in ctx.asset.columns if self._measure(c)]
@@ -158,6 +168,7 @@ class CurrencyReference(_ReferenceCheck):
     codes = sap.CURRENCIES
     table = "TCURC"
     table_columns = ("WAERS",)
+    preferred_key = "WAERS"
     next_step = (
         "Fill the currency key for every amount (keys from TCURC); an amount without one cannot be compared."
     )
@@ -184,6 +195,7 @@ class UnitReference(_ReferenceCheck):
     codes = sap.SAP_UNITS
     table = "T006"
     table_columns = ("MSEHI", "MEINS")
+    preferred_key = "MEINS"
     next_step = (
         "Fill the unit of measure for every quantity (units from T006); a quantity without "
         "one cannot be compared."
@@ -228,7 +240,7 @@ class ClientConsistency(Check):
         out: list[CheckSpec] = []
         mandt = sap.mandt_column(ctx.asset)
         if mandt is not None and mandt.non_null >= 10 and mandt.top and not mandt.top_truncated:
-            total = sum(v.count for v in mandt.top)
+            total = mandt.non_null  # a tenth of the rows, not of the 20 shown top values
             clients = sorted(
                 v.value for v in mandt.top if v.value is not None and not v.masked and v.count >= 0.1 * total
             )

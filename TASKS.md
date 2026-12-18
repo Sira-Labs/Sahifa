@@ -574,16 +574,23 @@ databases and files, and get in by invitation link; staging serves demos.
         `sap.currency_reference`, `sap.unit_reference`, `sap.client_consistency` — and the
         store health item `sap.deletion_flag_share` for `LOEKZ`/`LOEVM`.
       - A DATS column is found by its values (`YYYYMMDD` among the top values) and counts
-        `00000000` as empty, not invalid; a DATS export read as an integer is found too, while
-        a `00000000` keeps the column text.
+        `00000000` as empty, not invalid (and `0` when an export read the field as an integer);
+        a DATS export read as an integer is found too, while a `00000000` keeps the column text.
       - `TCURC` and `T006` are read when the source lists them as assets; otherwise ISO 4217
-        plus SAP's legacy currencies and the common SAP units apply.
+        plus SAP's legacy currencies and the common SAP units apply. `WAERS` is the currency
+        key where the asset has it, `MEINS` the unit key (`_ReferenceCheck.preferred_key`).
+      - The ALPHA width is the most frequent value length over all rows (one
+        `GROUP BY length(…)` query), not over the 20 shown top values; the expected clients of
+        `sap.client_consistency` are a tenth of all rows.
       - References are guessed by SAP key names (the parent named in `sap.SAP_KEY_PARENT` or
-        the only candidate with distinct values and `MANDT`), kept only at a 90 % match, and
-        required to match in the same client. Data-dictionary foreign keys (DD03L/DD08L) are
-        not built: their field names need a real extract or a HANA instance (S7-4) to verify.
+        the only candidate with distinct values and `MANDT`; a named parent may repeat its keys
+        across clients), kept only at a 90 % match, and required to match in the same client.
+        Data-dictionary foreign keys (DD03L/DD08L) are not built: their field names need a real
+        extract or a HANA instance (S7-4) to verify.
       - Not built: excluding deletion-flagged rows from completeness scoring on request; a
-        measure for the share of `00000000`.
+        measure for the share of `00000000`; the ADR-0014 clause that `00000000` counts as
+        null for completeness (the generic `sah.not_blank` still counts it as present — open
+        follow-up, recorded in spec 036 "Out of scope").
       - The pack has `pack = "sap"`: the accuracy benchmark and `test_checks.py` cover the
         generic pack; `test_sap_pack.py` covers the anonymous SAP sample (`sap_sample.py`) and
         `test_postgres.py` runs the same sample on Postgres.

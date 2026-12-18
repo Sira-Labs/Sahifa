@@ -36,14 +36,20 @@ All are rule checks of severity high, key `sap.<name>:<asset label>:<column or c
   values (the top values, by count) are at least 80 % `YYYYMMDD` dates or `00000000`, with a
   date-like name (`*dat`, `ersda`, `laeda`) or with every top value valid. A DATS field
   exported without quotes may have been read as `INTEGER`; a `00000000` in the column keeps it
-  text because the zeros matter. Evaluated are the non-null values other than `00000000`
-  (SAP's "no date": counted as empty, not invalid, per ADR-0014); fails a value that is not a
-  valid calendar date in `YYYYMMDD` (month 13, 30 February, a year 0000). Evaluated in Python
-  over the grouped values, evaluated and failing counts exclude the `00000000` rows.
+  text because the zeros matter, and read as a number the same day arrives as `0` (both are
+  SAP's "no date"). Evaluated are the non-null values other than the zero date (counted as
+  empty, not invalid, per ADR-0014); fails a value that is not a valid calendar date in
+  `YYYYMMDD` (month 13, 30 February, a year 0000). Evaluated in Python over the grouped
+  values, evaluated and failing counts exclude the zero-date rows; the zero date is the
+  check's domain, not a value left unread, so the result is not marked `truncated`.
 - **`sap.alpha_conversion`** (consistency, a column). Applies to a text column with at least 10
   values, all digits, at least one with a leading zero (ALPHA-converted content). Parameter
-  `width`: the most frequent value length (by row count, the longer on a tie). Fails a value
-  whose length is not `width` and that is not all zeros (the initial value is not a key).
+  `width`: the most frequent value length (by row count, the longer on a tie), counted over all
+  rows in one `GROUP BY length(…)` query — not over the 20 shown top values, which with more
+  than 20 distinct values are only the repeated ones. Fails a value whose length is not `width`
+  and that is not all zeros (the initial value is not a key). The scope is the values, not a
+  list of key fields: a digit-only text column with leading zeros qualifies, so on master data
+  a phone number or a postal-code field can be reported too.
 - **`sap.currency_reference`** (consistency, an asset). Generated when the asset has a currency
   key column (`WAERS`, `HWAER`, `KWAER`, `RWAER`, or a name ending in `WAERS`) and numeric
   amount columns (names with `AMT`, `AMOUNT`, `BETRAG`, `BETR`, `BTR`, `WERT`, `NETWR`,
@@ -69,7 +75,9 @@ All are rule checks of severity high, key `sap.<name>:<asset label>:<column or c
     `MANDT`, when another asset of the scan has a column of that name with distinct values
     only and `MANDT` too (`params = {"parent", "parent_column"}`). The parent is the asset
     named in `sap.SAP_KEY_PARENT` (`MATNR` in `MARA`, `KUNNR` in `KNA1`, ...) or the only
-    candidate. Evaluated: non-null, non-blank values that are not all zeros (SAP's initial
+    candidate; the named parent is taken even when its keys repeat across clients (a parent
+    extract with more than one `MANDT`), the 90 % gate below decides whether the guess holds.
+    Evaluated: non-null, non-blank values that are not all zeros (SAP's initial
     value is no reference). Fails: no parent row with the same key in the same client. A
     candidate is kept only when at least 90 % of its references are found — name heuristics
     are mostly noise, a 90 % match is evidence (as for an inferred foreign key). Counted in
@@ -101,7 +109,8 @@ no parameters.
    the unpadded key, the bad or empty currency/unit key, the foreign client). Only the pack's
    Python check (`sap.dats_valid`) names its failing values, so it can be explained by segment
    like `sah.semantic_format`.
-5. `00000000` in a DATS column is neither a failure nor part of the evaluated count; an
+5. `00000000` in a DATS column (or `0` when the field was read as a number) is neither a
+   failure nor part of the evaluated count, and does not mark the result `truncated`; an
    all-zero ALPHA value is no key; the initial value of a reference column is no reference.
 6. A weak reference guess (fewer than 90 % of the references found in the named parent) is
    dropped from the scan's checks; a locked one stays the owner's.
@@ -140,8 +149,15 @@ no parameters.
 ## Test cases
 
 Unit (`core/tests/test_sap_pack.py`): detection, the five types in the catalogue, the faulty
-sample's exact counts, the clean twin's silence, `00000000`, `TCURC`, `T006`, the dropped
-guess, deletion flags, contract forms, the missing parent. `core/tests/test_postgres.py`:
+sample's exact counts, the clean twin's silence, `00000000` and its numeric form `0`
+(`test_zero_date_is_empty_not_invalid`, `test_zero_date_read_as_a_number_is_empty_not_invalid`,
+neither marked truncated), `TCURC`, `T006`, the preferred key columns
+(`test_waers_is_the_key_when_two_currency_keys_exist`,
+`test_meins_is_the_key_when_several_unit_keys_exist`), the ALPHA width over all rows
+(`test_alpha_width_comes_from_all_rows_not_the_shown_top`), the client share
+(`test_clients_are_a_tenth_of_all_rows`), a parent holding several clients
+(`test_a_parent_holding_several_clients_is_still_a_candidate`), the dropped guess, deletion
+flags, contract forms, the missing parent. `core/tests/test_postgres.py`:
 `test_sap_pack_finds_the_same_on_postgres`. `core/tests/test_checks.py` and
 `core/tests/test_accuracy.py` hold the pack type list and exclude it from the generic tests.
 
@@ -153,6 +169,11 @@ guess, deletion flags, contract forms, the missing parent. `core/tests/test_post
   `TASKS.md`.
 - **Excluding rows flagged for deletion** from the completeness scoring of dependent checks
   "on request" (ADR-0014): the share is store health only.
+- **`00000000` in the completeness scoring of ADR-0014**: the ADR says the zero date "counts
+  as null for completeness, not as invalid", and the generic `sah.not_blank` still counts it
+  as a present value (it is neither empty nor a placeholder token). Only the pack's own
+  `sap.dats_valid` treats it as empty; the shared `is_blank` or the DATS completeness measure is
+  a follow-up noted in `TASKS.md`.
 - **A measure for the share of `00000000`** in a DATS column: the value is outside the check's
   domain; no separate measure or finding.
 - **The HANA connector** that says a source is SAP (S7-4, blocked on the owner's instance).

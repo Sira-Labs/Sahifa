@@ -14,8 +14,10 @@ from datetime import date
 from .models import AssetProfile, ColumnProfile, LogicalType
 from .semantics.codes import ISO_CURRENCY
 
-#: SAP's "no date" in a DATS (`CHAR(8)`) field.
+#: SAP's "no date" in a DATS (`CHAR(8)`) field; `0` is the same value when an export
+#: without quotes read the field as a whole number.
 DATS_EMPTY = "00000000"
+DATS_EMPTY_VALUES = frozenset({DATS_EMPTY, "0"})
 
 #: Column names that mark an asset as SAP data (three of them without a `MANDT` column).
 SAP_FIELDS = frozenset(
@@ -197,6 +199,11 @@ def mandt_column(asset: AssetProfile) -> ColumnProfile | None:
     return next((c for c in asset.columns if c.name.upper() == "MANDT"), None)
 
 
+def is_empty_dats(value: str) -> bool:
+    """SAP's "no date": `00000000`, or `0` when the field was read as a number."""
+    return value in DATS_EMPTY_VALUES
+
+
 def is_dats_value(value: str) -> bool:
     """A valid `YYYYMMDD` date (the value of a DATS field)."""
     if len(value) != 8 or not value.isascii() or not value.isdigit():
@@ -222,7 +229,7 @@ def is_dats_column(col: ColumnProfile) -> bool:
     good = sum(
         v.count
         for v in col.top
-        if v.value is not None and not v.masked and (v.value == DATS_EMPTY or is_dats_value(v.value))
+        if v.value is not None and not v.masked and (is_empty_dats(v.value) or is_dats_value(v.value))
     )
     if good < 0.8 * counts:
         return False
@@ -271,22 +278,29 @@ def key_parent(
 ) -> tuple[AssetProfile, ColumnProfile] | None:
     """The asset a key column with this name refers to: another asset of the scan that has the
     column and holds distinct values only (on the sample), with a `MANDT` column. The name map
-    `SAP_KEY_PARENT` decides between several candidates; one candidate is taken as it is."""
+    `SAP_KEY_PARENT` decides between several candidates; one candidate is taken as it is.
+    A named parent is taken even when its keys repeat across clients (the normal case of an
+    extract with more than one `MANDT`): the 90 % match still decides whether the guess holds."""
     upper = name.upper()
     if upper not in SAP_KEY_FIELDS:
         return None
+    preferred = SAP_KEY_PARENT.get(upper)
     candidates: list[tuple[AssetProfile, ColumnProfile]] = []
+    named: tuple[AssetProfile, ColumnProfile] | None = None
     for other in assets.values():
         if other is asset or other.error or mandt_column(other) is None:
             continue
         col = next((c for c in other.columns if c.name.upper() == upper), None)
-        if col is None or col.non_null == 0 or col.distinct != col.non_null:
+        if col is None or col.non_null == 0:
+            continue
+        if col.distinct != col.non_null:
+            if preferred is not None and other.ref.name.upper() == preferred:
+                named = (other, col)
             continue
         candidates.append((other, col))
-    if not candidates:
-        return None
-    preferred = SAP_KEY_PARENT.get(upper)
     for other, col in candidates:
         if preferred is not None and other.ref.name.upper() == preferred:
             return other, col
+    if named is not None:
+        return named
     return candidates[0] if len(candidates) == 1 else None

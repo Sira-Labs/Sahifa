@@ -128,6 +128,18 @@ def test_zero_date_is_empty_not_invalid(tmp_path: Path) -> None:
     assert result.evaluated == 9  # the 00000000 row is not in the domain
     assert result.failed == 1
     assert [e.value for e in result.examples] == ["20261332"]
+    assert not result.truncated  # every grouped value was read; nothing was cut off
+
+
+def test_zero_date_read_as_a_number_is_empty_not_invalid(tmp_path: Path) -> None:
+    # Without quotes the export may have read DATS as an integer: 00000000 arrives as 0.
+    rows = ["100,20260115"] * 8 + ["100,0", "100,20261332"]
+    (tmp_path / "MARA.csv").write_text("MANDT,ERSDA\n" + "\n".join(rows) + "\n")
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "sap.dats_valid", "MARA", "ERSDA")
+    assert result.evaluated == 9  # the 0 row is not in the domain
+    assert result.failed == 1
+    assert [e.value for e in result.examples] == ["20261332"]
 
 
 def test_currency_keys_are_read_from_tcurc(tmp_path: Path) -> None:
@@ -146,6 +158,55 @@ def test_waers_is_the_key_when_two_currency_keys_exist(tmp_path: Path) -> None:
     report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
     result = result_of(report, "sap.currency_reference", "BSEG")
     assert result.spec.columns == ["DMBTR", "WAERS"]  # one key column per asset: WAERS first
+
+
+def test_meins_is_the_key_when_several_unit_keys_exist(tmp_path: Path) -> None:
+    rows = ["100,0.5,ST,12"] * 10
+    (tmp_path / "BSEG.csv").write_text("MANDT,GEWEI,MEINS,MENGE\n" + "\n".join(rows) + "\n")
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "sap.unit_reference", "BSEG")
+    assert result.spec.columns == ["MENGE", "MEINS"]  # MEINS where the asset has it, else the first
+
+
+def test_alpha_width_comes_from_all_rows_not_the_shown_top(tmp_path: Path) -> None:
+    # 20 short values, two rows each (the shown top), and 120 unique padded keys of 18 characters:
+    # the most frequent length over all rows is 18, although the top holds only the short ones.
+    short = [f"00{i:02d}" for i in range(11, 31)]
+    padded = [f"{1000 + i:018d}" for i in range(120)]
+    rows = [f"100,{v}" for v in short] * 2 + [f"100,{v}" for v in padded]
+    (tmp_path / "BSEG.csv").write_text("MANDT,BELNR\n" + "\n".join(rows) + "\n")
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "sap.alpha_conversion", "BSEG", "BELNR")
+    assert result.spec.params == {"width": 18}
+    assert result.evaluated == 160
+    assert result.failed == 40
+    assert {e.value for e in result.examples} <= set(short)
+
+
+def test_clients_are_a_tenth_of_all_rows(tmp_path: Path) -> None:
+    # 21 clients over 31 rows: the shown top holds only 20 of them, the tenth is of all rows.
+    rows = ["A"] * 8 + ["B"] * 3 + ["C"] * 2 + [f"Z{i:02d}" for i in range(1, 19)]
+    (tmp_path / "MARA.csv").write_text(
+        "MANDT,MATNR\n" + "\n".join(f"{m},000000000000001000" for m in rows) + "\n"
+    )
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "sap.client_consistency", "MARA", "MANDT")
+    assert result.spec.params == {"clients": ["A"]}  # 3 of 31 is under a tenth of the rows
+    assert result.evaluated == 31
+    assert result.failed == 23
+
+
+def test_a_parent_holding_several_clients_is_still_a_candidate(tmp_path: Path) -> None:
+    # The same customer key exists in both clients: distinct == non_null fails in the profile,
+    # but the named parent (KNA1) is still the reference the name points at.
+    kna1 = ["100,0000000001", "200,0000000001", "100,0000000002", "200,0000000002"]
+    (tmp_path / "KNA1.csv").write_text("MANDT,KUNNR\n" + "\n".join(kna1) + "\n")
+    bseg = ["100,0000000001"] * 5 + ["200,0000000002"] * 5
+    (tmp_path / "BSEG.csv").write_text("MANDT,KUNNR\n" + "\n".join(bseg) + "\n")
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "sap.client_consistency", "BSEG", "KUNNR")
+    assert result.evaluated == 10
+    assert result.failed == 0
 
 
 def test_the_sample_refuses_too_few_rows() -> None:

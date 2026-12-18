@@ -710,7 +710,7 @@ def result_of(
         next_step=c.next_step,
         examples=shown,
         sql=sql,
-        truncated=c.evaluation == "python" and n < (col.non_null if col else n),
+        truncated=c.evaluation == "python" and n < (col.non_null if col else n) and c.counts_every_value(s),
     )
 
 
