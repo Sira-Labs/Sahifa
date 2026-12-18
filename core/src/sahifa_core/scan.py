@@ -349,6 +349,32 @@ def _manual(s: CheckSpec) -> bool:
     return s.origin == "manual"
 
 
+def _personal_columns(ctx: Context) -> set[str]:
+    """The columns whose values are personal data, before any check is generated or dropped.
+
+    A column is personal when a check with `Check.personal` applies to it — for the European
+    pack that is a pure function of the column's name (a national identification number or a
+    VAT ID whatever its values do). The name is what makes the column personal, so neither
+    the evidence rule dropping the check nor the owner retiring it can un-mask the column.
+    """
+    return {col.name for col in ctx.asset.columns for c in CATALOGUE if c.personal and c.applies(col, ctx)}
+
+
+#: Candidates of the generic catalogue whose parameters carry values read from the column's
+#: profile (min and max, quantiles, the accepted values). On a personal column those values
+#: are the data itself: they are not generated for it, so `checks[].params` and the summary
+#: print none of them. `sah.metric_anomaly` carries the mean in the same way.
+_VALUE_PARAM_CHECKS = frozenset(
+    {"sah.range", "sah.outliers", "sah.distribution_shift", "sah.accepted_values"}
+)
+
+
+def _states_column_values(s: CheckSpec) -> bool:
+    if s.type in _VALUE_PARAM_CHECKS:
+        return True
+    return s.type == "sah.metric_anomaly" and s.params.get("measure") == "mean"
+
+
 def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetEvaluation:
     """Generate the asset's checks, reconcile them with the saved ones and evaluate the result.
 
@@ -356,8 +382,18 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
     listed as unevaluated instead of failing the asset. So is a manual check that cannot run:
     its parameters come from a file a person wrote (spec 033), and whatever is wrong with
     them must cost that check only, never the table's other results or the scan."""
-    generated = [s for c in CATALOGUE for s in c.generate(ctx)]
     out = AssetEvaluation()
+    # Which columns are personal is decided from their names before anything is generated:
+    # a candidate dropped by the evidence rule or a saved check retired by the owner leaves
+    # the masking in place, and no candidate of the generic catalogue may repeat a personal
+    # value in its parameters.
+    out.personal_columns = _personal_columns(ctx)
+    generated = [
+        s
+        for c in CATALOGUE
+        for s in c.generate(ctx)
+        if not (s.column in out.personal_columns and _states_column_values(s))
+    ]
     specs: list[tuple[Check, CheckSpec]] = []
     originals: dict[str, CheckSpec] = {}
 
@@ -386,9 +422,7 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
                 continue
         specs.append((BY_TYPE[s.type], copy))
     # A column whose check names it as personal data stays personal whatever happens to the
-    # check: the evidence rule drops a check whose values mostly fail, and a column with the
-    # worst values is the last one to print. Taken from the candidates, before `accept`.
-    out.personal_columns = {s.column for c, s in specs if c.personal and s.column}
+    # check: the set was taken from the names before `reconcile` and `accept` (`out.personal_columns`).
     counts: dict[str, tuple[int, int, list[tuple[str, int]]]] = {}
     # A condition a person wrote is counted in a statement of its own, within the statement
     # timeout on every engine: it must not cost the table's other checks their one query.
@@ -504,7 +538,7 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
                 continue
             skipped = s.id not in fetch
         try:
-            result = result_of(c, s, n, k, examples, ctx)
+            result = result_of(c, s, n, k, examples, ctx, personal_columns=out.personal_columns)
         except Exception as e:
             if not _manual(s):
                 raise
@@ -681,7 +715,13 @@ MAX_GROUPS = 50_000
 
 
 def result_of(
-    c: Check, s: CheckSpec, n: int, k: int, examples: list[tuple[str, int]], ctx: Context
+    c: Check,
+    s: CheckSpec,
+    n: int,
+    k: int,
+    examples: list[tuple[str, int]],
+    ctx: Context,
+    personal_columns: set[str] | frozenset[str] = frozenset(),
 ) -> CheckResult:
     population = n
     if c.level == "column" or s.columns or c.row_level:
@@ -690,7 +730,11 @@ def result_of(
         population = max(n, round(n * ctx.asset.population / rows)) if ctx.asset.sampled else n
     ratio, low, high = check_interval(n, k, population)
     col = ctx.asset.column(s.column) if s.column else None
-    personal = bool((col and col.semantic_type in semantics.PERSONAL) or c.personal)
+    personal = bool(
+        (col and col.semantic_type in semantics.PERSONAL)
+        or c.personal
+        or (s.column is not None and s.column in personal_columns)
+    )
     shown = [
         ValueCount(value=semantics.mask(v) if personal else v[:200], count=m, masked=personal)
         for v, m in examples[: c.max_examples]

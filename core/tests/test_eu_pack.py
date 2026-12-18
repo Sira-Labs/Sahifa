@@ -11,7 +11,14 @@ import pytest
 from sahifa_core import contract, europe
 from sahifa_core.checks import BY_TYPE, CATALOGUE
 from sahifa_core.europe_sample import MIN_ROWS, european_tables, write_european_sample
-from sahifa_core.models import AssetProfile, AssetRef, ColumnProfile, LogicalType, ScanReport
+from sahifa_core.models import (
+    AssetProfile,
+    AssetRef,
+    CheckStatus,
+    ColumnProfile,
+    LogicalType,
+    ScanReport,
+)
 from sahifa_core.scan import ScanOptions, run_scan
 
 NOW = datetime(2026, 10, 2, 6, 0, tzinfo=UTC)
@@ -142,18 +149,19 @@ def test_no_value_of_a_personal_pack_column_is_in_the_report(eu_report: ScanRepo
     # ADR-0019: no value is ever shown. `Check.personal` cannot only mask the examples of the
     # pack's own result: the column profile is part of the report too, and a national number
     # read as an integer has no personal semantic type (its top values, min and max were raw).
+    # The search is unquoted: an integer's value appears as `102694461.0` in the JSON.
     tables = {name: (header, rows) for name, header, rows in european_tables()}
     dump = eu_report.model_dump_json()
     for table, column in PERSONAL_COLUMNS:
         header, rows = tables[table]
         i = header.index(column)
         raw = {r[i] for r in rows if r[i]}
-        shown = sorted(v for v in raw if f'"{v}"' in dump)
+        shown = sorted(v for v in raw if v in dump)
         assert not shown, f"{table}.{column}: {len(shown)} raw values in the report, e.g. {shown[:3]}"
         asset = next(a for a in eu_report.assets if a.ref.name == table)
         prof = next(c.profile for c in asset.columns if c.profile.name == column)
-        assert prof.top and all(t.masked and "•" in t.value for t in prof.top), column
-        assert prof.min is None and prof.max is None and prof.quantiles is None, column
+        assert prof.top and all(t.masked and "•" in (t.value or "") for t in prof.top), column
+        assert prof.min is None and prof.max is None and prof.mean is None and prof.quantiles is None, column
 
 
 def test_the_country_of_a_postcode_comes_from_the_name() -> None:
@@ -387,6 +395,8 @@ def test_vat_numbers_are_checked_by_country(value: str, ok: bool) -> None:
         ("be_national_number", "85073003328", True),
         ("be_national_number", "85490100160", True),  # a BIS number: month 49
         ("be_national_number", "90250100194", True),  # a BIS number: month 25
+        ("be_national_number", "04200001218", True),  # a BIS number with an unknown month (20)
+        ("be_national_number", "74004001251", True),  # a BIS number with an unknown month (40)
         ("be_national_number", "90130100110", False),  # month 13 is neither a month nor a BIS one
         ("be_national_number", "95051709460", False),
     ],
@@ -494,4 +504,198 @@ def test_the_country_column_beats_the_inferred_postcode_type(tmp_path: Path) -> 
     assert postcode.semantic_type == "postcode_de"
     result = result_of(report, "eu.postcode", "shops", "postcode")
     assert result.spec.params == {"country": "IT"}
+    assert result.failed == 0
+
+
+@pytest.mark.parametrize(
+    "name,kind",
+    [
+        ("bsn", "nl_bsn"),
+        ("burgerservicenummer", "nl_bsn"),
+        ("burger_service_nummer", "nl_bsn"),
+        ("steuer_id", "de_steuer_id"),
+        ("steuerid", "de_steuer_id"),
+        ("steuer_idnr", "de_steuer_id"),
+        ("insz", "be_national_number"),
+        ("niss", "be_national_number"),
+        ("rijksregisternummer", "be_national_number"),
+    ],
+)
+def test_national_id_names_match_as_words_or_the_whole_name(name: str, kind: str) -> None:
+    assert europe.national_id_kind(text_asset(name).columns[0]) == kind
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "kunden_id_nr",
+        "order_id_nr",
+        "valid_nr",
+        "paid_nr",
+        "obs_num",
+        "jobs_name",
+        "jobs_nr",
+        "abs_net",
+        "subsnapshot",
+        "insza",
+        "tabs_name",
+        "tennis_score",
+        "admin_issue",
+    ],
+)
+def test_a_word_that_only_contains_a_national_id_hint_is_no_national_id_column(name: str) -> None:
+    assert europe.national_id_kind(text_asset(name).columns[0]) is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "vat",
+        "vat_id",
+        "vat_number",
+        "vatcode",
+        "ust_idnr",
+        "ust_id_nr",
+        "tva_intra",
+        "btw_nummer",
+        "partita_iva",
+        "codice_iva",
+        "nif",
+        "num_tva",
+    ],
+)
+def test_vat_column_names_are_whole_identifiers(name: str) -> None:
+    assert europe.is_vat_column(text_asset(name).columns[0])
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "vat_status",
+        "vat_rate",
+        "tva_rate",
+        "taux_tva",
+        "mwst_satz",
+        "iva_amount",
+        "alv_prosentti",
+        "vatican_city",
+        "vatican",
+        "ustensile",
+        "momsen",
+        "derivative",
+    ],
+)
+def test_a_plain_word_is_no_vat_column(name: str) -> None:
+    assert not europe.is_vat_column(text_asset(name).columns[0])
+
+
+def test_other_checks_on_a_personal_column_show_no_value(tmp_path: Path) -> None:
+    # `Check.personal` used to mask only the pack's own result. Every check on the column is
+    # masked now: `sah.whitespace` is a generic finding on a personal column and shows no value.
+    valid = ["DE136695976", "DE786999039", "DE811907980"]
+    rows = [[str(i), n] for i, n in enumerate([v for v in valid for _ in range(10)], start=1)]
+    rows += [[str(30 + i), v + "  "] for i, v in enumerate(valid, start=1)]
+    write_csv(tmp_path, "invoices", ["id", "vat_id"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    dump = report.model_dump_json()
+    assert not [v for v in valid if v in dump], "a VAT ID is in the report"
+    whitespace = result_of(report, "sah.whitespace", "invoices", "vat_id")
+    assert whitespace.examples and all(e.masked for e in whitespace.examples)
+    generated = {s.type for s in report.checks if s.column == "vat_id"}
+    assert not generated & {
+        "sah.range",
+        "sah.outliers",
+        "sah.distribution_shift",
+        "sah.accepted_values",
+    }
+
+
+def test_a_numeric_personal_column_gets_no_value_carrying_check(tmp_path: Path) -> None:
+    # A BSN read as an integer: `sah.outliers` used to report its median and a failing value,
+    # and `sah.range` / `sah.distribution_shift` / the mean anomaly carried min, max, mean and
+    # quantiles in their parameters.
+    bsns = ["486398614", "111222333", "123456782"]
+    rows = [[str(i), bsns[i % 3]] for i in range(1, 121)]
+    write_csv(tmp_path, "people", ["id", "bsn"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    dump = report.model_dump_json()
+    assert not [b for b in bsns if b in dump], "a BSN is in the report"
+    types = {s.type for s in report.checks if s.column == "bsn"}
+    assert not types & {"sah.range", "sah.outliers", "sah.distribution_shift"}
+    assert not [
+        s for s in report.checks if s.type == "sah.metric_anomaly" and s.params.get("measure") == "mean"
+    ]
+    assert "eu.national_id" in types
+
+
+def test_a_retired_pack_check_does_not_unmask_the_column(tmp_path: Path) -> None:
+    # The owner retiring a noisy check has not said the numbers may be printed: the column is
+    # personal by its name, before reconcile.
+    bsns = ["486398614", "111222333", "123456782"]
+    rows = [[str(i), bsns[i % 3]] for i in range(1, 61)]
+    write_csv(tmp_path, "people", ["id", "bsn"], rows)
+    first = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    spec = next(s for s in first.checks if s.type == "eu.national_id")
+    retired = spec.model_copy(update={"status": CheckStatus.RETIRED})
+    second = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW), saved={"people": [retired]})
+    assert not [s for s in second.checks if s.type == "eu.national_id"]
+    dump = second.model_dump_json()
+    assert not [b for b in bsns if b in dump], "a BSN is in the report after retiring the check"
+    prof = next(c.profile for a in second.assets for c in a.columns if c.profile.name == "bsn")
+    assert prof.top and all(t.masked and "•" in (t.value or "") for t in prof.top)
+    assert prof.min is None and prof.max is None and prof.mean is None and prof.quantiles is None
+
+
+def test_a_plain_column_named_like_a_vat_word_is_not_masked(tmp_path: Path) -> None:
+    # `vat_status` is an ordinary category column, not personal: its top values stay visible.
+    values = ["registered", "exempt", "reverse_charge"]
+    rows = [[str(i), values[i % 3]] for i in range(1, 31)]
+    write_csv(tmp_path, "companies", ["id", "vat_status"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    assert not [s for s in report.checks if s.type in EU_TYPES]
+    prof = next(c.profile for a in report.assets for c in a.columns if c.profile.name == "vat_status")
+    assert prof.top and not any(t.masked for t in prof.top)
+    assert {t.value for t in prof.top} == set(values)
+
+
+def test_the_country_column_of_a_table_beats_the_postcode_word_in_the_name(tmp_path: Path) -> None:
+    # `plz` is the word in Austria and Switzerland too: a table that says AT is Austrian.
+    rows = [[str(i), "AT", f"{1010 + i % 20}"] for i in range(1, 21)]
+    write_csv(tmp_path, "shops", ["id", "country", "plz"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "eu.postcode", "shops", "plz")
+    assert result.spec.params == {"country": "AT"}
+    assert result.failed == 0
+
+
+def test_a_postcode_column_with_the_country_as_its_last_word(tmp_path: Path) -> None:
+    # `code_postal_be` is a Belgian code, not a French one: the last word wins over `code_postal`.
+    rows = [[str(i), f"{1000 + i}"] for i in range(1, 21)]
+    write_csv(tmp_path, "shops", ["id", "code_postal_be"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "eu.postcode", "shops", "code_postal_be")
+    assert result.spec.params == {"country": "BE"}
+    assert result.failed == 0
+
+
+def test_a_country_column_outside_the_pack_means_no_postcode_check(tmp_path: Path) -> None:
+    # The table says US: the inferred `postcode_de` must not turn a US zip into a German
+    # postcode and count one fault twice (`sah.semantic_format` already checks the format).
+    rows = [[str(i), "US", "10010"] for i in range(1, 20)]
+    rows.append(["20", "US", "K1A0B1"])  # makes the column text; one non-German code
+    write_csv(tmp_path, "shops", ["id", "country", "zip"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    zip_col = next(c.profile for a in report.assets for c in a.columns if c.profile.name == "zip")
+    assert zip_col.semantic_type == "postcode_de"
+    assert not [s for s in report.checks if s.type == "eu.postcode"]
+    assert not [f for f in report.findings if f.check_type == "eu.postcode"]
+    assert [s for s in report.checks if s.type == "sah.semantic_format" and s.column == "zip"]
+
+
+def test_a_country_column_in_three_letters_is_read(tmp_path: Path) -> None:
+    rows = [[str(i), "DEU", "10115"] for i in range(1, 21)]
+    write_csv(tmp_path, "shops", ["id", "country", "postcode"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "eu.postcode", "shops", "postcode")
+    assert result.spec.params == {"country": "DE"}
     assert result.failed == 0

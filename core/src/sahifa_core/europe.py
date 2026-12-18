@@ -190,38 +190,68 @@ VAT_CHECK: dict[str, Callable[[str], bool]] = {
     "SE": _vat_se,
 }
 
-#: Column names (split into words) that name a VAT column. Substring matching would read
-#: "derivative" as a VAT column, so words are compared whole or by prefix.
-_VAT_WORDS = frozenset(
+#: Words that name a VAT identification number. A name matches only when it is a known
+#: identifier name, or every word is a VAT word or an identifier word and one is a VAT word:
+#: `vat_status`, `vat_rate`, `tva_rate`, `iva_amount`, `vatican_city` and `derivative` are
+#: ordinary columns, not a list of VAT numbers.
+_VAT_STEMS = frozenset(
     {
         "vat",
-        "vatid",
-        "vatnumber",
-        "vatno",
-        "vatnr",
         "ust",
-        "ustid",
-        "ustidnr",
-        "ustnr",
         "mwst",
         "tva",
-        "tvaintra",
-        "tvanummer",
         "btw",
-        "btwnummer",
         "moms",
-        "momsnr",
         "alv",
         "iva",
+        "partita",
+        "codice",
         "nif",
         "nip",
         "pvm",
+    }
+)
+_VAT_IDENTIFIER_WORDS = frozenset(
+    {
+        "id",
+        "ids",
+        "nr",
+        "no",
+        "num",
+        "number",
+        "nummer",
+        "numero",
+        "code",
+        "intra",
+        "ident",
+        "kennung",
+        "idnr",
+        "steuernummer",
+    }
+)
+#: One-word names of a VAT column (flattened, no underscores).
+_VAT_FLAT_NAMES = frozenset(
+    {
+        "vatid",
+        "vatno",
+        "vatnr",
+        "vatnumber",
+        "vatnummer",
+        "vatcode",
+        "ustid",
+        "ustidnr",
+        "ustnr",
+        "tvaintra",
+        "tvanummer",
+        "tvano",
+        "btwnummer",
+        "btwno",
+        "momsnr",
         "partitaiva",
         "codiceiva",
         "numtva",
     }
 )
-_VAT_PREFIXES = ("vat", "ust", "tva", "btw", "moms", "partita")
 
 
 def _words(name: str) -> list[str]:
@@ -234,7 +264,14 @@ def is_vat_column(col: ColumnProfile) -> bool:
         return False
     if col.semantic_type == "eu_vat":
         return True
-    return any(w in _VAT_WORDS or w.startswith(_VAT_PREFIXES) for w in _words(col.name))
+    words = _words(col.name)
+    if not words:
+        return False
+    if "".join(words) in _VAT_FLAT_NAMES:
+        return True
+    return any(w in _VAT_STEMS for w in words) and all(
+        w in _VAT_STEMS or w in _VAT_IDENTIFIER_WORDS for w in words
+    )
 
 
 def vat_ok(value: str) -> bool:
@@ -388,8 +425,30 @@ def country_column(asset: AssetProfile) -> ColumnProfile | None:
     return None
 
 
-def _country_of(asset: AssetProfile) -> str | None:
-    """The one country of the asset's country column, when its values name a single one."""
+#: ISO 3166-1 alpha-3 codes of the countries the pack knows, to read a country column that
+#: spells the country out in three letters (`DEU`, `FRA`).
+_ISO3: dict[str, str] = {
+    "AUT": "AT",
+    "BEL": "BE",
+    "CHE": "CH",
+    "CZE": "CZ",
+    "DEU": "DE",
+    "DNK": "DK",
+    "ESP": "ES",
+    "FIN": "FI",
+    "FRA": "FR",
+    "ITA": "IT",
+    "LUX": "LU",
+    "NLD": "NL",
+    "NOR": "NO",
+    "POL": "PL",
+    "PRT": "PT",
+    "SWE": "SE",
+}
+
+
+def _single_country(asset: AssetProfile) -> str | None:
+    """The one value of the asset's country column when it names a single country."""
     col = country_column(asset)
     if col is None or not col.top:
         return None
@@ -398,34 +457,46 @@ def _country_of(asset: AssetProfile) -> str | None:
         for v in col.top
         if v.value is not None and not v.masked and (v.value or "").strip()
     }
-    if len(values) == 1:
-        country = next(iter(values))
-        if country in POSTCODES:
-            return country
+    if len(values) != 1:
+        return None
+    return next(iter(values))
+
+
+def _country_of(asset: AssetProfile) -> str | None:
+    """The country the asset's country column names, as an alpha-2 code: an ISO code
+    (`DE`, `DEU` → `DE`); None when there is no country column or it names no country code
+    (a free-text `Germany` says nothing the postcode rules could use)."""
+    value = _single_country(asset)
+    if value is None:
+        return None
+    country = _ISO3.get(value, value)
+    if country in POSTCODES or semantics.is_iso_country(country):
+        return country
     return None
 
 
 def postcode_country(col: ColumnProfile, asset: AssetProfile) -> str | None:
     """The country whose postcode format applies to this column, or None when the country is
-    not named: a postcode's digits alone do not say which country's format they follow. A name
-    that names a country (`code_postal`, `postcode_de`, or a country code as the name's last
-    word: `postcode_pl`, `plz_at`) comes before the asset's country column, which comes
-    before the inferred type, which may be `postcode_de` for any five-digit postcode column
-    (`sah.semantic_format`'s guess)."""
-    lowered = col.name.lower()
+    not named: a postcode's digits alone do not say which country's format they follow.
+
+    The order is strongest evidence first: a country code as the name's last word
+    (`postcode_pl`, `plz_at`, `code_postal_be`); the asset's country column when it names a
+    single country (and no check at all when that country is outside the pack's rules — `US`
+    must not fall back to Germany); a name that is a country's word for its postcode (`plz`,
+    `code_postal`, `codice_postale`); and only for a table with no country column the inferred
+    type `postcode_de` (`sah.semantic_format`'s guess for any five-digit postcode column)."""
     words = _words(col.name)
+    if words and len(words[-1]) == 2 and words[-1].upper() in POSTCODES:
+        return words[-1].upper()
+    asset_country = _country_of(asset)
+    if asset_country is not None:
+        return asset_country if asset_country in POSTCODES else None
+    lowered = col.name.lower()
     if lowered in _POSTCODE_NAMES:
         return _POSTCODE_NAMES[lowered]
     for name, country in _POSTCODE_NAMES.items():
         if "_" in name and name in lowered:
             return country
-    # Only the last word: `at`, `de`, `it`, `no` are ordinary words inside a name
-    # (`zip_at_checkout`, `no_postcode`), a country code after the postcode word is one.
-    if words and len(words[-1]) == 2 and words[-1].upper() in POSTCODES:
-        return words[-1].upper()
-    asset_country: str | None = _country_of(asset)
-    if asset_country is not None:
-        return asset_country
     if col.semantic_type == "postcode_de":
         return "DE"
     return None
@@ -459,8 +530,9 @@ def _id_be_national_number(d: str) -> bool:
     if len(d) != 11 or not _digits(d) or int(d) == 0:
         return False
     month = int(d[2:4])
-    # 0-12 a National Register number; 21-32 and 41-52 BIS numbers (month + 20 or + 40).
-    if not (month <= 12 or 21 <= month <= 32 or 41 <= month <= 52):
+    # 0-12 a National Register number; 20-32 and 40-52 BIS numbers (month + 20 or + 40, and
+    # 20/40 for a BIS number whose birth month is unknown, month 00).
+    if not (month <= 12 or 20 <= month <= 32 or 40 <= month <= 52):
         return False
     if 97 - int(d[:9]) % 97 == int(d[9:]):
         return True
@@ -507,13 +579,17 @@ _NATIONAL_ID_NAMES: dict[str, tuple[str, ...]] = {
 
 def national_id_kind(col: ColumnProfile) -> str | None:
     """Which national ID a column holds, by its name; None when the name says nothing. A
-    number read as an integer is checked with the digits as stored: an identifier whose
-    leading zero was lost fails, as it would in any join on the value."""
+    name matches when the whole flattened name equals a hint (`steuer_id` → `steuerid`) or a
+    hint is a whole word of it (`steuer_idnr`, `bsn`) — never a substring of a longer word:
+    `kunden_id_nr`, `obs_num`, `jobs_name` and `valid_nr` are ordinary columns. A number read
+    as an integer is checked with the digits as stored: an identifier whose leading zero was
+    lost fails, as it would in any join on the value."""
     if col.logical_type not in (LogicalType.TEXT, LogicalType.INTEGER):
         return None
-    flat = "".join(_words(col.name))
+    words = _words(col.name)
+    flat = "".join(words)
     for kind, hints in _NATIONAL_ID_NAMES.items():
-        if any(hint in flat for hint in hints):
+        if any(hint in words or flat == hint for hint in hints):
             return kind
     return None
 

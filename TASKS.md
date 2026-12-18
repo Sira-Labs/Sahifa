@@ -615,11 +615,34 @@ databases and files, and get in by invitation link; staging serves demos.
         then the table's country column, and only then the inferred `postcode_de`
         (`test_the_country_column_beats_the_inferred_postcode_type`). Spec 037, ADR-0019 and
         the catalogue follow.
-      - Not changed from that round (nits, recorded): alpha-3 country codes are not mapped to
-        alpha-2 for postcode detection; the dead `code_postal`/`codigo_postal` entries in
-        `_POSTCODE_PREFIXES` (`_words` splits on `_`); the Belgian national number has no
-        scan-level vector in the sample (unit vectors only); `test_benchmark_small_run` still
-        allows the measured `sah.volume_trend` miss instead of taking `now` in `run_benchmark`.
+      - Third review round of PR #96 (Fable 5.2 and GLM-5.4 second opinion, head ce35bbd):
+        * **Blocker — other checks still printed a personal column's values.** Every check on
+          a personal column now masks its examples (`result_of` takes `personal_columns`), and
+          no generic candidate whose parameters carry the column's profile values
+          (`sah.range`, `sah.outliers`, `sah.distribution_shift`, `sah.accepted_values`, the
+          `mean` `sah.metric_anomaly`) is generated for it — before, `sah.outliers` carried
+          the median, `sah.range` min/max, `sah.whitespace` the raw numbers.
+        * **Blocker — a retired pack check un-masked the column.** The personal set is now
+          taken from the column names before `reconcile` and `accept`
+          (`scan._personal_columns`: every column a `Check.personal` check applies to).
+        * **Blocker — `national_id_kind` matched substrings** (`kunden_id_nr`, `obs_num`,
+          `jobs_name`, `insza`); hints now match the whole flattened name or a whole word.
+        * VAT names: prefix matching is gone (`vat_status`, `vat_rate`, `tva_rate`,
+          `iva_amount`, `vatican_city` are ordinary columns again); a name must be a known
+          VAT identifier or all VAT/identifier words.
+        * Postcode country order: name's last-word country code, then the asset's single
+          country (alpha-2 or alpha-3; a country outside the pack such as `US` means no check,
+          no `postcode_de` fallback), then the name's own word (`plz` in an `AT` table is
+          Austrian), then the inferred type only for a table without a country column.
+        * Belgian BIS months 20–32 and 40–52 (20 and 40 for month 00), vectors added;
+          `test_benchmark_small_run` pins `run_benchmark(now=...)` at noon instead of
+          tolerating the `sah.volume_trend` miss.
+        Spec 037, ADR-0019, catalogue and CHANGELOG follow.
+      - Not changed (nits, recorded): the dead `code_postal`/`codigo_postal` entries in
+        `_POSTCODE_PREFIXES` (`_words` splits on `_`, detection still works through `postal`);
+        the Belgian national number has no scan-level vector in the sample (unit vectors only);
+        a saved, already locked value-carrying check on a personal column is not dropped
+        (fresh scans generate none; the old saved params remain the owner's baseline).
       - Open from the story's line: check 11 `sah.code_list` (built-in ISO 3166-2, NUTS and
         ICD-10 lists are licensed data; an owner-uploaded list is a story of its own), check
         21 `sah.mixed_types` and check 23 `sah.aggregate_balance`. Not built: other national
@@ -636,9 +659,10 @@ databases and files, and get in by invitation link; staging serves demos.
         day against a conformal interval at a 1 % rate, whose width is the largest past error;
         the full benchmark (20 seeds) measures 19 of 20 detected (spec 029, catalogue), so the
         miss is the measured rate, not a regression.
-      - The smoke run now allows that one miss for `sah.volume_trend` only; every rule check
-        and the other baselines still have to detect all faults. Found while the European pack
-        PR's core job was red on it.
+      - The smoke run's second-seed miss was a conformal-interval effect at early hours of the
+        day; `run_benchmark` now takes `now` and the test pins it to noon (2026-10-02 12:00 UTC)
+        with the strict assertion (`detected == groups`) restored. Found while the European
+        pack PR's core job was red on it.
 - [x] **CI red on every PR: vulnerable API dependencies and a core test that expired**
       (14 Nov, PR #48, replaces Dependabot PR #46)
       - `pip-audit` failed on certifi, joserfc and opentelemetry-api; `main` itself last ran CI

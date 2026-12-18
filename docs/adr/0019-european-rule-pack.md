@@ -27,35 +27,46 @@ Two constraints shape a pack for them:
 
 A rule pack `eu.` beside the SAP pack (ADR-0014): three rule checks, generated from the
 profile, namespace `eu.`, `pack = "eu"`, evaluated in Python, with their own sample and tests
-(`europe_sample.py`, `test_eu_pack.py`). The generic catalogue is not changed.
+(`europe_sample.py`, `test_eu_pack.py`). The generic catalogue is not changed except that a
+personal column gets no generic candidate whose parameters would repeat its values.
 
-1. **`eu.postcode`** — the postcode of one named country. The country is named by the column
-   name (`plz`, `code_postal`, `postcode_pl`, ..., a country code as the last word only), else
-   by the asset's country column when it holds one country, else — for a text or whole-number
-   column whose inferred type is `postcode_de` — Germany; a postcode's digits alone do not say
-   which country's format they follow, so without a country there is no check. Nothing about
-   the country is guessed from the values. Not personal: examples show the value.
+1. **`eu.postcode`** — the postcode of one named country. The country is the strongest
+   evidence first: a country code as the name's last word (`postcode_pl`, `code_postal_be`),
+   else the asset's country column when it holds one country (and no check at all when that
+   country is outside the pack's rules: `US` does not fall back to Germany), else the name's
+   own word for the postcode (`plz`, `code_postal`, `codice_postale`, ...), else — only for
+   a text or whole-number column whose inferred type is `postcode_de` in a table without a
+   country column — Germany; a postcode's digits alone do not say which country's format
+   they follow, so without a country there is no check. Nothing about the country is guessed
+   from the values. Not personal: examples show the value.
 2. **`eu.vat_id`** — format and, where the country's number has one, the check digit after the
-   two-letter prefix. Check digits are verified for AT, BE, DE, DK, ES, FI, FR, IT, LU, PL,
-   PT, SE; other prefixes of `semantics.EU_VAT` (including `EL` and `XI`) are held to their
-   format only. **The Netherlands is format only**: since 1 January 2020 a one-person
-   business may hold a number that fails the 11-test, and flagging it would be wrong more often
-   than right.
+   two-letter prefix. Applies to an `eu_vat` column or a name that is a known VAT identifier
+   (`vat_id`, `ust_idnr`, `tva_intra`, `partita_iva`, ...) or whose words are all VAT words
+   or identifier words (`vat_id_number`); `vat_status`, `vat_rate`, `tva_rate`, `iva_amount`,
+   `vatican_city` and `derivative` are ordinary columns. Check digits are verified for AT,
+   BE, DE, DK, ES, FI, FR, IT, LU, PL, PT, SE; other prefixes of `semantics.EU_VAT`
+   (including `EL` and `XI`) are held to their format only. **The Netherlands is format
+   only**: since 1 January 2020 a one-person business may hold a number that fails the
+   11-test, and flagging it would be wrong more often than right.
 3. **`eu.national_id`** — the check digits of three numbers whose algorithm is published and
    stable: Germany's Steuer-ID (ISO 7064 MOD 11,10 with its repeat rule), the Netherlands' BSN
    (11-test) and Belgium's national number (mod 97, with the leading 2 of numbers from 2000
-   on; the month digits are 0–12, or 21–32 and 41–52 for BIS numbers, where 20 or 40 is
+   on; the month digits are 0–12, or 20–32 and 40–52 for BIS numbers, where 20 or 40 is
    added). Others are left out until the owner decides on their lawful basis; the pack never
-   requires such a column to exist, and no value is ever shown: the checks set
-   `Check.personal = True`, their examples are masked whatever the inferred type says, and
-   the column's profile is masked with them (top values masked, numeric min, max, mean and
-   quantiles dropped) — a national number read as a whole number has no semantic type of
-   its own, and the mean of a column that carries the same number in every row is that
-   number. The column is masked because a check candidate names it personal, so the evidence
-   rule cannot un-mask it by dropping the check, and it is never a segment column of an
-   explanation. When an asset's checks cannot run, nothing says which of its columns are
-   personal, so the value-bearing part of its whole profile is withheld and the asset carries
-   the error.
+   requires such a column to exist, and no value is ever shown: a column is personal by its
+   name — a hint as the whole flattened name (`steuer_id`, `steuerid`) or as a whole word
+   (`steuer_idnr`, `bsn`), never a substring (`kunden_id_nr`, `obs_num`, `insza`) — decided
+   before checks are generated (`scan._personal_columns`). Every check on such a column masks
+   its examples, not only the pack's own; no generic candidate whose parameters carry the
+   column's values (`sah.range`, `sah.outliers`, `sah.distribution_shift`,
+   `sah.accepted_values`, the `mean` `sah.metric_anomaly`) is generated for it; and the
+   column's profile is masked (top values masked, numeric min, max, mean and quantiles
+   dropped) — a national number read as a whole number has no semantic type of its own, and
+   the mean of a column that carries the same number in every row is that number. Because the
+   set comes from the names, neither the evidence rule dropping a check nor the owner
+   retiring it can un-mask the column, and it is never a segment column of an explanation.
+   When an asset's checks cannot run, the asset carries the error and the value-bearing part
+   of its whole profile is withheld.
 4. **The evidence rule.** A check on VAT numbers or national numbers is kept only when at
    least four in five of the column's non-blank values pass (`europe.KEEP_SHARE`); below that
    the name is not evidence enough and the candidate is dropped like a weak inferred foreign
@@ -65,8 +76,9 @@ profile, namespace `eu.`, `pack = "eu"`, evaluated in Python, with their own sam
 5. **No register lookup.** No VIES or other registry call: a check digit finds a typo, it
    does not say whether a number is registered. No network access is added.
 6. **The algorithms are the published ones.** Each check-digit algorithm was verified against
-   python-stdnum (LGPL-2.1) on 20 000 random candidates per country; the library is not a
-   dependency (ADR-0008) and nothing of it is vendored.
+   python-stdnum (LGPL-2.1) on 20 000 random candidates per country (the Belgian number
+   against `stdnum.be.nn` and, for the BIS months 20–32 and 40–52, `stdnum.be.bis`); the
+   library is not a dependency (ADR-0008) and nothing of it is vendored.
 
 ## Alternatives considered
 
@@ -84,7 +96,12 @@ profile, namespace `eu.`, `pack = "eu"`, evaluated in Python, with their own sam
   check 23 (`sah.aggregate_balance`) remain open in `TASKS.md`; the built-in licensed code
   lists need a licence decision first.
 - `Check.pack` and `Check.personal` exist for packs (the SAP pack uses `pack` too): a pack
-  check marks its own values personal even without an inferred semantic type.
+  check marks its own values personal even without an inferred semantic type. A personal
+  column is classified by its name before any check is generated; generic baseline
+  candidates that would repeat a value of such a column in their parameters (`sah.range`,
+  `sah.outliers`, `sah.distribution_shift`, `sah.accepted_values`, the `mean` anomaly) are
+  not generated for it, so the mean measure and its anomaly are not available on such a
+  column — the numbers are not to be shown at all.
 - A wider set of per-country postcode semantic types in `semantics` is a follow-up; until
   then check 5 may still read a five-digit postcode column of another country as German.
 - Adding a country is one table entry in `europe.py` (`POSTCODES`, `VAT_CHECK` or

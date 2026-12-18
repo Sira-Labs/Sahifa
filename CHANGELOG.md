@@ -14,11 +14,13 @@ All notable changes to this project are documented here. The format follows
   number is checked too, and French postcodes include the overseas departments), `eu.vat_id`
   (format and, for AT, BE, DE, DK, ES, FI, FR, IT, LU, PL, PT, SE, the check digit),
   `eu.national_id` (German Steuer-ID, Dutch BSN, Belgian national number). VAT and national-ID
-  checks are kept only when at least four in five values pass; VAT IDs and national numbers
-  are masked in examples and in the column's profile (top values masked, min, max, mean and
-  quantiles dropped — also when the evidence rule drops the check, and such a column is never
-  a segment column of an explanation; an asset whose checks could not run reports the error
-  and no profile values). No VIES lookup, and the generic checks are unchanged.
+  checks are kept only when at least four in five values pass; a VAT ID or national-number
+  column is personal by its name before any check is generated: top values masked, min, max,
+  mean and quantiles dropped, every check on it masks its examples, no generic candidate
+  repeating its values in its parameters is generated, and neither a dropped nor a retired
+  check un-masks it; such a column is never a segment column of an explanation; an asset
+  whose checks could not run reports the error and no value-bearing profile. No VIES lookup,
+  and the generic checks are otherwise unchanged.
 - **Alerts to email and webhooks** (spec 035). A workspace can register email addresses and
   webhook URLs (`POST /api/alerts/channels`, admin) and reads what was sent in
   `GET /api/alerts/deliveries`. When a scan opens a finding, reopens a resolved one, or finds
