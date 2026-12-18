@@ -16,8 +16,9 @@ All notable changes to this project are documented here. The format follows
   `eu.national_id` (German Steuer-ID, Dutch BSN, Belgian national number). VAT and national-ID
   checks are kept only when at least four in five values pass; a VAT ID or national-number
   column is personal by its name before any check is generated: top values masked, min, max,
-  mean and quantiles dropped, every check on it masks its examples, no generic candidate
-  repeating its values in its parameters is generated, and neither a dropped nor a retired
+  mean, quantiles and newest date dropped, every check on it masks its examples, no generic
+  candidate repeating its values in its parameters is generated, a saved value-carrying check
+  on it is not evaluated and its parameters are withheld, and neither a dropped nor a retired
   check un-masks it; such a column is never a segment column of an explanation; an asset
   whose checks could not run reports the error and no value-bearing profile. No VIES lookup,
   and the generic checks are otherwise unchanged.

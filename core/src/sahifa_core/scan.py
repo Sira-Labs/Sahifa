@@ -15,7 +15,7 @@ from typing import Any, TypeVar
 
 from . import semantics
 from .checks import BY_TYPE, CATALOGUE, VALUE_CHECKS, Check, Context
-from .checks.base import pct
+from .checks.base import MAX_GROUPS, pct
 from .checks.lifecycle import keeps_saved, reconcile
 from .connectors import Connector, Relation, open_source
 from .custom_sql import TYPE as CUSTOM_SQL
@@ -375,6 +375,11 @@ def _states_column_values(s: CheckSpec) -> bool:
     return s.type == "sah.metric_anomaly" and s.params.get("measure") == "mean"
 
 
+def _names_personal_column(s: CheckSpec, personal_columns: set[str] | frozenset[str]) -> bool:
+    """Whether the spec is about a personal column — `column` or any of a pair's `columns`."""
+    return any(n in personal_columns for n in (s.column, *s.columns) if n)
+
+
 def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetEvaluation:
     """Generate the asset's checks, reconcile them with the saved ones and evaluate the result.
 
@@ -405,6 +410,15 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
 
     for s in reconcile(generated, saved or []):
         originals[s.id] = s
+        # A saved value-carrying check on a personal column (a locked `sah.range` kept from before
+        # the name was known to be personal) repeats the column's values in its `params`, and
+        # counting rows against them tells whether a value is present. It is not evaluated, and
+        # its parameters are withheld from the report (spec 037, behaviour 4).
+        if _states_column_values(s) and _names_personal_column(s, out.personal_columns):
+            held = s.model_copy(update={"params": {}})
+            out.specs.append(held)
+            out.unevaluated.append(UnevaluatedCheck(spec=held, reason="personal_column"))
+            continue
         reason = missing_reason(s, ctx)
         if reason is not None:
             out.specs.append(s)
@@ -700,18 +714,7 @@ def explanation_of(found: Cluster) -> Explanation:
 
 
 def grouped_values(ctx: Context, column: str) -> list[tuple[str, int]]:
-    q = ctx.q(column)
-    t = ctx.d.as_text(q)
-    rows = ctx.src.query(
-        ctx.rel.query(
-            f"SELECT {t} AS v, count(*) AS n FROM {ctx.rel.ref} AS s WHERE {q} IS NOT NULL "
-            f"GROUP BY {t} ORDER BY n DESC, v LIMIT {MAX_GROUPS}"
-        )
-    )
-    return [(str(v), int(n)) for v, n in rows]
-
-
-MAX_GROUPS = 50_000
+    return ctx.grouped(column)
 
 
 def result_of(
@@ -730,10 +733,17 @@ def result_of(
         population = max(n, round(n * ctx.asset.population / rows)) if ctx.asset.sampled else n
     ratio, low, high = check_interval(n, k, population)
     col = ctx.asset.column(s.column) if s.column else None
+    # A row-level check names its columns in `columns` and leaves `column` unset
+    # (`sah.column_order`'s start_bsn/end_bsn pair): its example joins both raw values, so one
+    # personal column of the pair makes the example personal.
+    named = [n for n in (s.column, *s.columns) if n]
     personal = bool(
-        (col and col.semantic_type in semantics.PERSONAL)
-        or c.personal
-        or (s.column is not None and s.column in personal_columns)
+        c.personal
+        or any(n in personal_columns for n in named)
+        or any(
+            p is not None and p.semantic_type in semantics.PERSONAL
+            for p in (ctx.asset.column(n) for n in named)
+        )
     )
     shown = [
         ValueCount(value=semantics.mask(v) if personal else v[:200], count=m, masked=personal)

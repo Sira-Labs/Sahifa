@@ -357,8 +357,9 @@ Values are judged by the rules of their country: `core/src/sahifa_core/europe.py
   `codice_postale`, ...), else — only for a table without a country column — the inferred
   type `postcode_de` (`sah.semantic_format`'s guess). Without a country named there is no
   check (digits alone do not say which country). A postcode-named column whose values do not
-  look like a postcode of any known country gets no check either: a name alone is not
-  evidence (`cap` holding words, a `postal_address` column of addresses). A whole-number
+  look like a postcode of any known country gets no check either (counted over all its
+  values, not only the shown ones): a name alone is not evidence (`cap` holding words, a
+  `postal_address` column of addresses). A whole-number
   column is checked with its digits as stored. Spaces and dashes are ignored. Known: AT, BE,
   CH, CZ, DE, DK, ES, FI, FR, IT, LU, NL, NO, PL, PT, SE, each with its format and range (DE
   `01001`–`99998`, NL four digits and two letters, FR five digits `01000`–`99999` or

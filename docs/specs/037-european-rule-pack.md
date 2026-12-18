@@ -103,18 +103,23 @@ ES, PL, PT, SE, DK, FI, LU). Every value is synthetic.
    numbers are personal data whatever their inferred type says. A column is personal by its
    name, before any check is generated or dropped (`scan._personal_columns`: a personal
    check's `applies`); its profile is masked — top values masked, numeric min, max, mean and
-   quantiles dropped (`profile.mask_personal`) — and every check on it masks its examples
-   (`result_of`), not only the pack's own. No generic candidate whose parameters carry the
-   column's values (`sah.range`, `sah.outliers`, `sah.distribution_shift`,
-   `sah.accepted_values`, the `mean` `sah.metric_anomaly`) is generated for it. Because the
-   set comes from the names, the evidence rule dropping a check or the owner retiring a
-   saved one cannot un-mask the column, and such a column is never a segment column of an
-   explanation. A postcode is shown. An asset whose checks could not run reports the error
-   and no value-bearing part of its profile.
+   quantiles and a temporal column's `newest` date dropped (`profile.mask_personal`) — and
+   every check on it masks its examples (`result_of`), not only the pack's own, including a
+   column pair of `sah.column_order` that names a personal column. No generic candidate whose
+   parameters carry the column's values (`sah.range`, `sah.outliers`,
+   `sah.distribution_shift`, `sah.accepted_values`, the `mean` `sah.metric_anomaly`) is
+   generated for it; a saved value-carrying check on such a column — a locked check kept from
+   before the name was known to be personal — is not evaluated and is listed as unevaluated
+   with reason `personal_column`, its value-bearing `params` withheld from the report
+   whichever path created it. Because the set comes from the names, the evidence rule
+   dropping a check or the owner retiring a saved one cannot un-mask the column, and such a
+   column is never a segment column of an explanation. A postcode is shown. An asset whose
+   checks could not run reports the error and no value-bearing part of its profile.
 5. A VAT or national-ID candidate whose values pass fewer than four in five
    (`europe.KEEP_SHARE`) is dropped from the scan; a check the owner locked stays. A postcode
    candidate is gated before it is made: its seen values must look like postcodes of some
-   known country (four in five).
+   known country (four in five), counted over all the column's grouped values, not only the
+   twenty most frequent the profile shows (`Context.grouped`).
 6. A national number or postcode read as a whole number (`INTEGER`) is checked with the
    digits as stored: an identifier whose leading zero was lost in the load fails, as it would
    in any join on the value.
@@ -124,7 +129,8 @@ ES, PL, PT, SE, DK, FI, LU). Every value is synthetic.
    postcode column (its name hints include `postal`); the pack's postcode check takes the
    name's last-word country code, else the table's country column, else the name's own word
    for the postcode, and only for a table without a country column falls back to the inferred
-   type.
+   type (a country column that names two countries gives no fallback: an Italian 20100 is no
+   German postcode).
 8. No API, web or migration change: the pack's checks reach the API like every generated check.
 9. No lookup against VIES or any other register happens; a check digit finds a typo, it does
    not say whether a number is registered.
@@ -165,7 +171,16 @@ ES, PL, PT, SE, DK, FI, LU). Every value is synthetic.
       (`test_other_checks_on_a_personal_column_show_no_value`,
       `test_a_numeric_personal_column_gets_no_value_carrying_check`,
       `test_no_value_of_a_personal_pack_column_is_in_the_report`); a plain `vat_status`
-      column is not masked (`test_a_plain_column_named_like_a_vat_word_is_not_masked`).
+      column is not masked (`test_a_plain_column_named_like_a_vat_word_is_not_masked`); a
+      saved value-carrying check on it is not evaluated and its `params` are withheld
+      (`test_a_saved_value_carrying_check_on_a_personal_column_is_not_evaluated`), a
+      `sah.column_order` pair naming a personal column masks its example
+      (`test_a_column_order_pair_of_national_ids_masks_its_examples`), and masking drops a
+      temporal column's `newest` date (`test_mask_personal_drops_a_temporal_columns_newest_date`).
+- [x] The postcode evidence gate counts every grouped value, not only the shown top twenty
+      (`test_a_postcode_gate_counts_all_values_not_only_the_top_twenty`), and a country
+      column that names two countries gives no `postcode_de` fallback
+      (`test_a_country_column_with_two_countries_gives_no_inferred_postcode_fallback`).
 - [x] Names match as whole identifiers or whole words: national-ID hints never as a
       substring and VAT names never by prefix (`test_national_id_names_match_as_words_or_the_whole_name`,
       `test_a_word_that_only_contains_a_national_id_hint_is_no_national_id_column`,

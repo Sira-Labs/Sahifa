@@ -14,11 +14,15 @@ from sahifa_core.europe_sample import MIN_ROWS, european_tables, write_european_
 from sahifa_core.models import (
     AssetProfile,
     AssetRef,
+    CheckSpec,
     CheckStatus,
     ColumnProfile,
+    Dimension,
     LogicalType,
     ScanReport,
+    Severity,
 )
+from sahifa_core.profile import mask_personal
 from sahifa_core.scan import ScanOptions, run_scan
 
 NOW = datetime(2026, 10, 2, 6, 0, tzinfo=UTC)
@@ -699,3 +703,96 @@ def test_a_country_column_in_three_letters_is_read(tmp_path: Path) -> None:
     result = result_of(report, "eu.postcode", "shops", "postcode")
     assert result.spec.params == {"country": "DE"}
     assert result.failed == 0
+
+
+def test_mask_personal_drops_a_temporal_columns_newest_date() -> None:
+    # `newest` is the raw maximum date of a temporal column. `mask_personal` dropped min, max,
+    # mean and quantiles but left `newest`, so the failed-asset path and the declared-personal
+    # path still printed the newest date of a personal column.
+    col = ColumnProfile(
+        name="birth_date",
+        position=1,
+        physical_type="DATE",
+        logical_type=LogicalType.DATE,
+        min="1900-01-01",
+        max="2026-10-01",
+        newest="2026-10-01",
+    )
+    prof = AssetProfile(ref=AssetRef(name="people"), columns=[col])
+    mask_personal(prof, {"birth_date"})
+    assert col.newest is None
+    assert col.min is None and col.max is None
+
+
+def test_a_saved_value_carrying_check_on_a_personal_column_is_not_evaluated(tmp_path: Path) -> None:
+    # A locked `sah.range` saved before the column was known to be personal carries its min and
+    # max in `params`, and counting rows against them reveals whether a value is present.
+    bsns = ["486398614", "111222333", "123456782"]
+    rows = [[str(i), bsns[i % 3]] for i in range(1, 121)]
+    write_csv(tmp_path, "people", ["id", "bsn"], rows)
+    first = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    ref = first.assets[0].ref
+    saved = CheckSpec(
+        id=f"sah.range:{ref.label}:bsn",
+        type="sah.range",
+        asset=ref,
+        column="bsn",
+        params={"min": 111222333, "max": 486398614},
+        dimension=Dimension.ACCURACY,
+        severity=Severity.HIGH,
+        kind="baseline",
+        status=CheckStatus.LOCKED,
+    )
+    second = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW), saved={ref.label: [saved]})
+    asset = next(a for a in second.assets if a.ref.label == ref.label)
+    held = [u for u in asset.unevaluated if u.spec.id == saved.id]
+    assert held and held[0].reason == "personal_column"
+    assert held[0].spec.params == {}
+    reported = [s for s in second.checks if s.id == saved.id]
+    assert reported and reported[0].params == {}
+    assert not [r for r in asset.checks if r.spec.id == saved.id]
+    dump = second.model_dump_json()
+    assert "111222333" not in dump and "486398614" not in dump
+
+
+def test_a_column_order_pair_of_national_ids_masks_its_examples(tmp_path: Path) -> None:
+    # `sah.column_order` sets `columns` and no `column`; its failing example joins both raw
+    # values. Both columns are BSN-named, so the pair is personal and its example is masked.
+    rows = [[str(i), "486398614", "111222333"] for i in range(1, 31)]
+    write_csv(tmp_path, "orders", ["id", "start_bsn", "end_bsn"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "sah.column_order", "orders", "start_bsn, end_bsn")
+    assert result.failed == 30
+    assert result.examples and all(e.masked for e in result.examples)
+    dump = report.model_dump_json()
+    assert "486398614" not in dump and "111222333" not in dump
+
+
+def test_a_postcode_gate_counts_all_values_not_only_the_top_twenty(tmp_path: Path) -> None:
+    # 20 postcodes twice each and 61 addresses once: `col.top` holds only the 20 postcodes and
+    # the gate saw 100 % postcodes; four in five of all 101 values must decide.
+    rows: list[list[str]] = []
+    for i in range(1, 21):
+        for _ in range(2):
+            rows.append([str(len(rows) + 1), f"{10115 + i}"])
+    for i in range(1, 62):
+        rows.append([str(len(rows) + 1), f"Hauptstrasse {i} Berlin"])
+    write_csv(tmp_path, "shops", ["id", "plz"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    assert not [s for s in report.checks if s.type == "eu.postcode"]
+
+
+def test_a_country_column_with_two_countries_gives_no_inferred_postcode_fallback(
+    tmp_path: Path,
+) -> None:
+    # `postcode_de` is the inferred type for any five-digit column; a country column that names
+    # DE and IT is ambiguous, and an Italian 00118 is no German postcode.
+    rows: list[list[str]] = []
+    for k in range(10):
+        rows.append([str(len(rows) + 1), "DE", f"010{67 + k}"])
+        rows.append([str(len(rows) + 1), "IT", str(20100 + k)])
+    write_csv(tmp_path, "shops", ["id", "country", "zip"], rows)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    zip_col = next(c.profile for a in report.assets for c in a.columns if c.profile.name == "zip")
+    assert zip_col.semantic_type == "postcode_de"
+    assert not [s for s in report.checks if s.type == "eu.postcode"]

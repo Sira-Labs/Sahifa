@@ -404,12 +404,17 @@ def looks_like_postcode(value: str) -> bool:
     return any(fmt.ok(s) for fmt in POSTCODES.values())
 
 
-def postcode_column_holds_postcodes(col: ColumnProfile) -> bool:
+def postcode_column_holds_postcodes(col: ColumnProfile, values: list[tuple[str, int]] | None = None) -> bool:
     """Whether at least four in five of the column's seen values look like a postcode of some
     known country (counted by frequency). A name alone is not evidence that a column holds
-    postcodes: `cap` with "Large" and `postal_address` with full addresses get no check. A
-    column with no seen values keeps the check the name asks for."""
-    seen = [(v.value or "", v.count) for v in col.top if not v.masked and (v.value or "").strip()]
+    postcodes: `cap` with "Large" and `postal_address` with full addresses get no check.
+
+    The evidence is all the column's values (the grouped observations) when the caller passes
+    them: `col.top` holds only the twenty most frequent, and twenty postcodes twice each among
+    sixty addresses once would read as 100 % postcodes. Without `values` the shown top values
+    are used. A column with no seen values keeps the check the name asks for."""
+    pairs = values if values is not None else [(v.value or "", v.count) for v in col.top if not v.masked]
+    seen = [(v, c) for v, c in pairs if v.strip()]
     total = sum(c for _v, c in seen)
     if total == 0:
         return True
@@ -497,7 +502,7 @@ def postcode_country(col: ColumnProfile, asset: AssetProfile) -> str | None:
     for name, country in _POSTCODE_NAMES.items():
         if "_" in name and name in lowered:
             return country
-    if col.semantic_type == "postcode_de":
+    if col.semantic_type == "postcode_de" and country_column(asset) is None:
         return "DE"
     return None
 

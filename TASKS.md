@@ -638,11 +638,28 @@ databases and files, and get in by invitation link; staging serves demos.
           `test_benchmark_small_run` pins `run_benchmark(now=...)` at noon instead of
           tolerating the `sah.volume_trend` miss.
         Spec 037, ADR-0019, catalogue and CHANGELOG follow.
+      - Fourth review round of PR #96 (CodeRabbit on `5f66e83`):
+        * **Major — a saved value-carrying check on a personal column still printed its
+          values.** After `reconcile`, a saved check whose `params` carry the column's values
+          (`sah.range`, `sah.outliers`, `sah.distribution_shift`, `sah.accepted_values`, the
+          `mean` `sah.metric_anomaly`) is not evaluated: it is listed as unevaluated
+          (`reason = personal_column`) and its `params` are withheld from the report
+          (`test_a_saved_value_carrying_check_on_a_personal_column_is_not_evaluated`).
+        * **Major — `sah.column_order` pair examples were unmasked** when the pair names a
+          personal column (`start_bsn`/`end_bsn`): `result_of` now checks every column the
+          spec names (`test_a_column_order_pair_of_national_ids_masks_its_examples`).
+        * **Major — `mask_personal` left `newest`** (the raw maximum date of a temporal
+          column) (`test_mask_personal_drops_a_temporal_columns_newest_date`).
+        * **Minor — the postcode evidence gate read only the shown top 20 values**; it now
+          counts all grouped observations through `Context.grouped`
+          (`test_a_postcode_gate_counts_all_values_not_only_the_top_twenty`).
+        * **Minor — a country column that names two countries fell back to `postcode_de`**;
+          the fallback now needs a table without a country column
+          (`test_a_country_column_with_two_countries_gives_no_inferred_postcode_fallback`).
+        Spec 037, ADR-0019 and CHANGELOG follow.
       - Not changed (nits, recorded): the dead `code_postal`/`codigo_postal` entries in
         `_POSTCODE_PREFIXES` (`_words` splits on `_`, detection still works through `postal`);
-        the Belgian national number has no scan-level vector in the sample (unit vectors only);
-        a saved, already locked value-carrying check on a personal column is not dropped
-        (fresh scans generate none; the old saved params remain the owner's baseline).
+        the Belgian national number has no scan-level vector in the sample (unit vectors only).
       - Open from the story's line: check 11 `sah.code_list` (built-in ISO 3166-2, NUTS and
         ICD-10 lists are licensed data; an owner-uploaded list is a story of its own), check
         21 `sah.mixed_types` and check 23 `sah.aggregate_balance`. Not built: other national

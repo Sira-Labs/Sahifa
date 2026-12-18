@@ -88,7 +88,7 @@ class Postcode(_ValueCheck):
         return (
             europe.is_postcode_column(col)
             and europe.postcode_country(col, ctx.asset) is not None
-            and europe.postcode_column_holds_postcodes(col)
+            and europe.postcode_column_holds_postcodes(col, ctx.grouped(col.name))
         )
 
     def params(self, col: ColumnProfile, ctx: Context) -> dict[str, Any]:

@@ -57,16 +57,19 @@ personal column gets no generic candidate whose parameters would repeat its valu
    name — a hint as the whole flattened name (`steuer_id`, `steuerid`) or as a whole word
    (`steuer_idnr`, `bsn`), never a substring (`kunden_id_nr`, `obs_num`, `insza`) — decided
    before checks are generated (`scan._personal_columns`). Every check on such a column masks
-   its examples, not only the pack's own; no generic candidate whose parameters carry the
-   column's values (`sah.range`, `sah.outliers`, `sah.distribution_shift`,
-   `sah.accepted_values`, the `mean` `sah.metric_anomaly`) is generated for it; and the
-   column's profile is masked (top values masked, numeric min, max, mean and quantiles
-   dropped) — a national number read as a whole number has no semantic type of its own, and
-   the mean of a column that carries the same number in every row is that number. Because the
-   set comes from the names, neither the evidence rule dropping a check nor the owner
-   retiring it can un-mask the column, and it is never a segment column of an explanation.
-   When an asset's checks cannot run, the asset carries the error and the value-bearing part
-   of its whole profile is withheld.
+   its examples, not only the pack's own — a `sah.column_order` pair that names one of them
+   too — and a saved check whose parameters carry the column's values (a locked `sah.range`
+   from before the name was known) is not evaluated: it is listed as unevaluated
+   (`personal_column`) with those parameters withheld from the report. No generic candidate
+   whose parameters carry the column's values (`sah.range`, `sah.outliers`,
+   `sah.distribution_shift`, `sah.accepted_values`, the `mean` `sah.metric_anomaly`) is
+   generated for it; and the column's profile is masked (top values masked, numeric min, max,
+   mean and quantiles and a temporal column's `newest` date dropped) — a national number read
+   as a whole number has no semantic type of its own, and the mean of a column that carries
+   the same number in every row is that number. Because the set comes from the names, neither
+   the evidence rule dropping a check nor the owner retiring it can un-mask the column, and
+   it is never a segment column of an explanation. When an asset's checks cannot run, the
+   asset carries the error and the value-bearing part of its whole profile is withheld.
 4. **The evidence rule.** A check on VAT numbers or national numbers is kept only when at
    least four in five of the column's non-blank values pass (`europe.KEEP_SHARE`); below that
    the name is not evidence enough and the candidate is dropped like a weak inferred foreign
