@@ -23,6 +23,7 @@ from .db.models import Organisation
 from .logging import configure, get_logger
 from .requests import RequestIdMiddleware
 from .routers import (
+    alerts,
     assets,
     audit,
     auth,
@@ -50,6 +51,7 @@ from .security import (
     SecurityHeadersMiddleware,
     default_buckets,
 )
+from .services.alerts import deliver_pending
 from .services.connections import register_from_env
 from .services.scans import ScanRunner, mark_interrupted
 from .services.uploads import clean_uploads
@@ -82,6 +84,16 @@ async def run_schedules_every_minute(db: Database, settings: Settings, runner: S
             await jobs.run_due_schedules(db.system, settings, runner=runner)
         except Exception as e:
             log.error("schedule.run_failed", error=str(e)[:300])
+
+
+async def run_alerts_every_minute(db: Database, settings: Settings) -> None:
+    """Inline mode: the alert delivery job the worker runs every minute in queue mode (spec 035)."""
+    while True:
+        await asyncio.sleep(SCHEDULES_EVERY_S - time.time() % SCHEDULES_EVERY_S)
+        try:
+            await deliver_pending(db.system, settings)
+        except Exception as e:
+            log.error("alert.deliver_failed", error=str(e)[:300])
 
 
 async def check_rls(db: Database, settings: Settings) -> None:
@@ -145,6 +157,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             stack.callback(cleaner.cancel)
             scheduler = asyncio.create_task(run_schedules_every_minute(db, settings, app.state.runner))
             stack.callback(scheduler.cancel)
+            alerter = asyncio.create_task(run_alerts_every_minute(db, settings))
+            stack.callback(alerter.cancel)
         yield
         await app.state.runner.drain()
     oidc: OidcClient | None = app.state.oidc
@@ -228,6 +242,7 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
     protected = [Depends(current_user)]
     app.include_router(connections.router, dependencies=protected)
     app.include_router(schedules.router, dependencies=protected)
+    app.include_router(alerts.router, dependencies=protected)
     app.include_router(scans.router, dependencies=protected)
     app.include_router(assets.router, dependencies=protected)
     app.include_router(checks.router, dependencies=protected)

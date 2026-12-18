@@ -504,6 +504,28 @@ databases and files, and get in by invitation link; staging serves demos.
 
 ## Sprint 8 — rule packs, custom SQL, alerts
 
+- [x] **S8-2 Alerts to email and webhooks** — `docs/specs/035-alerts.md` (18 Dec)
+      - One outbox row (`alert_deliveries`) per enabled channel and change, written in the scan's
+        transaction; the unique (channel, dedupe key) constraint is what makes it once per change:
+        `finding:<id>:opened:1`, `finding:<id>:reopened:<version>`, `score:<scan id>`.
+      - A `score_drop` is the previous succeeded scan's overall score above the new scan's 95 %
+        interval high, store level only (asset scores have no history of intervals in a scan).
+      - Delivery is its own job (`deliver_alerts`, every minute, or the inline loop in the API);
+        failed attempts retry after `SAHIFA_ALERT_RETRY_MINUTES`, up to `SAHIFA_ALERT_ATTEMPTS`.
+      - A webhook's signing secret stays in a `SAHIFA_ALERT_*` variable the channel names, like a
+        connection's; literal private/loopback addresses and `localhost` are refused at save.
+        At delivery the host is resolved again and every answer must be global, and the POST goes
+        to that checked address (Host header, TLS SNI and host name verification), so a second
+        DNS answer cannot move the destination (review).
+      - Email goes through `SAHIFA_SMTP_*` (STARTTLS with a verifying context, optional login). An
+        install without SMTP still delivers webhooks; an email delivery says why it failed.
+      - A channel switched off after alerts were queued does not send them: the next delivery run
+        marks those pending rows failed (review); a pending row already at `SAHIFA_ALERT_ATTEMPTS`
+        when the setting is lowered is failed too. A malformed webhook URL is a 422, not a 500.
+      - Channels and deliveries are API-only this sprint; a web page follows as S8-2b. No alert
+        for a finding that merely recurs, resolves, or returns when a mute ends.
+      - A moved connection keeps its earlier deliveries in the workspace they were queued in.
+
 - [x] **S8-1 Custom checks** — `docs/specs/034-custom-sql-checks.md` (16 Dec)
       - A custom check is a condition (what follows `WHERE`), not a whole query, and Sahifa
         sends SQL it renders itself from the parsed condition (ADR-0018). Forwarding typed

@@ -227,6 +227,56 @@ OPS: tuple[Op, ...] = (
         200,
         lambda w: (f"/api/connections/{w.fresh()['connection']}/workspace", {"json": {"workspace_id": w.b}}),
     ),
+    # Alerts (spec 035): channels are managed by an admin, read by a viewer.
+    Op(
+        "GET",
+        "/api/alerts/channels",
+        "viewer",
+        "list",
+        200,
+        lambda w: ("/api/alerts/channels", {}),
+        listed=lambda w: w.tree["channel"],
+        foreign=lambda w: w.other["channel"],
+    ),
+    Op(
+        "POST",
+        "/api/alerts/channels",
+        "admin",
+        "create",
+        201,
+        lambda w: (
+            "/api/alerts/channels",
+            {"json": {"kind": "email", "target": f"{_name()}@example.org", "workspace_id": w.a}},
+        ),
+    ),
+    Op(
+        "PATCH",
+        "/api/alerts/channels/{channel_id}",
+        "admin",
+        "object",
+        200,
+        lambda w: (f"/api/alerts/channels/{w.fresh()['channel']}", {"json": {"enabled": False}}),
+    ),
+    Op(
+        "DELETE",
+        "/api/alerts/channels/{channel_id}",
+        "admin",
+        "object",
+        204,
+        lambda w: (f"/api/alerts/channels/{w.fresh()['channel']}", {}),
+    ),
+    # Filtered to one status: the list can hold thousands of rows, and the scope of these tables
+    # is asserted directly in tests/test_alerts.py (test_alert_tables_are_scoped_by_workspace).
+    Op(
+        "GET",
+        "/api/alerts/deliveries",
+        "viewer",
+        "list",
+        200,
+        lambda w: ("/api/alerts/deliveries", {"params": {"status_filter": "failed"}}),
+        listed=lambda w: w.tree["delivery"],
+        foreign=lambda w: w.other["delivery"],
+    ),
     # Scans
     Op(
         "GET",

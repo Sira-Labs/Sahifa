@@ -16,6 +16,17 @@ All notable changes to this project are documented here. The format follows
   pass; VAT IDs and national numbers are masked in examples and in the column's profile
   (top values masked, min, max and quantiles dropped). No VIES lookup, and the generic
   checks are unchanged.
+- **Alerts to email and webhooks** (spec 035). A workspace can register email addresses and
+  webhook URLs (`POST /api/alerts/channels`, admin) and reads what was sent in
+  `GET /api/alerts/deliveries`. When a scan opens a finding, reopens a resolved one, or finds
+  the store's score below the previous score and outside the new 95 % interval, every enabled
+  channel gets one alert for that change — not one per scan, and nothing when a finding merely
+  recurs. A webhook is a JSON `POST` signed with `X-Sahifa-Signature` (HMAC-SHA256, secret in a
+  `SAHIFA_ALERT_*` variable); its host is resolved before every POST and only global addresses
+  are sent to (the request goes to that address, the name stays in `Host` and TLS SNI). Emails go
+  through `SAHIFA_SMTP_*`. A failed delivery is retried
+  after `SAHIFA_ALERT_RETRY_MINUTES` and marked failed after `SAHIFA_ALERT_ATTEMPTS`. Payloads
+  carry the finding's summary, severity and check and the scores, never a value from the data.
 - **Custom rules** (spec 034, ADR-0018). Write a rule of your own for a table: the condition
   that is true for a failing row, for example `status = 'paid' AND shipped_at IS NULL` or
   `NOT EXISTS (SELECT 1 FROM customers c WHERE c.id = customer_id)`. On a table's page under
