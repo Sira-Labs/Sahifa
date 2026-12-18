@@ -11,7 +11,7 @@ import pytest
 from sahifa_core import contract, sap
 from sahifa_core.checks import BY_TYPE, CATALOGUE
 from sahifa_core.errors import UsageError
-from sahifa_core.models import AssetProfile, AssetReport, CheckStatus, ScanReport
+from sahifa_core.models import AssetProfile, AssetReport, CheckSpec, CheckStatus, ScanReport
 from sahifa_core.sap_sample import sap_tables, write_sap_sample
 from sahifa_core.scan import ScanOptions, run_scan
 
@@ -181,6 +181,37 @@ def test_alpha_width_comes_from_all_rows_not_the_shown_top(tmp_path: Path) -> No
     assert result.evaluated == 160
     assert result.failed == 40
     assert {e.value for e in result.examples} <= set(short)
+
+
+def test_space_padded_alpha_keys_are_measured_after_trim() -> None:
+    """A space-padded ALPHA key (" 0000000001") is 10 characters: the width and fail() SQL
+    measure the trimmed key, as the domain does. A saved width check once measured the padding."""
+    from sahifa_core.checks.base import Context
+    from sahifa_core.checks.sap_pack import AlphaConversion
+    from sahifa_core.models import AssetRef, Dimension, Severity
+    from sahifa_core.sql import DuckDBDialect
+
+    class _Src:
+        dialect = DuckDBDialect()
+
+    ctx = Context(asset=None, assets={}, src=_Src(), rel=None, scan_time=NOW)  # type: ignore[arg-type]
+    spec = CheckSpec(
+        id="k1",
+        type="sap.alpha_conversion",
+        asset=AssetRef(name="BSEG"),
+        column="BELNR",
+        params={"width": 10},
+        dimension=Dimension.VALIDITY,
+        severity=Severity.MEDIUM,
+        kind="manual",
+        status=CheckStatus.ACTIVE,
+    )
+    check = AlphaConversion()
+    assert "trim(" in check.domain(spec, ctx)
+    assert check.fail(spec, ctx) == (
+        'length(trim(CAST(s."BELNR" AS VARCHAR))) <> 10 '
+        "AND ltrim(trim(CAST(s.\"BELNR\" AS VARCHAR)), '0') <> ''"
+    )
 
 
 def test_clients_are_a_tenth_of_all_rows(tmp_path: Path) -> None:

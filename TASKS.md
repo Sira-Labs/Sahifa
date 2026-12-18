@@ -607,6 +607,10 @@ databases and files, and get in by invitation link; staging serves demos.
         non-blank value (`L` in `EKPO-LOEKZ`, not only `X`) and include `LVORM` (the material
         master's flag; the sample now uses `MARA.LVORM`). Still open: `sap.dats_valid` cannot
         be marked `truncated` when the grouped value list reaches `MAX_GROUPS`.
+      - Review of #95 (CodeRabbit): `sap.alpha_conversion` measured the padding for a space-padded
+        ALPHA key (`" 0000000001"`, width 10): `fail()` now measures `trim()` as the domain
+        does, and the width in `params()` is counted over trimmed lengths too
+        (`test_space_padded_alpha_keys_are_measured_after_trim`).
 
 ## Maintenance (nightly runs)
 

@@ -49,7 +49,9 @@ All are rule checks of severity high, key `sap.<name>:<asset label>:<column or c
   values, all digits, at least one with a leading zero (ALPHA-converted content). Parameter
   `width`: the most frequent value length (by row count, the longer on a tie), counted over all
   rows in one `GROUP BY length(…)` query — not over the 20 shown top values, which with more
-  than 20 distinct values are only the repeated ones. "All digits" is tested on every row
+  than 20 distinct values are only the repeated ones. The length is measured on the trimmed
+  value, as the domain and the failing test do: the SAP GUI pads ALPHA keys with spaces, and
+  `" 0000000001"` is the 10-character key `0000000001`. "All digits" is tested on every row
   (`regex_full(trim(col), '[0-9]+')`, one count query), not by `numeric_like`, which also
   matches signs, decimal points, commas and exponents; the check's domain is the digit-only
   rows, so a saved check does not count `-3.25` either. Fails a value whose length is not
@@ -164,7 +166,8 @@ sample's exact counts, the clean twin's silence, `00000000` and its numeric form
 neither marked truncated), `TCURC`, `T006`, the preferred key columns
 (`test_waers_is_the_key_when_two_currency_keys_exist`,
 `test_meins_is_the_key_when_several_unit_keys_exist`), the ALPHA width over all rows
-(`test_alpha_width_comes_from_all_rows_not_the_shown_top`), the client share
+(`test_alpha_width_comes_from_all_rows_not_the_shown_top`) and of a space-padded key
+(`test_space_padded_alpha_keys_are_measured_after_trim`), the client share
 (`test_clients_are_a_tenth_of_all_rows`), a parent holding several clients
 (`test_a_parent_holding_several_clients_is_still_a_candidate`), the dropped guess, deletion
 flags, contract forms, the missing parent. `core/tests/test_postgres.py`:

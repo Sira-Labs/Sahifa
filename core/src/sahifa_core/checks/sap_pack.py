@@ -88,11 +88,13 @@ class AlphaConversion(Check):
     def params(self, col: ColumnProfile, ctx: Context) -> dict[str, Any]:
         # The width is the most frequent length over ALL rows, not over the 20 shown top values:
         # with >20 distinct values the shown top is exactly the repeated (here unpadded) ones.
+        # Measured after trim, as the domain and fail() do: the SAP GUI pads ALPHA keys with spaces.
         t = ctx.d.as_text(ctx.q(col.name))
+        trimmed = f"trim({t})"
         rows = ctx.src.query(
             ctx.rel.query(
-                f"SELECT length({t}) AS l, count(*) AS n FROM {ctx.rel.ref} AS s "
-                f"WHERE {t} IS NOT NULL GROUP BY length({t}) ORDER BY n DESC, l DESC LIMIT 1"
+                f"SELECT length({trimmed}) AS l, count(*) AS n FROM {ctx.rel.ref} AS s "
+                f"WHERE {t} IS NOT NULL GROUP BY length({trimmed}) ORDER BY n DESC, l DESC LIMIT 1"
             )
         )
         width = int(rows[0][0]) if rows and rows[0][0] is not None else int(col.max_length or 0)
@@ -106,7 +108,8 @@ class AlphaConversion(Check):
 
     def fail(self, spec: CheckSpec, ctx: Context) -> str:
         t = ctx.d.as_text(ctx.q(spec.column or ""))
-        return f"length({t}) <> {int(spec.params['width'])} AND ltrim({t}, '0') <> ''"
+        trimmed = f"trim({t})"
+        return f"length({trimmed}) <> {int(spec.params['width'])} AND ltrim({trimmed}, '0') <> ''"
 
     def summary(self, spec: CheckSpec, n: int, k: int) -> str:
         width = int(spec.params["width"])
