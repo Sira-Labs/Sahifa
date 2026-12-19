@@ -7,6 +7,17 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Probable duplicate records** (spec 042, check 27). A scan links a table's records with
+  Splink's Fellegi–Sunter model on its identifying text columns — the five with the most
+  distinct values, up to 2,000 sampled rows, Jaro-Winkler comparisons on the lower-cased
+  value, blocking on three-character prefixes, unsupervised EM on DuckDB — and reports
+  `sah.near_duplicates` as soon as one pair matches at a probability of 0.9 or more: a
+  finding of the rows one entity is written as, with the match weight of the link that joined
+  them (the examples carry the weight and are masked when a compared column is personal).
+  The reading is one query per table; the model runs on the sample as a new evaluation,
+  `records`, and an error of the model costs that check only. The check is not part of the
+  accuracy benchmark (`generated = False`) and a contract carries it as a custom rule with
+  its columns; the synthetic shop's faulty twin now writes some customers twice.
 - **Rule proposals from a table's profile** (spec 040). An editor asks Sahifa for rules on a
   table with `POST /api/assets/{id}/proposals`; the model sees only the sanitized profile of
   the LLM gateway (never a raw value) and answers JSON of proposed checks. Sahifa validates

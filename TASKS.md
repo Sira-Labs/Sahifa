@@ -840,6 +840,28 @@ databases and files, and get in by invitation link; staging serves demos.
         role is checked again on the locked asset's workspace after the gateway call, so a
         table moved to another workspace meanwhile is refused and nothing is stored.
 
+## Sprint 10 — dependencies, entity resolution (R3)
+
+- [x] **S10-2 Entity resolution with Splink** — `docs/specs/042-entity-resolution.md` (19 Dec)
+      - `sah.near_duplicates` (check 27) is an asset-level rule with a new evaluation,
+        `records`: the scan reads the sample's first 2,000 rows in one query and Splink (5.0,
+        DuckDB, MIT) fits a Fellegi–Sunter model on the 5 text columns with the most distinct
+        values (Jaro-Winkler 0.9/0.7 on the lower-cased, space-collapsed value; blocking on the
+        first 3 characters while no block exceeds 250 rows; u with a fixed seed, m by EM). Pairs
+        at match probability >= 0.9 are links; a cluster's rows but its first are duplicates.
+        No link, or an error of the model, means no check and no failed asset.
+      - Examples: the strongest link of up to five clusters, the two rows' compared values and
+        "(match weight w)"; masked because the shop's compared columns include e-mail, IBAN and
+        phone (ADR-0006). Not in the accuracy benchmark (`generated = False`); a contract
+        carries the check as a custom rule with its `columns`.
+      - The faulty shop writes max(2, customers // 100) customers twice (doubled spaces in the
+        name, e-mail in capitals, same phone/IBAN/city/country); the clean and drift twins keep
+        their rows. The customers' explanation row count becomes 1,010 (`test_explain.py`), the
+        query budget gains the one row read (`test_performance.py`), and the not-generated set
+        of `test_accuracy.py` lists `sah.near_duplicates`.
+      - Note: the catalogue's R2 shape (a column-level check on name-like columns, evaluation
+        `python`) was not built; the row now reads level `asset`, evaluation `records`, R3 ✅.
+
 ## Maintenance (nightly runs)
 
 - [x] **`python core` red on `main`: the benchmark depended on the hour** (19 Dec)
