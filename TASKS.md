@@ -504,6 +504,30 @@ databases and files, and get in by invitation link; staging serves demos.
 
 ## Sprint 8 — rule packs, custom SQL, alerts
 
+- [x] **S8-2b Alerts in the console** — `docs/specs/038-alerts-console.md` (18 Dec; the page
+      spec 035 named as S8-2b)
+      - `/alerts`, linked in the header for everyone: the workspace's channels (target, kind,
+        signing-secret variable, on/off, added) and the 200 most recent deliveries (created,
+        event, channel target, status, attempts, sent, error).
+      - An admin adds a channel (kind, target, `secret_ref` for a webhook only, enabled, the
+        workspace only when they administer several), switches one off or on, or removes it;
+        a viewer or an editor reads, with the buttons disabled and the reason as `title` (the
+        viewer note of spec 016 for a viewer, "Only a workspace admin can change alert
+        channels." for an editor).
+      - The deliveries route of spec 035 has no workspace parameter: the page narrows the 200
+        newest to the header's workspace itself. Web only; no API or schema change.
+      - Review of #97 (CodeRabbit): a Channel filter whose channel is no longer listed (removed,
+        or the header switched workspace) is dropped from the request too, so select and request
+        agree; a failed toggle or removal is shown on its row, a create also refreshes the
+        deliveries, and the empty state says when a workspace or filter matches none of the 200
+        recent alerts. When the header workspace's narrowing drops rows of other workspaces the
+        page now says so ("Only this workspace's alerts among the 200 most recent of all your
+        workspaces are shown…") instead of looking complete for the workspace
+        (`says when the header workspace narrows the 200 most recent alerts of all workspaces`).
+        A row shows only its last action's error: starting a toggle or a removal resets the
+        other mutation, so a removal error is not hidden by an earlier toggle error and a
+        successful action clears the row's error
+        (`shows the error of the last action on a row, and a successful action clears it`).
 - [x] **S8-2 Alerts to email and webhooks** — `docs/specs/035-alerts.md` (18 Dec)
       - One outbox row (`alert_deliveries`) per enabled channel and change, written in the scan's
         transaction; the unique (channel, dedupe key) constraint is what makes it once per change:

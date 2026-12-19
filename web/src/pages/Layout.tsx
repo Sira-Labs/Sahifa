@@ -91,6 +91,9 @@ export function Layout({ children }: { children?: React.ReactNode }) {
             <Link to="/connections" className="nav-link" activeProps={activeProps}>
               Connections
             </Link>
+            <Link to="/alerts" className="nav-link" activeProps={activeProps}>
+              Alerts
+            </Link>
             {administers(me.data) && (
               <>
                 <Link to="/workspaces" className="nav-link" activeProps={activeProps}>

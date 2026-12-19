@@ -1,6 +1,7 @@
 import { Link, Outlet, createRootRoute, createRoute, createRouter, type RouterHistory } from "@tanstack/react-router";
 import { setUnauthorizedHandler } from "./api";
 import { Account } from "./pages/Account";
+import { Alerts } from "./pages/Alerts";
 import { isPasskeyStatus, type PasskeyStatus } from "./auth";
 import { AssetReport } from "./pages/AssetReport";
 import { Audit } from "./pages/Audit";
@@ -83,6 +84,9 @@ const connectionsRoute = createRoute({ getParentRoute: () => appRoute, path: "/c
 // Workspaces, members and moving connections (spec 016).
 const workspacesRoute = createRoute({ getParentRoute: () => appRoute, path: "/workspaces", component: Workspaces });
 
+// Alert channels and what they sent (spec 038).
+const alertsRoute = createRoute({ getParentRoute: () => appRoute, path: "/alerts", component: Alerts });
+
 // The audit log (spec 018).
 const auditRoute = createRoute({ getParentRoute: () => appRoute, path: "/audit", component: Audit });
 
@@ -116,6 +120,7 @@ export const routeTree = rootRoute.addChildren([
     findingsAcrossRoute,
     findingRoute,
     connectionsRoute,
+    alertsRoute,
     workspacesRoute,
     auditRoute,
     accountRoute,
