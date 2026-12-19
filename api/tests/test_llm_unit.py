@@ -93,7 +93,7 @@ def test_prod_refuses_llm_without_model_or_with_placeholder_key() -> None:
         **base,
         llm_base_url="https://api.example.org/v1",
         llm_model="m",
-        llm_api_key="live-key",
+        llm_api_key="lv9wq",
     )
     assert prod_problems(real) == []
     # A model without a base URL leaves the gateway off; nothing to refuse.
@@ -243,12 +243,12 @@ def test_chat_request_body_and_headers() -> None:
     configured = Settings(
         llm_base_url="https://llm.example.org/v1/",
         llm_model="model-1",
-        llm_api_key="test",
+        llm_api_key="k7x2q",
         llm_max_output_tokens=256,
     )
     url, headers, body = chat_request(configured, connection_test_messages())
     assert url == "https://llm.example.org/v1/chat/completions"
-    assert headers["Authorization"] == "Bearer test"
+    assert headers["Authorization"] == "Bearer k7x2q"
     assert headers["Content-Type"] == "application/json"
     assert headers["User-Agent"].startswith("sahifa-llm/")
     assert body == {

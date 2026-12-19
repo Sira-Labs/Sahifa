@@ -40,7 +40,7 @@ from .test_checks import asset_id, connect, scan
 pytestmark = needs_db
 LLM_URL = "https://llm.example.org/v1"
 LLM_MODEL = "model-1"
-LLM_KEY = "test"
+LLM_KEY = "k7x2q"
 
 
 @dataclass
