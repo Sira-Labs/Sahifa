@@ -79,6 +79,8 @@ FINDING_ACTIONS = (
     "reopen",
 )
 NOTE_MAX = 1000
+# The LLM gateway's ledger (spec 039): what an OpenAI-compatible endpoint answered, in tokens.
+LLM_STATUSES = ("ok", "error")
 
 
 class Connection(Base):
@@ -690,5 +692,53 @@ class AlertDelivery(Base):
     attempts: Mapped[int] = mapped_column(Integer, server_default="0")
     last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class LlmBudget(Base):
+    """A workspace's monthly token budget for the LLM gateway (spec 039).
+
+    No row means 0: the gateway sends nothing until an admin sets a budget. Under row-level
+    security; the API sets the workspace.
+    """
+
+    __tablename__ = "llm_budgets"
+    __table_args__ = (CheckConstraint("monthly_tokens >= 0", name="ck_llm_budgets_monthly_tokens"),)
+
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE", name="fk_llm_budgets_workspace_id"),
+        primary_key=True,
+    )
+    monthly_tokens: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_by: Mapped[str] = mapped_column(Text)
+
+
+class LlmRequest(Base):
+    """One request the gateway sent, and what the endpoint reported (spec 039): the ledger a
+    workspace's budget is counted from. A prompt and an answer are never stored here — only the
+    counts, the purpose and, for a failure, one sentence without the prompt or the key. Under
+    row-level security; the API sets the workspace."""
+
+    __tablename__ = "llm_requests"
+    __table_args__ = (
+        CheckConstraint(f"status IN {LLM_STATUSES}", name="ck_llm_requests_status"),
+        CheckConstraint("tokens_in >= 0 AND tokens_out >= 0", name="ck_llm_requests_tokens"),
+        Index("ix_llm_requests_workspace_created", "workspace_id", text("created_at DESC")),
+        Index("ix_llm_requests_workspace_status_created", "workspace_id", "status", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE", name="fk_llm_requests_workspace_id"),
+        index=True,
+    )
+    actor: Mapped[str] = mapped_column(Text)
+    purpose: Mapped[str] = mapped_column(String(40))
+    model: Mapped[str] = mapped_column(Text)
+    tokens_in: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    tokens_out: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    status: Mapped[str] = mapped_column(String(20))
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

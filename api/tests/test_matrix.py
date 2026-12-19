@@ -27,6 +27,7 @@ from sahifa.auth.access import Access
 from sahifa.auth.deps import DEV_PRINCIPAL
 from sahifa.db import SYSTEM
 from sahifa.routers import scans as scans_router
+from sahifa.services import llm
 
 from .conftest import needs_db
 from .tenancy import add_member, make_tree, make_workspace, sql, user_id
@@ -276,6 +277,53 @@ OPS: tuple[Op, ...] = (
         lambda w: ("/api/alerts/deliveries", {"params": {"status_filter": "failed"}}),
         listed=lambda w: w.tree["delivery"],
         foreign=lambda w: w.other["delivery"],
+    ),
+    # The LLM gateway (spec 039): a viewer reads the status and the ledger, an admin sets the
+    # budget and may send a request. The endpoint is faked in the `setup` fixture.
+    Op(
+        "GET",
+        "/api/workspaces/{workspace_id}/llm",
+        "viewer",
+        "object",
+        200,
+        lambda w: (f"/api/workspaces/{w.a}/llm", {}),
+        rls=False,
+    ),
+    Op(
+        "PUT",
+        "/api/workspaces/{workspace_id}/llm/budget",
+        "admin",
+        "object",
+        200,
+        lambda w: (f"/api/workspaces/{w.a}/llm/budget", {"json": {"monthly_tokens": 5000}}),
+        rls=False,
+    ),
+    Op(
+        "GET",
+        "/api/workspaces/{workspace_id}/llm/requests",
+        "viewer",
+        "object",
+        200,
+        lambda w: (f"/api/workspaces/{w.a}/llm/requests", {}),
+        rls=False,
+    ),
+    Op(
+        "POST",
+        "/api/workspaces/{workspace_id}/llm/test",
+        "admin",
+        "object",
+        200,
+        lambda w: (f"/api/workspaces/{w.a}/llm/test", {}),
+        rls=False,
+    ),
+    Op(
+        "POST",
+        "/api/workspaces/{workspace_id}/llm/describe",
+        "admin",
+        "object",
+        200,
+        lambda w: (f"/api/workspaces/{w.a}/llm/describe", {"json": {"asset_id": w.tree["asset"]}}),
+        rls=False,
     ),
     # Scans
     Op(
@@ -653,10 +701,20 @@ async def setup(
     monkeypatch.setenv(SECRET_REF, str(tmp_path))
     # Every permitted caller starts a demo scan (spec 022); a small shop keeps them short.
     monkeypatch.setattr(scans_router, "DEMO_ROWS", 200)
+
+    # The LLM gateway (spec 039) is configured and its endpoint faked: the connection test
+    # then succeeds for an admin without leaving the test.
+    async def answer(
+        settings: Any, messages: list[dict[str, str]], *, max_tokens: int | None = None
+    ) -> llm.Completion:
+        return llm.Completion(text="ok", tokens_in=1, tokens_out=1)
+
+    monkeypatch.setattr(llm, "post_completion", answer)
+    app = await env.make(llm_base_url="https://llm.example.org/v1", llm_model="matrix-model")
     async with AsyncExitStack() as stack:
-        clients: dict[str, AsyncClient] = {"anonymous": await stack.enter_async_context(browser(env.app))}
+        clients: dict[str, AsyncClient] = {"anonymous": await stack.enter_async_context(browser(app))}
         for caller, email in (*EMAILS.items(), ("target", TARGET)):
-            c = await stack.enter_async_context(browser(env.app))
+            c = await stack.enter_async_context(browser(app))
             await sign_in(env, c, email=email)
             clients[caller] = c
         a, b = make_workspace(env.owner), make_workspace(env.owner)
@@ -664,7 +722,7 @@ async def setup(
         for role in ("viewer", "editor", "admin"):
             add_member(env.owner, a, EMAILS[role], role)
         world = World(
-            app=env.app,
+            app=app,
             owner=env.owner,
             a=a,
             b=b,
