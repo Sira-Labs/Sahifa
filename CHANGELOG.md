@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Approximate functional dependencies** (spec 041, check 22). A scan mines the dependencies
+  the table's rows carry (`city → country`) from a sample of up to 1,000 rows — determinants of
+  one or two columns, HyFD-style, ranked by the share of rows that break them — and proposes
+  the strongest five per table as baselines (`sah.functional_dependency`). A proposal does not
+  score; once locked, every scan reports the rows that do not carry their determinant group's
+  most frequent dependent value, with the differing pairs as examples. Personal columns are
+  never searched. The shop's customers carry a planted `city → country` dependency.
 - **The LLM gateway** (spec 039). An install can point Sahifa at its own OpenAI-compatible
   endpoint (`SAHIFA_LLM_BASE_URL`, `SAHIFA_LLM_MODEL`, optional `SAHIFA_LLM_API_KEY`); a
   workspace's admin sets a monthly token budget (`PUT /api/workspaces/{id}/llm/budget`, audit

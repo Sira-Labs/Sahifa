@@ -75,6 +75,19 @@ CITIES = [
     "Bremen",
 ]
 COUNTRIES = ["DE", "DE", "DE", "AT", "CH", "FR", "NL"]
+# The planted dependency `city → country` of the shop's customers (spec 041, check 22).
+CITY_COUNTRY = {
+    "Berlin": "DE",
+    "Hamburg": "DE",
+    "München": "DE",
+    "Köln": "DE",
+    "Frankfurt": "DE",
+    "Stuttgart": "DE",
+    "Leipzig": "DE",
+    "Wien": "AT",
+    "Zürich": "CH",
+    "Bremen": "DE",
+}
 CATEGORIES = ["books", "garden", "kitchen", "toys", "tools"]
 STATUSES = ["paid", "shipped", "delivered", "cancelled"]
 
@@ -185,14 +198,17 @@ def shop_tables(
     customers: list[list[object]] = []
     for i in range(1, n_customers + 1):
         first, last = rng.choice(FIRST), rng.choice(LAST)
+        iban = iban_de(rng)
+        city = rng.choice(CITIES)
+        rng.choice(COUNTRIES)  # drawn as before, so every other value of the shop is unchanged
         customers.append(
             [
                 i,
                 f"{first} {last}",
                 f"{first.lower()}.{last.lower()}{i}@example.org",
-                iban_de(rng),
-                rng.choice(CITIES),
-                rng.choice(COUNTRIES),
+                iban,
+                city,
+                CITY_COUNTRY[city],
                 f"+49 30 {rng.randrange(1000000, 9999999)}",
                 _ts(now - timedelta(days=rng.randrange(30, 900), minutes=rng.randrange(1440))),
             ]
