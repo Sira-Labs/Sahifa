@@ -138,8 +138,6 @@ async def propose_rules(
     asset = locked
     caller.require(asset.workspace_id, "editor", action="proposal.create")
 
-    from sahifa_core import europe, semantics
-
     column_rows = (
         await db.execute(
             select(AssetColumn.name, AssetColumn.logical_type, AssetColumn.semantic_type).where(
@@ -148,12 +146,7 @@ async def propose_rules(
         )
     ).all()
     names = {name for name, _, _ in column_rows}
-    personal = {
-        name
-        for name, logical_type, semantic_type in column_rows
-        if semantic_type in semantics.PERSONAL
-        or europe.personal_column_names(name, logical_type, semantic_type)
-    }
+    personal = proposals.personal_columns(column_rows)
     existing_rows = (
         await db.execute(select(Check.type, Check.column_name).where(Check.asset_id == asset_id))
     ).all()
