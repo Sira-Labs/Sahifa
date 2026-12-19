@@ -7,6 +7,21 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **European rule pack** (spec 037, ADR-0019). On columns that name a European postcode, a
+  VAT identification number or a national identification number, each scan checks them by the
+  rules of their country: `eu.postcode` (16 countries; the country comes from the column name,
+  else the table's country column, else an inferred `postcode_de`; a postcode read as a whole
+  number is checked too, and French postcodes include the overseas departments), `eu.vat_id`
+  (format and, for AT, BE, DE, DK, ES, FI, FR, IT, LU, PL, PT, SE, the check digit),
+  `eu.national_id` (German Steuer-ID, Dutch BSN, Belgian national number). VAT and national-ID
+  checks are kept only when at least four in five values pass; a VAT ID or national-number
+  column is personal by its name before any check is generated: top values masked, min, max,
+  mean, quantiles and newest date dropped, every check on it masks its examples, no generic
+  candidate repeating its values in its parameters is generated, a saved value-carrying check
+  on it is not evaluated and its parameters are withheld, and neither a dropped nor a retired
+  check un-masks it; such a column is never a segment column of an explanation; an asset
+  whose checks could not run reports the error and no value-bearing profile. No VIES lookup,
+  and the generic checks are otherwise unchanged.
 - **Alerts in the console** (spec 038). `/alerts` lists a workspace's alert channels — email
   addresses and webhook URLs, with their signing-secret variable and on/off state — and the 200
   most recent alerts with event, delivery status, attempts, time sent and the last error. An
