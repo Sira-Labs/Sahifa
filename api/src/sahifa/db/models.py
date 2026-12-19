@@ -710,7 +710,7 @@ class LlmBudget(Base):
         ForeignKey("workspaces.id", ondelete="CASCADE", name="fk_llm_budgets_workspace_id"),
         primary_key=True,
     )
-    monthly_tokens: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    monthly_tokens: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_by: Mapped[str] = mapped_column(Text)
 
@@ -737,8 +737,8 @@ class LlmRequest(Base):
     actor: Mapped[str] = mapped_column(Text)
     purpose: Mapped[str] = mapped_column(String(40))
     model: Mapped[str] = mapped_column(Text)
-    tokens_in: Mapped[int] = mapped_column(Integer, server_default=text("0"))
-    tokens_out: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    tokens_in: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+    tokens_out: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
     status: Mapped[str] = mapped_column(String(20))
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

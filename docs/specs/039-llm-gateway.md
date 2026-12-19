@@ -45,7 +45,7 @@ without a raw value from my data leaving the install.
 | Column | Type | Notes |
 |---|---|---|
 | `workspace_id` | uuid | primary key; `workspaces(id)` on delete cascade |
-| `monthly_tokens` | int | not null, default 0, check `>= 0` |
+| `monthly_tokens` | bigint | not null, default 0, check `>= 0`; the API accepts up to 10^12 |
 | `updated_at` | timestamptz | default now() |
 | `updated_by` | text | email, `dev` or `proxy` |
 
@@ -60,8 +60,8 @@ No row means a budget of 0: no request is sent until an admin sets one.
 | `actor` | text | who asked for the request: email, `dev` or `proxy` |
 | `purpose` | varchar(40) | `connection_test` today; later `rule_proposal` |
 | `model` | text | the model that was asked |
-| `tokens_in` | int | prompt tokens the endpoint reported, default 0 |
-| `tokens_out` | int | completion tokens the endpoint reported, default 0 |
+| `tokens_in` | bigint | prompt tokens the endpoint reported, default 0; clamped to the column's range |
+| `tokens_out` | bigint | completion tokens the endpoint reported, default 0; clamped too |
 | `status` | varchar(20) | `ok` or `error` |
 | `error` | text, null | the failure in one sentence; never the prompt, the answer or the key |
 | `created_at` | timestamptz | default now() |
@@ -121,8 +121,11 @@ otherwise). Every answer carries `workspace` and `role`, like other workspace ob
 - **columns**: the asset's `columns` rows, by position, at most 200 (`"columns_truncated": true`
   when there are more), each with only these fields: `name`, `position`, `declared_type` (the
   `physical_type`), `type` (the `logical_type`), `semantic_type`, `role`.
-- **measures**: the numbers of that column's latest `column_measures` row (of the asset's
-  `last_scan_id`, when there is one). Only finite numbers are copied; anything else the JSON
+- **measures**: only the non-value measures of that column's latest `column_measures` row (of the
+  asset's `last_scan_id`, when there is one): `null_share`, `distinct_share`, `blank_share` and
+  `mean_length`. `min`, `max`, `mean` and the quantiles are literal values from the data (a phone
+  number can be the minimum, a salary the median) and stay in the install; a column of personal
+  data is not described by its minimum. Only finite numbers are copied; anything else the JSON
   holds is dropped.
 - **examples**: from `finding_occurrences.evidence.examples` of the same scan for the asset's
   label, at most 50. Each keeps `column`, `count` and a **masked** `value`: truncated to 200
@@ -174,8 +177,9 @@ error or timeout (`SAHIFA_LLM_TIMEOUT_S`) and any other shape is a failure.
    value from any table.
 5. **Describing a table.** `POST …/llm/describe` builds the one prompt that carries data
    (`asset_messages`) and sends it with `SAHIFA_LLM_MAX_OUTPUT_TOKENS`. The asset must be one
-   the caller sees (404 otherwise); a table whose scan stored no measures goes out with empty
-   measures.
+   of that workspace — a caller who is admin of one workspace and only viewer of another does
+   not reach the other workspace's table through the first workspace's route (404 otherwise);
+   a table whose scan stored no measures goes out with empty measures.
 6. **Visibility.** A workspace the caller does not see answers 404 on every route; a role below
    the route's minimum answers 403 `forbidden_role`; another workspace's budget or ledger rows
    are never listed. Deleting a workspace deletes its budget and its ledger rows.

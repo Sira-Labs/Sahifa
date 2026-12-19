@@ -708,13 +708,20 @@ databases and files, and get in by invitation link; staging serves demos.
         count; error rows do not). The check is before the call and the usage counted after it,
         so a request that crosses the limit is counted in full and the next one is refused.
       - `services/llm.py` is the only place a prompt with data is built: whitelisted profile
-        fields, numeric measures only, at most 200 columns and 50 examples, and every example
-        value truncated to 200 characters and masked by `sahifa_core.semantics.mask` whatever
-        its stored `masked` flag says. SQL, summaries and other evidence are not copied.
+        fields, non-value measures only (`null_share`, `distinct_share`, `blank_share`,
+        `mean_length`; `min`, `max`, `mean` and quantiles are values of the data), at most 200
+        columns and 50 examples, and every example value truncated to 200 characters and masked
+        by `sahifa_core.semantics.mask` whatever its stored `masked` flag says. SQL, summaries
+        and other evidence are not copied.
       - `POST …/llm/test` sends Sahifa's own words only (no data); `POST …/llm/describe` sends a
         table's profile and returns the model's description without storing it (purpose
         `asset_description`). Both are admin-only and need a budget; `PUT …/llm/budget` writes
         the audit entry `llm_budget.updated`.
+      - Review of #100 (Fable 5.2): `…/describe` only describes an asset of the route's own
+        workspace (an admin of A who is viewer in B got B's profile through A's route: 404 now);
+        the token columns are `bigint` so a budget up to 10^12 can be stored (before: 500), and
+        a reported token count is clamped to the column's range; `min`/`max`/`mean`/quantiles
+        no longer leave the install; the connection test's `reply` is 200 characters.
       - No web page: the routes are the surface until a later sprint.
 
 ## Maintenance (nightly runs)

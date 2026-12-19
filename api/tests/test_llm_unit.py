@@ -213,6 +213,40 @@ def test_asset_messages_hold_no_unmasked_value() -> None:
     assert llm.DESCRIBE_PROMPT in messages[1]["content"]
 
 
+def test_only_non_value_measures_leave_the_install() -> None:
+    # `min`, `max`, `mean` and the quantiles are literal values of the column (a phone number can
+    # be the minimum, a salary the median): only shares and the mean length are copied.
+    connection = Connection(name="shop", kind="duckdb")
+    asset = Asset(namespace="", name="customers", kind="table", row_count=100)
+    phone = _column(
+        "phone", position=0, physical_type="BIGINT", logical_type="integer", semantic_type="phone", role=None
+    )
+    measures = {
+        "null_share": 0.0,
+        "distinct_share": 1.0,
+        "blank_share": 0.0,
+        "mean_length": 12.0,
+        "mean": 4916011122233.0,
+        "min": 4915112345678.0,
+        "max": 4917698765432.0,
+        "p50": 4916011122233.0,
+    }
+    context = asset_context(
+        connection=connection, asset=asset, columns=[phone], measures={"phone": measures}, occurrences=[]
+    )
+    assert context["columns"][0]["measures"] == {
+        "null_share": 0.0,
+        "distinct_share": 1.0,
+        "blank_share": 0.0,
+        "mean_length": 12.0,
+    }
+    text = json.dumps(context)
+    for raw in ("4915112345678", "4917698765432", "4916011122233"):
+        assert raw not in text
+    # `column_context` keeps only the whitelisted names of whatever the row holds.
+    assert column_context(phone, measures)["measures"] == context["columns"][0]["measures"]
+
+
 def test_asset_context_caps_columns_and_examples() -> None:
     connection = Connection(name="shop", kind="duckdb")
     asset = Asset(namespace="", name="wide", kind="table", row_count=10)
@@ -281,6 +315,15 @@ def test_parse_completion_reads_text_and_usage() -> None:
         }
     )
     assert odd.tokens_in == 0 and odd.tokens_out == 0
+    # A count the endpoint reports beyond the ledger's bigint range is clamped, not a floor for
+    # the insert after the call.
+    huge = parse_completion(
+        {
+            "choices": [{"message": {"content": "ok"}}],
+            "usage": {"prompt_tokens": 1e30, "completion_tokens": 3e10},
+        }
+    )
+    assert huge.tokens_in == llm.TOKENS_MAX and huge.tokens_out == 30000000000
 
 
 @pytest.mark.parametrize(

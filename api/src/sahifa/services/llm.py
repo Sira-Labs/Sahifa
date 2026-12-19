@@ -6,7 +6,9 @@ is counted in `llm_requests` (tokens in and out, as the endpoint reported them) 
 refused when the month's `ok` rows already reach the budget.
 
 The only prompt that carries data is built here: `asset_messages` loads a table's profile — the
-column names, types, semantic types and the numbers of the latest `column_measures` row — and the
+column names, types, semantic types and the non-value measures of the latest `column_measures`
+row (shares and the mean length; `min`, `max`, `mean` and the quantiles are values from the data
+and stay in the install) — and the
 examples of its findings, each value truncated and masked (`sahifa_core.semantics.mask`) whatever
 the stored `masked` flag says. The SQL, the summaries and every other field of an occurrence are
 not copied; the API key is sent only as the `Authorization` header and never stored or logged.
@@ -52,11 +54,18 @@ DESCRIBE_PROMPT = (
     "invent values."
 )
 TEST_MAX_TOKENS = 16
+TEST_REPLY_MAX = 200
 MAX_COLUMNS = 200
 MAX_EXAMPLES = 50
 VALUE_MAX = 200
 TEXT_MAX = 4000
 ERROR_MAX = 500
+# The measures that leave the install: shares of rows and the mean text length. `min`, `max`,
+# `mean` and the quantiles are literal values from the data (a phone number can be the minimum,
+# a salary the median), so they are not copied into a prompt (spec 039, Interface).
+SAFE_MEASURES = frozenset({"null_share", "distinct_share", "blank_share", "mean_length"})
+# The largest token count the ledger's columns (bigint) hold.
+TOKENS_MAX = 2**63 - 1
 NOT_CONFIGURED = "the LLM gateway is not configured: set SAHIFA_LLM_BASE_URL and SAHIFA_LLM_MODEL"
 
 
@@ -109,9 +118,11 @@ def _number(value: Any) -> float | None:
 
 
 def column_context(column: AssetColumn, measures: Mapping[str, Any]) -> dict[str, Any]:
-    """One column of the prompt: only the whitelisted profile fields and numeric measures."""
+    """One column of the prompt: only the whitelisted profile fields and non-value measures."""
     numbers: dict[str, float] = {}
     for name, value in measures.items():
+        if str(name) not in SAFE_MEASURES:
+            continue
         number = _number(value)
         if number is not None:
             numbers[str(name)] = number
@@ -208,9 +219,9 @@ def test_messages() -> list[dict[str, str]]:
 
 
 def _count(value: Any) -> int:
-    """A token count the endpoint reported; anything else counts 0."""
+    """A token count the endpoint reported, clamped to the ledger's range; anything else is 0."""
     number = _number(value)
-    return max(int(number), 0) if number is not None else 0
+    return min(max(int(number), 0), TOKENS_MAX) if number is not None else 0
 
 
 def chat_request(
@@ -396,10 +407,17 @@ async def complete(
 # --- A table's profile from the database ---------------------------------------------------
 
 
-async def asset_context_of(db: AsyncSession, asset_id: uuid.UUID) -> dict[str, Any]:
-    """Load the whitelisted profile of one asset from its latest scan; `LookupError` if hidden."""
+async def asset_context_of(
+    db: AsyncSession, asset_id: uuid.UUID, *, workspace_id: uuid.UUID
+) -> dict[str, Any]:
+    """Load the whitelisted profile of one asset of `workspace_id` from its latest scan.
+
+    `LookupError` when the asset is hidden or belongs to another workspace: the request session
+    is scoped to all of the caller's workspaces, so the admin role of one workspace must not
+    reach another workspace's table through this route.
+    """
     asset = await db.get(Asset, asset_id)
-    if asset is None:
+    if asset is None or asset.workspace_id != workspace_id:
         raise LookupError("asset not found")
     connection = await db.get(Connection, asset.connection_id)
     if connection is None:
@@ -443,6 +461,8 @@ async def asset_context_of(db: AsyncSession, asset_id: uuid.UUID) -> dict[str, A
     )
 
 
-async def asset_messages(db: AsyncSession, asset_id: uuid.UUID, *, task: str) -> list[dict[str, str]]:
+async def asset_messages(
+    db: AsyncSession, asset_id: uuid.UUID, *, workspace_id: uuid.UUID, task: str
+) -> list[dict[str, str]]:
     """The prompt for a table's profile: `task` (Sahifa's own words) and the sanitized context."""
-    return profile_messages(await asset_context_of(db, asset_id), task=task)
+    return profile_messages(await asset_context_of(db, asset_id, workspace_id=workspace_id), task=task)

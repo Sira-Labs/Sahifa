@@ -191,7 +191,7 @@ async def test_gateway(
         LlmTestOut(
             ok=True,
             model=cfg.llm_model or "",
-            reply=done.text[: llm.TEXT_MAX],
+            reply=done.text[: llm.TEST_REPLY_MAX],
             tokens_in=done.tokens_in,
             tokens_out=done.tokens_out,
             tokens_used=status_after.tokens_used,
@@ -213,7 +213,9 @@ async def describe_asset(
     _visible(caller, workspace_id)
     caller.require(workspace_id, "admin", action="llm.describe")
     try:
-        messages = await llm.asset_messages(db, body.asset_id, task=llm.DESCRIBE_PROMPT)
+        messages = await llm.asset_messages(
+            db, body.asset_id, workspace_id=workspace_id, task=llm.DESCRIBE_PROMPT
+        )
     except LookupError as e:
         raise HTTPException(404, "asset not found") from e
     try:

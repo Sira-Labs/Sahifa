@@ -149,6 +149,13 @@ async def test_status_budget_and_audit(configured: tuple[AsyncClient, Fake], own
     assert (await client.put(f"{base}/budget", json={})).status_code == 422
     set2 = await client.put(f"{base}/budget", json={"monthly_tokens": 4343})
     assert set2.json()["monthly_tokens"] == 4343
+    # The schema's upper bound is a trillion tokens; the column (bigint) stores it.
+    large = await client.put(f"{base}/budget", json={"monthly_tokens": 10**12})
+    assert large.status_code == 200, large.text
+    assert large.json()["monthly_tokens"] == 10**12
+    assert (await client.get(base)).json()["monthly_tokens"] == 10**12
+    set3 = await client.put(f"{base}/budget", json={"monthly_tokens": 4343})
+    assert set3.json()["monthly_tokens"] == 4343
 
     entries = sql(
         owner,
@@ -350,6 +357,18 @@ async def test_describe_sends_only_the_profile_and_no_raw_value(
     # An asset the caller does not see is 404.
     missing = await client.post(f"{base}/describe", json={"asset_id": str(uuid.uuid4())})
     assert missing.status_code == 404
+
+    # An asset of another workspace is 404 through this workspace's route too: the caller is
+    # admin of A and only viewer in B, and the session sees both workspaces' rows.
+    other = make_workspace(owner)
+    try:
+        await client.put(f"{_base(other)}/budget", json={"monthly_tokens": 1000})
+        crossed = await client.post(f"{_base(other)}/describe", json={"asset_id": aid})
+        assert crossed.status_code == 404
+        assert len(fake.calls) == 1
+        assert (await client.get(f"{_base(other)}/requests")).json()["items"] == []
+    finally:
+        sql(owner, "DELETE FROM workspaces WHERE id = :w", w=other)
 
 
 async def test_llm_tables_are_scoped_by_workspace(owner: Engine) -> None:
