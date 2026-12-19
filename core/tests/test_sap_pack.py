@@ -284,6 +284,9 @@ def test_a_cut_off_grouped_read_is_marked_truncated(tmp_path: Path, monkeypatch:
     rows = ["100,000000000000001000,20260115"] * 8
     rows += ["100,000000000000001001,00000000", "100,000000000000001002,20261332"]
     (tmp_path / "MARA.csv").write_text("MANDT,MATNR,ERSDA\n" + "\n".join(rows) + "\n")
+    # `Context.grouped` reads the one in `checks.base`; `scan` keeps its own import for the
+    # explanation's failing values.
+    monkeypatch.setattr("sahifa_core.checks.base.MAX_GROUPS", 2)
     monkeypatch.setattr("sahifa_core.scan.MAX_GROUPS", 2)
     report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
     result = result_of(report, "sap.dats_valid", "MARA", "ERSDA")

@@ -6,11 +6,12 @@ import math
 from datetime import date, datetime, timedelta
 from typing import Any, ClassVar
 
-from .. import anomaly, custom_sql, drift, semantics
+from .. import anomaly, custom_sql, drift, europe, semantics
 from ..models import CheckSpec, ColumnProfile, Dimension, LogicalType, Role, Severity
 from ..profile import pattern_regex
 from ..sql import DATE_LIKE, LEADING_ZERO_NUMBER, NON_PRINTING_CLASS, NUMERIC_LIKE
 from .base import Check, Context, pct, where
+from .eu_pack import EU_CHECKS
 from .sap_pack import SAP_CHECKS
 
 KEYISH = (Role.KEY, Role.FOREIGN_KEY)
@@ -1174,13 +1175,15 @@ class CustomSql(Check):
         return "TRUE"
 
     def fail(self, spec: CheckSpec, ctx: Context) -> str:
-        tables = {
-            label: custom_sql.Table(ref=p.ref, columns={c.name: c.semantic_type for c in p.columns})
-            for label, p in ctx.assets.items()
-        }
-        mine = custom_sql.Table(
-            ref=ctx.asset.ref, columns={c.name: c.semantic_type for c in ctx.asset.columns}
-        )
+        def table(p: Any) -> custom_sql.Table:
+            return custom_sql.Table(
+                ref=p.ref,
+                columns={c.name: c.semantic_type for c in p.columns},
+                personal=frozenset(c.name for c in p.columns if europe.is_personal_column(c)),
+            )
+
+        tables = {label: table(p) for label, p in ctx.assets.items()}
+        mine = table(ctx.asset)
         return custom_sql.compile_condition(str(spec.params.get("sql", "")), ctx.d, mine, tables).sql
 
     def summary(self, spec: CheckSpec, n: int, k: int) -> str:
@@ -1215,6 +1218,7 @@ CATALOGUE: tuple[Check, ...] = (
     VolumeTrend(),
     CustomSql(),
     *SAP_CHECKS,
+    *EU_CHECKS,
 )
 BY_TYPE: dict[str, Check] = {c.type: c for c in CATALOGUE}
 # Checks that count values. On a column of personal data a hand-written one would answer "is

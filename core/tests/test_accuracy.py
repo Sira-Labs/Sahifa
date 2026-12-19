@@ -147,7 +147,8 @@ def test_every_check_has_a_fault() -> None:
     assert {c.type for c in CATALOGUE if c.needs_history} == {"sah.metric_anomaly"}
     # A custom check is written by a person; `test_custom_sql.py` has its fault and clean tests.
     assert {c.type for c in CATALOGUE if not c.generated} == {"sah.custom_sql"}
-    # The SAP pack runs on SAP data only; `test_sap_pack.py` has its fault and clean tests.
+    # The rule packs run on their own samples: `test_sap_pack.py` (spec 036) and
+    # `test_eu_pack.py` (spec 037) hold their fault and clean tests.
     assert {c.type for c in CATALOGUE if c.pack == "sap"} == {
         "sap.dats_valid",
         "sap.alpha_conversion",
@@ -155,16 +156,21 @@ def test_every_check_has_a_fault() -> None:
         "sap.unit_reference",
         "sap.client_consistency",
     }
+    assert {c.type for c in CATALOGUE if c.pack == "eu"} == {
+        "eu.postcode",
+        "eu.vat_id",
+        "eu.national_id",
+    }
     assert {f.check for f in shop_tables(rows=MIN_DRIFT_ROWS, now=NOW).faults} == rules
     assert {f.check for f in shop_tables(drift=True, rows=MIN_DRIFT_ROWS, now=NOW).faults} == baselines
 
 
 def test_benchmark_small_run() -> None:
-    # Pinned like the conftest shop: the shop's days and their weekdays move with the clock, and
-    # the short-day baseline finds its fault on some calendars and not on others (`now` argument).
-    report = run_benchmark(
-        seeds=2, rows=MIN_DRIFT_ROWS, sample_rows=300, now=datetime(2026, 10, 7, 12, 0, tzinfo=UTC)
-    )
+    # The clock is pinned, so the smoke run is the same at any wall-clock time; noon gives the
+    # newest day enough hours of rows for the volume trend of spec 029 (at 06:00 it missed a
+    # seed at some dates, a conformal-interval width effect, not a check regression).
+    bench_now = datetime(2026, 10, 2, 12, 0, tzinfo=UTC)
+    report = run_benchmark(seeds=2, rows=MIN_DRIFT_ROWS, sample_rows=300, now=bench_now)
     by_check = report.by_check()
     assert set(by_check) == set(CHECKS)
     for m in report.checks:

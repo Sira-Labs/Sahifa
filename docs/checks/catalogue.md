@@ -47,7 +47,9 @@ timestamp type), **measure** (other numbers), **description** (text with mean le
 | 29 | `sah.volume_trend` | currentness | asset | baseline | high | profile and a query | R2 ✅ |
 | 30 | `sah.custom_sql` | any | asset | manual | as set | sql | R2 ✅ |
 
-R1 ships 20 checks (1–10, 12–15, 18–20, 25, 26, 28). Of R2, checks 16 (spec 026), 17 (spec 027), 24 (spec 028), 29 (spec 029) and 30 (spec 034) exist.
+R1 ships 20 checks (1–10, 12–15, 18–20, 25, 26, 28). Of R2, checks 16 (spec 026), 17 (spec 027),
+24 (spec 028), 29 (spec 029) and 30 (spec 034) exist; checks 11, 21, 22, 23 and 27 are open.
+The rule packs of R2 (`sap.`, spec 036; `eu.`, spec 037) are listed below the thirty.
 
 ## Completeness
 
@@ -361,6 +363,57 @@ anonymised sample: `sap_sample.py`.
   `MARA`, `KUNNR` in `KNA1`, ...) until the data dictionary is read (`DD03L`/`DD08L`, later).
 - **`sap.deletion_flag_share`:** a store health item, not a check: an SAP table's `LOEKZ`,
   `LOEVM` or `LVORM` column with non-blank values reports how many rows and the share.
+
+## European pack (R2, ADR-0019, spec 037)
+
+Three rule checks on columns that name a European postcode, a VAT identification number or a
+national identification number; same manifest, result and scoring as the generic checks.
+Values are judged by the rules of their country: `core/src/sahifa_core/europe.py`,
+`checks/eu_pack.py`; the anonymised sample: `europe_sample.py`. No VIES or registry lookup.
+
+| Check | Dimension | What it catches |
+|---|---|---|
+| `eu.postcode` | validity | postcodes that are not of the country the column name or the asset's country column names (16 countries) |
+| `eu.vat_id` | validity | VAT identification numbers of a known prefix whose format or check digit is wrong (check digit: AT, BE, DE, DK, ES, FI, FR, IT, LU, PL, PT, SE) |
+| `eu.national_id` | validity | German Steuer-ID, Dutch BSN or Belgian national number with a wrong check digit |
+
+- **`eu.postcode`:** parameter `country`. The country is the strongest evidence first: a
+  country code as the name's last word (`postcode_pl`, `code_postal_be`; never a code inside
+  the name, so `zip_at_checkout` names no country), else the asset's country column when it
+  holds one country (alpha-2 or alpha-3; a country outside the pack's rules such as `US`
+  means no check), else the name's own word for the postcode (`plz`, `code_postal`,
+  `codice_postale`, ...), else — only for a table without a country column — the inferred
+  type `postcode_de` (`sah.semantic_format`'s guess). Without a country named there is no
+  check (digits alone do not say which country). A postcode-named column whose values do not
+  look like a postcode of any known country gets no check either (counted over all its
+  values, not only the shown ones): a name alone is not evidence (`cap` holding words, a
+  `postal_address` column of addresses). A whole-number
+  column is checked with its digits as stored. Spaces and dashes are ignored. Known: AT, BE,
+  CH, CZ, DE, DK, ES, FI, FR, IT, LU, NL, NO, PL, PT, SE, each with its format and range (DE
+  `01001`–`99998`, NL four digits and two letters, FR five digits `01000`–`99999` or
+  `2A`/`2B` and three, PL with or without the dash). Not personal: examples are shown.
+- **`eu.vat_id`:** the format of `semantics.EU_VAT` for the value's two-letter prefix (incl.
+  `EL`, `XI`) and, where the country's number has one, the check digit. The Netherlands is
+  format only (a one-person business's number need not pass the 11-test since 2020; ADR-0019).
+  The check is that of an `eu_vat` column or of a name that is a VAT identifier (`vat_id`,
+  `ust_idnr`, `tva_intra`, `partita_iva`, ...) — a known one-word name, or every word a VAT
+  word or an identifier word; `vat_status`, `vat_rate`, `tva_rate`, `iva_amount`,
+  `vatican_city` and `derivative` are ordinary columns. Kept only when at least four in five
+  values pass (evidence rule), so a column of digits that only has the format is dropped.
+  Personal: examples masked, and the column's profile is masked with them.
+- **`eu.national_id`:** parameter `kind`: `de_steuer_id` (11 digits, ISO 7064 MOD 11,10 and the
+  repeat rule), `nl_bsn` (9 digits, 11-test), `be_national_number` (11 digits, mod 97, leading
+  2 for numbers from 2000 on; month 0–12, or 20–32 and 40–52 for BIS numbers, including 20
+  and 40 for month 00). Found by the column name as the whole flattened name (`steuer_id`,
+  `steuerid`) or a whole word (`steuer_idnr`, `bsn`), never as a substring (`kunden_id_nr`,
+  `obs_num`, `insza`); a whole-number column is checked with its digits as stored (a lost
+  leading zero fails). Evidence rule as for `eu.vat_id`. Personal: examples masked; the
+  column is judged personal by its name before any check is generated, so the profile stays
+  masked when the check is dropped or retired, every check on it masks its examples, and no
+  generic candidate that would repeat its values in its parameters (`sah.range`,
+  `sah.outliers`, `sah.distribution_shift`, `sah.accepted_values`, the `mean` anomaly) is
+  generated. Other national numbers (France's NIR, ...) are out of scope until the owner
+  decides on their lawful basis.
 
 ## Store health (reported, not scored)
 
