@@ -516,6 +516,14 @@ databases and files, and get in by invitation link; staging serves demos.
         channels." for an editor).
       - The deliveries route of spec 035 has no workspace parameter: the page narrows the 200
         newest to the header's workspace itself. Web only; no API or schema change.
+      - Review of #97 (CodeRabbit): a Channel filter whose channel is no longer listed (removed,
+        or the header switched workspace) is dropped from the request too, so select and request
+        agree; a failed toggle or removal is shown on its row, a create also refreshes the
+        deliveries, and the empty state says when a workspace or filter matches none of the 200
+        recent alerts. When the header workspace's narrowing drops rows of other workspaces the
+        page now says so ("Only this workspace's alerts among the 200 most recent of all your
+        workspaces are shown…") instead of looking complete for the workspace
+        (`says when the header workspace narrows the 200 most recent alerts of all workspaces`).
 - [x] **S8-2 Alerts to email and webhooks** — `docs/specs/035-alerts.md` (18 Dec)
       - One outbox row (`alert_deliveries`) per enabled channel and change, written in the scan's
         transaction; the unique (channel, dedupe key) constraint is what makes it once per change:

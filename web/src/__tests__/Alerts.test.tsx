@@ -504,6 +504,74 @@ describe("the alerts page (spec 038)", () => {
     expect(rowOf("ops@example.org")).toBeTruthy();
   });
 
+  it("says when the header workspace narrows the 200 most recent alerts of all workspaces", async () => {
+    const FINANCE_CHANNEL = "a0000000-0000-4000-8000-000000000003";
+    const ana: Me = {
+      ...ME,
+      admin: false,
+      org_admin: false,
+      workspaces: [
+        { ...DEFAULT_WORKSPACE, role: "admin" },
+        { ...FINANCE, role: "admin" },
+      ],
+    };
+    setWorkspaceFilter(FINANCE.id);
+    serve(
+      {
+        channels: [
+          channel({
+            id: FINANCE_CHANNEL,
+            target: "finance@example.org",
+            workspace: { id: FINANCE.id, name: FINANCE.name },
+          }),
+        ],
+        deliveries: [
+          delivery({
+            channel_id: FINANCE_CHANNEL,
+            workspace: { id: FINANCE.id, name: FINANCE.name },
+          }),
+          delivery({
+            id: "d0000000-0000-4000-8000-000000000002",
+            workspace: { id: DEFAULT_WORKSPACE.id, name: "Default" },
+          }),
+        ],
+      },
+      { me: ana },
+    );
+    const { unmount } = renderApp("/alerts");
+    // The API answered with rows of both workspaces: the page drops the other one's rows and
+    // says the list is not complete for this workspace.
+    const notice = await screen.findByTestId("workspace-narrowed");
+    expect(notice.textContent).toContain(
+      "Only this workspace's alerts among the 200 most recent of all your workspaces are shown",
+    );
+    await screen.findByRole("table", { name: "Alerts, newest first" });
+    unmount();
+
+    // Nothing dropped: every row belongs to the chosen workspace, so no notice is shown.
+    serve(
+      {
+        channels: [
+          channel({
+            id: FINANCE_CHANNEL,
+            target: "finance@example.org",
+            workspace: { id: FINANCE.id, name: FINANCE.name },
+          }),
+        ],
+        deliveries: [
+          delivery({
+            channel_id: FINANCE_CHANNEL,
+            workspace: { id: FINANCE.id, name: FINANCE.name },
+          }),
+        ],
+      },
+      { me: ana },
+    );
+    renderApp("/alerts");
+    await screen.findByRole("table", { name: "Alerts, newest first" });
+    expect(screen.queryByTestId("workspace-narrowed")).toBeNull();
+  });
+
   it("says when a filter matches none of the 200 most recent alerts", async () => {
     serve();
     renderApp("/alerts");

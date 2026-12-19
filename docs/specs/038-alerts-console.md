@@ -79,11 +79,14 @@ five routes of spec 035 as they are, with the types `AlertChannel`, `AlertChanne
    the delivery list and the audit log; the tables show the API's answer afterwards.
 4. **The deliveries are filtered by the API.** The Channel and Status selects are query
    parameters of `GET /api/alerts/deliveries` (`channel_id`, `status_filter`). The route has no
-   workspace parameter; the page narrows the 200 newest to the header's workspace itself and
-   says so in spec only (no API change in this story). A channel filter that is no longer listed —
-   its channel was removed, or the header switched to a workspace that does not list it — is not
-   applied: the select shows "All channels" and the request carries no `channel_id`, so the
-   select and the request agree.
+   workspace parameter; the page narrows the 200 newest to the header's workspace itself (no
+   API change in this story). When that narrowing drops rows of other workspaces, the page
+   says so under the table note: "Only this workspace's alerts among the 200 most recent of all
+   your workspaces are shown; alerts of this workspace older than those are not listed." —
+   otherwise the list would look complete for the workspace (review of #97). A channel filter
+   that is no longer listed — its channel was removed, or the header switched to a workspace
+   that does not list it — is not applied: the select shows "All channels" and the request
+   carries no `channel_id`, so the select and the request agree.
 5. **A viewer reads, an editor reads, only an admin changes.** No form and disabled buttons for
    a viewer or an editor; `title` names the reason. The form appears when the person
    administers at least one workspace, and its workspace select lists only those workspaces:
@@ -129,6 +132,7 @@ Unit (`web/src/__tests__/Alerts.test.tsx`), rendering the app at `/alerts` with 
 `renders markup from an error as text`,
 `drops the channel filter when the filtered channel is removed or the header workspace changes`,
 `shows a failed toggle or removal on its row and leaves the other rows alone`,
+`says when the header workspace narrows the 200 most recent alerts of all workspaces`,
 `says when a filter matches none of the 200 most recent alerts`.
 
 ## Out of scope

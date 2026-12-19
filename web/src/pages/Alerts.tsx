@@ -266,6 +266,9 @@ export function Alerts() {
   });
   // The deliveries route has no workspace parameter (spec 035): narrow its 200 newest here.
   const sent = (deliveries.data?.items ?? []).filter((d) => !workspace || d.workspace?.id === workspace);
+  // The narrowing dropped rows of other workspaces: the list is not complete for this workspace,
+  // and the page says so instead of implying it is (spec 038 §4).
+  const narrowed = Boolean(workspace) && (deliveries.data?.items.length ?? 0) > sent.length;
   const targetOf = new Map(items.map((c) => [c.id, c.target]));
 
   return (
@@ -330,6 +333,12 @@ export function Alerts() {
         </div>
       </div>
       <p className="muted">The 200 most recent alerts, newest first. A failed alert is retried.</p>
+      {narrowed && (
+        <p className="muted" data-testid="workspace-narrowed">
+          Only this workspace&apos;s alerts among the 200 most recent of all your workspaces are shown;
+          alerts of this workspace older than those are not listed.
+        </p>
+      )}
       <div className="card filters" aria-label="Filter the deliveries">
         <div className="filter">
           <label htmlFor={channelId} className="field-label">
