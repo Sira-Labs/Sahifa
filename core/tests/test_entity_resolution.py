@@ -1,0 +1,169 @@
+"""Entity resolution with Splink (spec 042, check 27): the linkage on hand-made rows, the
+columns it compares, and the planted duplicate customers of the shop."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+
+from sahifa_core import entity
+from sahifa_core.checks import BY_TYPE
+from sahifa_core.models import CheckStatus, ColumnProfile, LogicalType, ScanReport
+
+NOW = datetime(2026, 10, 2, 6, 0, tzinfo=UTC)
+CHECK = "sah.near_duplicates"
+
+FIRST = ["Anna", "Bilal", "Clara", "David", "Elif", "Farid", "Greta", "Hamza"]
+LAST = ["Schmidt", "Yilmaz", "Weber", "Haddad", "Fischer", "Rahman", "Wagner", "Becker"]
+
+
+def profile(name: str, distinct: int, *, kind: LogicalType = LogicalType.TEXT) -> ColumnProfile:
+    return ColumnProfile(
+        name=name,
+        position=0,
+        physical_type="VARCHAR",
+        logical_type=kind,
+        rows=100,
+        nulls=0,
+        distinct=distinct,
+    )
+
+
+def people(n: int = 40) -> list[tuple[Any, ...]]:
+    """`n` distinct people: `(uid, name, email, phone)`, each value its own."""
+    rows = []
+    for i in range(1, n + 1):
+        first, last = FIRST[(i - 1) % len(FIRST)], LAST[((i - 1) // len(FIRST)) % len(LAST)]
+        rows.append(
+            (i, f"{first} {last}", f"{first.lower()}.{last.lower()}{i}@example.org", f"+49 30 {1000000 + i}")
+        )
+    return rows
+
+
+def rewritten(row: tuple[Any, ...]) -> tuple[Any, ...]:
+    """The same record written differently, under an id of its own: doubled spaces in the
+    name, the e-mail in capitals."""
+    return (row[0] + 1000, f"  {str(row[1]).replace(' ', '  ')} ", str(row[2]).upper(), row[3])
+
+
+# --- the columns -----------------------------------------------------------------------------
+
+
+def test_matching_columns_takes_text_columns_most_distinct_first_and_caps() -> None:
+    columns = [
+        profile("id", 100, kind=LogicalType.INTEGER),
+        profile("country", 1),
+        profile("city", 10),
+        profile("name", 40),
+        profile("email", 100),
+        profile("invoice", 90),
+        profile("street", 80),
+        profile("note", 70),
+    ]
+    names = [c.name for c in entity.matching_columns(columns)]
+    assert names == ["email", "invoice", "street", "note", "name"]  # the five most distinct text columns
+    assert "id" not in names and "country" not in names and "city" not in names
+
+
+def test_matching_columns_need_two_columns_to_compare() -> None:
+    """A table with one categorical text column: one matching column, fewer than two."""
+    columns = [profile("id", 100, kind=LogicalType.INTEGER), profile("city", 10), profile("country", 1)]
+    assert [c.name for c in entity.matching_columns(columns)] == ["city"]
+    assert len(entity.matching_columns(columns)) < 2
+
+
+def test_normalise_lowercases_and_collapses_whitespace() -> None:
+    assert entity.normalise("  Anna   Schmidt ") == "anna schmidt"
+    assert entity.normalise("ANNA.SCHMIDT1@EXAMPLE.ORG") == "anna.schmidt1@example.org"
+    assert entity.normalise(None) is None
+
+
+def test_blocking_columns_skip_a_block_too_large(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(entity, "MAX_BLOCK", 5)
+    columns = ["name", "phone"]
+    values = {
+        "name": ["anna", "anna 2", "bernd", "clara", "dora", "erik"],
+        "phone": ["+49 1"] * 6,  # one block of six rows: too large
+    }
+    assert entity.blocking_columns(columns, values) == ["name"]  # "ann" has two rows
+    assert entity.blocking_columns(columns, {"name": ["anna"] * 6, "phone": ["+49 1"] * 6}) == []
+
+
+# --- the linkage --------------------------------------------------------------------------------
+
+
+def test_resolve_links_the_planted_duplicates_with_their_match_weight() -> None:
+    rows = people(40)
+    found = entity.resolve(["name", "email", "phone"], [*rows, rewritten(rows[0]), rewritten(rows[10])])
+    assert (found.rows, found.duplicates) == (42, 2)
+    assert [c.ids for c in found.clusters] == [(1, 1001), (11, 1011)]
+    examples = found.examples()
+    assert len(examples) == 2
+    assert all("match weight" in text and " ≈ " in text for text, _count in examples)
+    assert any("Anna  Schmidt" in text or "ANNA.SCHMIDT1" in text for text, _count in examples)
+    assert [count for _text, count in examples] == [2, 2]
+
+
+def test_resolve_finds_nothing_in_rows_without_duplicates() -> None:
+    found = entity.resolve(["name", "email", "phone"], people(40))
+    assert (found.links, found.clusters, found.duplicates) == ((), (), 0)
+
+
+def test_resolve_is_deterministic() -> None:
+    rows = people(40)
+    rows.append(rewritten(rows[3]))
+    first, again = (
+        entity.resolve(["name", "email", "phone"], rows),
+        entity.resolve(["name", "email", "phone"], rows),
+    )
+    assert first.links == again.links and first.clusters == again.clusters
+
+
+def test_resolve_needs_two_columns_and_enough_rows() -> None:
+    rows = people(40)
+    assert entity.resolve(["email"], rows).links == ()
+    assert entity.resolve(["name", "email", "phone"], rows[: entity.MIN_ROWS - 1]).links == ()
+    # Rows too few: a duplicate pair is not linked either.
+    short = [*rows[: entity.MIN_ROWS - 2], rewritten(rows[0])]
+    assert entity.resolve(["name", "email", "phone"], short).links == ()
+
+
+def test_resolve_without_a_usable_blocking_rule_links_nothing() -> None:
+    """Every value starts alike: every blocking rule would have a block larger than MAX_BLOCK."""
+    rows = [
+        (i, f"same {i}", f"same{i}@example.org", "+49 30 1234567") for i in range(1, entity.MAX_BLOCK + 60)
+    ]
+    found = entity.resolve(["name", "email", "phone"], [*rows, rewritten(rows[0])])
+    assert found.links == () and found.rows == len(rows) + 1
+
+
+# --- the shop -----------------------------------------------------------------------------------
+
+
+def near_duplicates(report: ScanReport) -> list[Any]:
+    return [r for a in report.assets for r in a.checks if r.spec.type == CHECK]
+
+
+def test_the_faulty_shop_reports_the_planted_duplicate_customers(shop_report: ScanReport) -> None:
+    results = near_duplicates(shop_report)
+    assert [r.spec.asset.label for r in results] == ["customers"]  # not products, orders, events
+    result = results[0]
+    assert result.spec.id.startswith(f"{CHECK}:customers:")
+    assert result.spec.status == CheckStatus.ACTIVE and result.spec.kind == "rule"
+    assert set(result.spec.columns) == {"name", "email", "iban", "phone", "city"}
+    assert result.spec.column is None and result.spec.params == {}
+    # 1,000 customers and the 10 written twice (spec 042).
+    assert (result.evaluated, result.failed) == (1010, 10)
+    assert result.summary == "10 of 1,010 rows in customers are probable duplicates of another row (0.99 %)."
+    # Every compared column that identifies a customer is personal: the examples are masked.
+    assert result.examples and all(e.masked for e in result.examples)
+    finding = next(f for f in shop_report.findings if f.check_id == result.spec.id)
+    assert finding.check_type == CHECK and finding.failed == 10
+    assert BY_TYPE[CHECK].evaluation == "records" and BY_TYPE[CHECK].level == "asset"
+
+
+def test_the_clean_shop_has_no_near_duplicate_check(clean_report: ScanReport) -> None:
+    assert near_duplicates(clean_report) == []
+    assert not [f for f in clean_report.findings if f.check_type == CHECK]

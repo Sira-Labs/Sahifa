@@ -1,12 +1,15 @@
-"""The checks of docs/checks/catalogue.md that exist: the 20 of R1 and checks 16, 17, 24, 29 and 30 of R2."""
+"""The checks of docs/checks/catalogue.md that exist: the 20 of R1 and checks 16, 17, 24, 27, 29
+and 30 of R2 and R3."""
 
 from __future__ import annotations
 
+import logging
 import math
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from typing import Any, ClassVar
 
-from .. import anomaly, custom_sql, drift, europe, semantics
+from .. import anomaly, custom_sql, drift, entity, europe, semantics
 from ..models import CheckSpec, ColumnProfile, Dimension, LogicalType, Role, Severity
 from ..profile import pattern_regex
 from ..sql import DATE_LIKE, LEADING_ZERO_NUMBER, NON_PRINTING_CLASS, NUMERIC_LIKE
@@ -14,6 +17,7 @@ from .base import Check, Context, pct, where
 from .eu_pack import EU_CHECKS
 from .sap_pack import SAP_CHECKS
 
+log = logging.getLogger(__name__)
 KEYISH = (Role.KEY, Role.FOREIGN_KEY)
 FUTURE_OK = (
     "due",
@@ -650,6 +654,72 @@ class DuplicateRows(Check):
         return f"{k:,} rows in {spec.asset.label} are exact copies of another row ({pct(k, n)})."
 
 
+class NearDuplicates(Check):
+    """Check 27 (spec 042): probable duplicate records, linked by Splink on the table's own
+    rows.
+
+    Not proposed column by column and left out of the accuracy benchmark (`generated=False`,
+    like `sah.custom_sql`): the link is mined from the rows as records, not judged on one
+    column, and the benchmark's shop has no single fault of this type to plant —
+    `test_entity_resolution.py` holds the planted-duplicates tests."""
+
+    type = "sah.near_duplicates"
+    title = "Probable duplicate records"
+    dimension = Dimension.UNIQUENESS
+    level = "asset"
+    kind = "rule"
+    severity = Severity.MEDIUM
+    evaluation = "records"
+    release = "R3"
+    row_level = True
+    generated = False
+    next_step = "Open the linked records: merge them, or find the import that wrote a record twice."
+
+    def generate(self, ctx: Context) -> list[CheckSpec]:
+        columns = entity.matching_columns(ctx.asset.columns)
+        if len(columns) < 2:
+            return []
+        names = tuple(c.name for c in columns)
+        try:
+            found = self._resolution(names, ctx)
+        except Exception:  # the model has no answer for this sample: no check this scan
+            log.warning("near_duplicates.failed %s", ctx.asset.ref.label, exc_info=True)
+            return []
+        if not found.links:
+            return []
+        return [self.spec(ctx, columns=list(names))]
+
+    def evaluate_records(self, spec: CheckSpec, ctx: Context) -> tuple[int, int, list[tuple[str, int]]]:
+        found = self._resolution(tuple(spec.columns), ctx)
+        return found.rows, found.duplicates, found.examples()
+
+    @staticmethod
+    def _resolution(columns: tuple[str, ...], ctx: Context) -> entity.Resolution:
+        """The linkage of the rows read for these columns, once per scan and asset: what the
+        generation found is what the evaluation counts (the same sample, the same model)."""
+        cache: dict[tuple[str, ...], entity.Resolution] = ctx.extra.setdefault("near_duplicates", {})
+        if columns not in cache:
+            cache[columns] = entity.resolve(columns, NearDuplicates._rows(ctx, columns))
+        return cache[columns]
+
+    @staticmethod
+    def _rows(ctx: Context, columns: Sequence[str]) -> list[tuple[Any, ...]]:
+        """The rows the linkage reads: the sample's first MATCH_ROWS rows, numbered."""
+        cols = ", ".join(ctx.d.ident(c) for c in columns)
+        sql = (
+            f"SELECT row_number() OVER () AS sahifa_uid, {cols} "
+            f"FROM {ctx.rel.ref} AS s LIMIT {entity.MATCH_ROWS}"
+        )
+        return [tuple(row) for row in ctx.src.query(ctx.rel.query(sql))]
+
+    def summary(self, spec: CheckSpec, n: int, k: int) -> str:
+        if not k:
+            return f"No row of {spec.asset.label} is a probable duplicate of another ({n:,} rows compared)."
+        return (
+            f"{k:,} of {n:,} rows in {spec.asset.label} are probable duplicates of another row ({pct(k, n)})."
+        )
+
+
 # --- currentness ----------------------------------------------------------------------------
 
 
@@ -1211,6 +1281,7 @@ CATALOGUE: tuple[Check, ...] = (
     CasingVariants(),
     Unique(),
     DuplicateRows(),
+    NearDuplicates(),
     Freshness(),
     DistributionShift(),
     MetricAnomaly(),

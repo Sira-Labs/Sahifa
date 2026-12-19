@@ -14,7 +14,7 @@ from ..sql import Dialect
 #: pack's evidence gate read the same observations).
 MAX_GROUPS = 50_000
 
-Evaluation = Literal["sql", "python", "profile"]
+Evaluation = Literal["sql", "python", "profile", "records"]
 
 
 @dataclass
@@ -186,6 +186,11 @@ class Check:
         return None
 
     def evaluate_profile(self, spec: CheckSpec, ctx: Context) -> tuple[int, int, list[tuple[str, int]]]:
+        raise NotImplementedError
+
+    def evaluate_records(self, spec: CheckSpec, ctx: Context) -> tuple[int, int, list[tuple[str, int]]]:
+        """For a check evaluated on the sample's rows as records (spec 042): the rows it read,
+        the rows that fail and the examples it found itself. Only such a check overrides it."""
         raise NotImplementedError
 
     def accept(self, spec: CheckSpec, n: int, k: int) -> bool:

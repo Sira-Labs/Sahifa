@@ -13,6 +13,7 @@ from typing import Any
 import psycopg
 import pytest
 
+from sahifa_core import entity
 from sahifa_core import scan as scan_module
 from sahifa_core.bench import create_schema, parse_mix
 from sahifa_core.checks import BY_TYPE
@@ -53,11 +54,15 @@ def per_asset_queries(caplog: pytest.LogCaptureFixture) -> dict[str, int]:
 
 
 def budget(report: ScanReport, label: str) -> int:
-    results = next(a for a in report.assets if a.ref.label == label).checks
+    asset = next(a for a in report.assets if a.ref.label == label)
+    results = asset.checks
     fk = sum(1 for r in results if r.spec.type == "sah.foreign_key")
     python_columns = {r.spec.column for r in results if BY_TYPE[r.spec.type].evaluation == "python"}
     failing_sql = sum(1 for r in results if r.failed and BY_TYPE[r.spec.type].evaluation == "sql")
-    return FIXED_QUERIES + fk + len(python_columns) + min(failing_sql, EXAMPLES_PER_ASSET)
+    # The linkage of a record check (spec 042) reads its rows in one query when two columns
+    # of the asset can be compared; the generation and the evaluation share that read.
+    records = 1 if len(entity.matching_columns([c.profile for c in asset.columns])) >= 2 else 0
+    return FIXED_QUERIES + fk + len(python_columns) + min(failing_sql, EXAMPLES_PER_ASSET) + records
 
 
 def test_query_budget_per_asset(shop: Path, caplog: pytest.LogCaptureFixture) -> None:

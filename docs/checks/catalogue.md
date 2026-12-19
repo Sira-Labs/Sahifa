@@ -42,13 +42,14 @@ timestamp type), **measure** (other numbers), **description** (text with mean le
 | 24 | `sah.schema_drift` | consistency | asset | baseline | high | profile | R2 ✅ |
 | 25 | `sah.unique` | uniqueness | column | rule | critical | sql | R1 |
 | 26 | `sah.duplicate_rows` | uniqueness | asset | rule | high | sql | R1 |
-| 27 | `sah.near_duplicates` | uniqueness | column | rule | medium | python | R2 (normalised), R3 (Splink) |
+| 27 | `sah.near_duplicates` | uniqueness | asset | rule | medium | records | R3 ✅ |
 | 28 | `sah.freshness` | currentness | asset | baseline | high | sql | R1 |
 | 29 | `sah.volume_trend` | currentness | asset | baseline | high | profile and a query | R2 ✅ |
 | 30 | `sah.custom_sql` | any | asset | manual | as set | sql | R2 ✅ |
 
 R1 ships 20 checks (1–10, 12–15, 18–20, 25, 26, 28). Of R2, checks 16 (spec 026), 17 (spec 027),
-24 (spec 028), 29 (spec 029) and 30 (spec 034) exist; checks 11, 21, 22, 23 and 27 are open.
+24 (spec 028), 29 (spec 029) and 30 (spec 034) exist; checks 11, 21, 22 and 23 are open. Check 27
+exists as R3's record linkage (spec 042).
 The rule packs of R2 (`sap.`, spec 036; `eu.`, spec 037) are listed below the thirty.
 
 ## Completeness
@@ -262,10 +263,29 @@ always proposed and ranked, because mined constraints are mostly false: research
   left out of the comparison.
 - **Fails:** rows beyond the first occurrence of an identical row.
 
-### 27. `sah.near_duplicates` (R2, R3)
+### 27. `sah.near_duplicates` — Probable duplicate records (rule, R3, spec 042)
 
-R2: duplicates after normalising case, whitespace and punctuation in name-like columns. R3:
-probabilistic entity resolution with Splink (Fellegi–Sunter, unsupervised) on DuckDB.
+- **Applies to:** every table whose profile has at least two suitable text columns: the
+  `MAX_COLUMNS` (5) text columns with the most distinct values, at least two each
+  (`entity.matching_columns`).
+- **Linkage:** the sample's first `MATCH_ROWS` (2,000) rows are linked with Splink's
+  Fellegi–Sunter model on DuckDB: every compared column is a Jaro-Winkler comparison (exact,
+  ≥ 0.9, ≥ 0.7, else) on its value lower-cased with runs of whitespace as one space; the
+  candidate pairs come from blocking rules on the first `BLOCK_CHARS` (3) characters of a
+  column's value (a column whose largest block would have more than `MAX_BLOCK` (250) rows is
+  no blocking key). The model is fitted unsupervised on those rows (u by random sampling with
+  a fixed seed, m by expectation-maximisation), so the same sample gives the same links.
+- **Proposed:** the check exists when the model links at least one pair with a match
+  probability of at least `THRESHOLD` (0.9). **Columns:** the compared columns.
+- **Fails:** every row of a linked cluster but its first (the rows one entity is written as).
+  An example names two such rows (each its compared values, cut at 40 characters) and the
+  match weight of the link that joined them; it is masked when a compared column is a
+  personal type, as every example of such a check.
+- **Summary:** "10 of 1,010 rows in customers are probable duplicates of another row (0.99 %)."
+- **Not in the accuracy benchmark:** mined from the rows as records (`generated = False`),
+  like `sah.custom_sql`; `test_entity_resolution.py` holds the planted-duplicate tests.
+  The shop's faulty twin writes `max(2, customers // 100)` customers twice (doubled spaces
+  in the name, the e-mail in capitals, the same phone, IBAN, city and country).
 
 ## Currentness
 

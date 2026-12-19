@@ -1,0 +1,127 @@
+# Spec 042 — Entity resolution with Splink (check 27)
+
+Sprint 10, story S10-2. Depends on: spec 007 (check lifecycle), spec 014 (accuracy benchmark),
+ADR-0008 (licence policy: Splink is MIT). Packages: `core`.
+
+## Goal
+
+A scan of a table whose rows are records of entities (customers, suppliers, contacts) links
+the records with Splink's Fellegi–Sunter model and reports the probable duplicates as a
+finding (`sah.near_duplicates`, check 27): the rows one entity is written as, with the match
+weight of the link that joined them.
+
+## User story
+
+As a data owner, I want Sahifa to tell me which rows of my customer table are the same person
+or company written twice — across a different spelling of the name or the e-mail — so I can
+merge them or find the import that wrote them twice.
+
+## Interface
+
+- Check `sah.near_duplicates`, dimension `uniqueness`, level `asset`, kind `rule`, severity
+  `medium`, evaluation `records` (new: a check evaluated on the sample's rows as records),
+  release `R3`.
+- Spec id: `sah.near_duplicates:<asset label>:<columns>`, the compared columns joined by
+  commas in the order `entity.matching_columns` returns them.
+- `columns`: the compared text columns; `params`: `{}`; `column`: none.
+- A contract carries the check as a `custom` rule with `columns` (2 to 5 names) and imports
+  it like `sah.duplicate_rows`: `SHAPE` "columns", `COLUMNS_NEEDED` `n >= 2`; the
+  personal-column gate of spec 037 does not apply (the linkage compares the columns, it does
+  not count their values).
+- Summary: "10 of 1,010 rows in customers are probable duplicates of another row (0.99 %)."
+  Examples: "Anna  Schmidt | ANNA.SCHMIDT1@EXAMPLE.ORG | +49 30 1000001 ≈ … (match weight
+  13.0)" — the two linked rows' compared values (each cut at 40 characters) and the weight,
+  masked as a whole when a compared column is a personal type (`semantics.mask`, ADR-0006).
+
+## Behaviour
+
+1. **Matching columns** (`sahifa_core.entity.matching_columns`): the asset's text columns
+   (`LogicalType.TEXT`) with at least two distinct values and at least two non-null values,
+   ordered by distinct values descending and name, at most `MAX_COLUMNS` (5). A column that
+   is constant is no identifier; the most distinct columns tell rows apart best (for the
+   shop's customers: e-mail, IBAN, phone, name, city). Fewer than two columns: no check.
+2. **Rows read** (`NearDuplicates._rows`): one query per asset and scan reads the sample's
+   first `MATCH_ROWS` (2,000) rows, numbered by `row_number() OVER ()` as their id:
+   `SELECT row_number() OVER () AS sahifa_uid, <columns> FROM <sample> LIMIT 2000`. The
+   generation and the evaluation share that read (`Context.extra["near_duplicates"]`), so
+   the check costs one query. A table with more rows is linked on its first 2,000.
+3. **Normalised values** (`entity.normalise`): lower case with runs of whitespace as one
+   space; NULL stays NULL. The model compares the normalised values, so `"Anna  Schmidt"`
+   meets `"Anna Schmidt"` and an e-mail in capitals its lowercase form.
+4. **Blocking** (`entity.blocking_columns`): a column is a blocking key when the first
+   `BLOCK_CHARS` (3) characters of its normalised value give no block of more than
+   `MAX_BLOCK` (250) rows and at least one block of two rows or more; at most `MAX_BLOCKING`
+   (4) columns, in the columns' order. No usable column: nothing is linked ("+49" for every
+   phone gives one block of every row, so the phone is no blocking key). The check exists
+   only when a blocking rule does.
+5. **Model** (`entity.resolve`): fewer than two columns or fewer than `MIN_ROWS` (30) rows
+   link nothing. Otherwise Splink (5.0, DuckDB) is fitted as a `dedupe_only` model:
+   - comparisons: every compared column as `JaroWinklerAtThresholds(col, [0.9, 0.7])`
+     (exact, ≥ 0.9, ≥ 0.7, all other) on the normalised value;
+   - blocking rules: `block_on` the prefix column of each blocking key;
+   - u: `estimate_u_using_random_sampling(max_pairs=min(999_999, n·(n−1)/2), seed=1)` — the
+     fixed seed makes the same sample give the same model;
+   - m: `estimate_parameters_using_expectation_maximisation(block_on(<first blocking key>))`;
+   - predictions: the pairs with a match probability of at least `THRESHOLD` (0.9), each
+     with its `match_weight`.
+   A model that raises costs that check only: `generate` logs `near_duplicates.failed` and
+   proposes nothing; an evaluation that raises marks the check unevaluated (`cannot_run`),
+   never the asset's failure.
+6. **Clusters and failing rows**: the linked pairs joined (connected components); a cluster
+   of m rows is one entity written m times. `failed` = every row of a cluster but the first
+   (its smallest id): for the faulty shop's customers 10 of 1,010 rows. `evaluated` = rows
+   read. A row-level check: the count is scaled to the asset's population when sampled, and
+   tolerance is 0 (a rule): one probable duplicate pair is a finding.
+7. **Examples**: the strongest link of each of at most five clusters, strongest first, as the
+   two rows' compared values and `(match weight w)`; the example's count is the cluster's
+   number of rows. Because the compared columns of the shop include e-mail, IBAN and phone,
+   the examples are masked (`ValueCount.masked`).
+8. **Not in the accuracy benchmark**: mined from the rows as records, not proposed column by
+   column (`generated = False`, like `sah.custom_sql`); `test_accuracy.py` lists
+   `sah.near_duplicates` with the checks outside `CHECKS`. No explanation segment (spec 030)
+   is searched for a record check.
+9. **The shop** (`synth.shop_tables`, faulty twin only): `max(2, n_customers // 100)`
+   customers are written twice — the name with its spaces doubled, the e-mail in capitals,
+   the same IBAN, phone, city, country and date, the id `n_customers + 500 + k` (above the
+   orphan customer ids orders refer to). No other fault's count changes: a double space
+   inside a value is no leading or trailing whitespace, an e-mail in capitals is an e-mail,
+   and no rule check folds the case of names. The clean and drift twins keep their rows.
+   `test_accuracy.py`'s `rows == 1000` of the customers' explanation becomes 1,010.
+10. **The query budget**: a record check adds one query to an asset with two matching
+    columns (the shared row read); `test_performance.py`'s `budget` adds it.
+
+## Acceptance criteria
+
+- [x] A scan of the faulty shop reports `sah.near_duplicates` on `customers` only, active,
+      with the 5 compared columns (name, e-mail, IBAN, phone, city), `evaluated` 1,010,
+      `failed` 10, the summary above and masked examples; the finding carries the check's id.
+- [x] A scan of the clean shop proposes no `sah.near_duplicates` check and has no finding of
+      it.
+- [x] `entity.resolve` on 40 distinct people with two rewritten copies links exactly those
+      two pairs, with a positive match weight in each example; on the 40 distinct alone it
+      links nothing.
+- [x] Fewer than two columns or fewer than 30 rows link nothing; a table whose every value
+      shares the same three-character prefix links nothing.
+- [x] The same rows give the same links and clusters twice.
+- [x] A near-duplicate check round-trips through an ODCS contract and imports to the same
+      check.
+
+## Test cases
+
+Unit (`core/tests/test_entity_resolution.py`): `matching_columns` — the five most distinct
+text columns, the cap, fewer than two; `normalise`; `blocking_columns` — a block larger than
+`MAX_BLOCK` is no key; `resolve` — the planted pairs with their match weight, no link without
+duplicates, determinism, the column/row minimums, no blocking key. Integration (`core/tests`,
+the session `shop_report` and `clean_report` fixtures): the faulty shop's check on
+`customers` with its count, summary and masked examples; the clean shop's silence.
+`test_accuracy.py` and `test_performance.py` carry the benchmark and budget changes.
+
+## Out of scope
+
+- The R2 variant the catalogue listed first — near duplicates inside one column after
+  normalising case, whitespace and punctuation; R3's record linkage replaces it and the
+  catalogue's row now says level `asset`, evaluation `records`, R3 ✅.
+- Link-only linkage across two tables, stored match clusters or merging the duplicates, and
+  any console view: a later story if the need shows.
+- A learned threshold from labels (Splink's evaluation helpers) and field-specific
+  comparisons (name, e-mail, dates): the generic Jaro-Winkler comparison is the whole model.

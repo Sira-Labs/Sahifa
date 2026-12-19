@@ -538,6 +538,15 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
                     raise
                 cannot_run(s, e)
                 failed.add(s.id)
+    for c, s in specs:
+        if c.evaluation == "records":
+            try:
+                counts[s.id] = c.evaluate_records(s, ctx)
+            except Exception as e:
+                # A record check (spec 042) is mined from the rows: a model that has no
+                # answer for this sample costs that check only, never the table's results.
+                cannot_run(s, e)
+                failed.add(s.id)
     specs = [(c, s) for c, s in specs if s.id not in failed]
 
     dropped: set[str] = set()

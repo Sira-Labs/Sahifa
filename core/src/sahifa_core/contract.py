@@ -69,6 +69,8 @@ SHAPE = {
     "sah.schema_drift": "table",
     "sah.column_order": "columns",
     "sah.duplicate_rows": "columns",
+    # The linkage compares the records on the columns it names (spec 042).
+    "sah.near_duplicates": "columns",
     # The SAP pack's reference checks read a measure column and its key column (spec 036).
     "sap.currency_reference": "columns",
     "sap.unit_reference": "columns",
@@ -76,6 +78,7 @@ SHAPE = {
 COLUMNS_NEEDED: dict[str, Callable[[int], bool]] = {
     "sah.column_order": lambda n: n == 2,
     "sah.duplicate_rows": lambda n: n >= 2,
+    "sah.near_duplicates": lambda n: n >= 2,
     "sap.currency_reference": lambda n: n == 2,
     "sap.unit_reference": lambda n: n == 2,
 }
