@@ -32,6 +32,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from pydantic import ValidationError
+
 from ..services import llm, proposals
 from ..services.measures import measures_of
 from ..settings import Settings
@@ -68,6 +70,8 @@ class Result:
     model: str
     entries: list[Judged] = field(default_factory=list)
     unreadable: list[str] = field(default_factory=list)
+    # Tables of the set the answers say nothing about: a part of the set is not the set.
+    unanswered: list[str] = field(default_factory=list)
 
     @property
     def stored(self) -> list[Judged]:
@@ -88,7 +92,8 @@ class Result:
 
     @property
     def passed(self) -> bool:
-        return self.precision is not None and self.precision >= TARGET and not self.unreadable
+        complete = not self.unreadable and not self.unanswered
+        return self.precision is not None and self.precision >= TARGET and complete
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -100,6 +105,7 @@ class Result:
             "caught": self.caught,
             "entries": len(self.entries),
             "unreadable": self.unreadable,
+            "unanswered": self.unanswered,
             "passed": self.passed,
             "judged": [asdict(e) for e in self.entries],
         }
@@ -147,7 +153,7 @@ def context_of(twins: Twins, table: str) -> dict[str, Any]:
             semantic_type=c.profile.semantic_type,
             role=c.profile.role.value,
         )
-        for c in asset.columns
+        for c in sorted(asset.columns, key=lambda c: (c.profile.position, c.profile.name))
     ]
     measures = {c.profile.name: measures_of(c.profile.model_dump(mode="json")) for c in asset.columns}
     occurrences = [
@@ -155,8 +161,11 @@ def context_of(twins: Twins, table: str) -> dict[str, Any]:
             column_name=f.column,
             evidence={"examples": [e.model_dump(mode="json") for e in f.examples]},
         )
-        for f in twins.report.findings
-        if f.asset == asset.ref.label
+        # In the order the route reads a table's occurrences: by column, table-level last.
+        for f in sorted(
+            (f for f in twins.report.findings if f.asset == asset.ref.label),
+            key=lambda f: (f.column is None, f.column or "", f.check_type),
+        )
     ]
     return llm.asset_context(
         connection=SimpleNamespace(name="evaluation", kind="duckdb"),  # type: ignore[arg-type]
@@ -235,9 +244,17 @@ def _failed_by_id(source: Path, saved: Mapping[str, list[Any]]) -> dict[str, int
 
 
 def judge(twins: Twins, answers: Mapping[str, str], *, model: str = "recorded") -> Result:
-    """Judge one model's answers, by table name. A table without an answer is skipped; an
-    answer that is not JSON of proposals is listed as unreadable (the route's 422)."""
-    result = Result(model=model)
+    """Judge one model's answers, by table name. A table without an answer is listed as
+    unanswered; an answer that is not JSON of proposals as unreadable (the route's 422).
+    `ValueError` for an answer to a table the set does not have (a misspelt name would
+    otherwise be judged as no answer at all)."""
+    known = tables(twins)
+    unknown = sorted(set(answers) - set(known))
+    if unknown:
+        raise ValueError(
+            f"the set has no table {', '.join(unknown)[:200]}; its tables are {', '.join(known)}"
+        )
+    result = Result(model=model, unanswered=[t for t in known if t not in answers])
     pending: list[tuple[str, int, proposals.Draft, Any]] = []
     saved: dict[str, list[Any]] = {}
     clean_refs = {p.stem for p in twins.clean.glob("*.csv")}
@@ -291,7 +308,7 @@ def judge(twins: Twins, answers: Mapping[str, str], *, model: str = "recorded") 
 
 def recorded_answers() -> tuple[str, dict[str, str]]:
     """The recorded answers shipped with Sahifa: who answered, and the answer per table."""
-    text = resources.files("sahifa.evals").joinpath("data", RECORDED).read_text(encoding="utf-8")
+    text = resources.files("sahifa.evals").joinpath("recorded", RECORDED).read_text(encoding="utf-8")
     return _answers(json.loads(text))
 
 
@@ -305,14 +322,13 @@ def _answers(payload: Any) -> tuple[str, dict[str, str]]:
     return str(payload.get("model") or "recorded"), answers
 
 
-async def ask(twins: Twins, settings: Settings) -> dict[str, str]:
-    """Ask the configured gateway for proposals, one request per table of the set. The calls
-    are the operator's own: they are in no workspace's ledger and count against no budget."""
-    answers: dict[str, str] = {}
+async def ask(twins: Twins, settings: Settings, answers: dict[str, str]) -> None:
+    """Ask the configured gateway for proposals, one request per table of the set, into
+    `answers` (so that what was answered before a failure is not lost). The calls are the
+    operator's own: they are in no workspace's ledger and count against no budget."""
     for table in tables(twins):
         done = await llm.post_completion(settings, messages_of(twins, table))
         answers[table] = done.text
-    return answers
 
 
 def render(result: Result) -> str:
@@ -330,6 +346,7 @@ def render(result: Result) -> str:
         verdict = e.verdict + (" (caught a fault)" if e.caught else "")
         lines.append(f"| {e.table} | {e.column or ''} | {e.type or ''} | {verdict} | {failing} |")
     lines += [f"Unreadable answer for {table}." for table in result.unreadable]
+    lines += [f"No answer for {table}." for table in result.unanswered]
     return "\n".join(lines)
 
 
@@ -352,33 +369,56 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--record needs --live")
     if args.live and args.answers:
         parser.error("--live and --answers are two sources of answers; give one")
+    settings: Settings | None = None
+    if args.live:
+        try:
+            settings = Settings()
+        except ValidationError as e:
+            # Field names only: a rejected value can be a URL with a password in it.
+            fields = sorted({".".join(str(part) for part in error["loc"]) for error in e.errors()})
+            _say(f"the settings are not valid: {', '.join(fields)}", error=True)
+            return 2
+        if not settings.llm_configured:
+            _say(llm.NOT_CONFIGURED, error=True)
+            return 2
+        if args.record:
+            try:
+                args.record.touch()
+            except OSError as e:
+                _say(f"cannot write {args.record}: {e.strerror or e}", error=True)
+                return 2
     with tempfile.TemporaryDirectory(prefix="sahifa-eval-") as directory:
         twins = write_twins(Path(directory))
-        if args.live:
-            settings = Settings()
-            if not settings.llm_configured:
-                _say(llm.NOT_CONFIGURED, error=True)
-                return 2
+        answers: dict[str, str] = {}
+        if settings is not None:
             model = str(settings.llm_model)
+            failure: llm.LlmError | None = None
             try:
-                answers = asyncio.run(ask(twins, settings))
+                asyncio.run(ask(twins, settings, answers))
             except llm.LlmError as e:
-                _say(f"the gateway could not be asked: {e}", error=True)
-                return 2
+                failure = e
             if args.record:
+                # Also after a failure: the answers so far were paid for.
                 args.record.write_text(
                     json.dumps({"model": model, "answers": answers}, indent=2, ensure_ascii=False) + "\n",
                     encoding="utf-8",
                 )
+            if failure is not None:
+                _say(f"the gateway could not be asked: {failure}", error=True)
+                return 2
         elif args.answers:
             try:
                 model, answers = _answers(json.loads(args.answers.read_text(encoding="utf-8")))
-            except (OSError, ValueError) as e:
-                _say(f"cannot read {args.answers}: {e}", error=True)
+            except (OSError, ValueError, RecursionError) as e:
+                _say(f"cannot read {args.answers}: {type(e).__name__}: {str(e)[:200]}", error=True)
                 return 2
         else:
             model, answers = recorded_answers()
-        result = judge(twins, answers, model=model)
+        try:
+            result = judge(twins, answers, model=model)
+        except ValueError as e:
+            _say(str(e), error=True)
+            return 2
     _say(json.dumps(result.as_dict(), indent=2) if args.json else render(result))
     return 0 if result.passed else 1
 

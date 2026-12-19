@@ -1,0 +1,305 @@
+{
+ "model": "authored for the evaluation set (no model was asked)",
+ "note": "Answers in the shapes models give, with the mistakes they make: a column the table lacks, a type that is not proposable, a regular expression where a shape is asked, value checks on personal columns, a closed list that is too short, a uniqueness that does not hold, and rules the table already has. They pin the pipeline (validation, the personal-data rule, deduplication, the judge). How good a model is, is measured with --live.",
+ "answers": {
+  "products": {
+   "proposals": [
+    {
+     "column": "sku",
+     "type": "sah.unique",
+     "severity": "high",
+     "reasoning": "A SKU identifies one product, so no two rows should share it."
+    },
+    {
+     "column": "sku",
+     "type": "sah.pattern",
+     "params": {
+      "patterns": [
+       "AAA-99999"
+      ]
+     },
+     "severity": null,
+     "reasoning": "The masked examples all read as three letters, a hyphen and five digits."
+    },
+    {
+     "column": "sku",
+     "type": "sah.length",
+     "params": {
+      "min": 9,
+      "max": 9
+     },
+     "severity": null,
+     "reasoning": "Every SKU has the same length of nine characters."
+    },
+    {
+     "column": "category",
+     "type": "sah.accepted_values",
+     "params": {
+      "values": [
+       "books",
+       "electronics",
+       "toys"
+      ]
+     },
+     "severity": null,
+     "reasoning": "A product category is a short closed list."
+    },
+    {
+     "column": "price",
+     "type": "sah.range",
+     "params": {
+      "min": 0,
+      "max": 10000
+     },
+     "severity": null,
+     "reasoning": "A price is positive and a shop of this kind sells nothing above ten thousand."
+    },
+    {
+     "column": "currency",
+     "type": "sah.length",
+     "params": {
+      "min": 3,
+      "max": 3
+     },
+     "severity": null,
+     "reasoning": "ISO 4217 currency codes have three letters."
+    },
+    {
+     "column": "currency",
+     "type": "sah.accepted_values",
+     "params": {
+      "values": [
+       "EUR",
+       "USD",
+       "CHF",
+       "GBP"
+      ]
+     },
+     "severity": null,
+     "reasoning": "The semantic type is an ISO currency; a European shop bills in a handful of them."
+    },
+    {
+     "column": "title",
+     "type": "sah.unique",
+     "severity": null,
+     "reasoning": "Two products with the same title would be the same product listed twice."
+    },
+    {
+     "column": "title",
+     "type": "sah.pattern",
+     "params": {
+      "patterns": [
+       "^Product \\d+$"
+      ]
+     },
+     "severity": null,
+     "reasoning": "Titles read as the word Product and a number."
+    },
+    {
+     "column": "id",
+     "type": "sah.range",
+     "params": {
+      "min": 1,
+      "max": 1000000000
+     },
+     "severity": null,
+     "reasoning": "A surrogate key counts up from one."
+    },
+    {
+     "column": "stock",
+     "type": "sah.range",
+     "params": {
+      "min": 0,
+      "max": 1000000
+     },
+     "severity": null,
+     "reasoning": "Stock cannot be negative."
+    },
+    {
+     "column": "price",
+     "type": "sah.custom_sql",
+     "params": {
+      "sql": "price < cost"
+     },
+     "severity": null,
+     "reasoning": "A price must not be below the cost."
+    }
+   ]
+  },
+  "customers": {
+   "proposals": [
+    {
+     "column": "email",
+     "type": "sah.unique",
+     "severity": "high",
+     "reasoning": "One account per email address."
+    },
+    {
+     "column": "iban",
+     "type": "sah.unique",
+     "severity": null,
+     "reasoning": "An IBAN names one bank account; two customers sharing one is a duplicate or a typing error."
+    },
+    {
+     "column": "phone",
+     "type": "sah.unique",
+     "severity": null,
+     "reasoning": "The distinct share of phone is 1.0: every customer has their own number."
+    },
+    {
+     "column": "email",
+     "type": "sah.pattern",
+     "params": {
+      "patterns": [
+       "A{5+}@A{5+}.AAA"
+      ]
+     },
+     "severity": null,
+     "reasoning": "An email address has a local part, an at sign and a domain."
+    },
+    {
+     "column": "iban",
+     "type": "sah.accepted_values",
+     "params": {
+      "values": [
+       "DE"
+      ]
+     },
+     "severity": null,
+     "reasoning": "Only German accounts appear in the examples."
+    },
+    {
+     "column": "name",
+     "type": "sah.unique",
+     "severity": null,
+     "reasoning": "A name identifies a customer."
+    },
+    {
+     "column": "name",
+     "type": "sah.length",
+     "params": {
+      "min": 2,
+      "max": 100
+     },
+     "severity": null,
+     "reasoning": "A full name has between two and a hundred characters."
+    },
+    {
+     "column": "id",
+     "type": "sah.range",
+     "params": {
+      "min": 1,
+      "max": 1000000000
+     },
+     "severity": null,
+     "reasoning": "A surrogate key counts up from one."
+    },
+    {
+     "column": "phone",
+     "type": "sah.pattern",
+     "params": {
+      "patterns": [
+       "+99 99 9999999"
+      ]
+     },
+     "severity": null,
+     "reasoning": "Phone numbers are in E.164 form."
+    }
+   ]
+  },
+  "orders": [
+   {
+    "column": "customer_id",
+    "type": "sah.range",
+    "params": {
+     "min": 1,
+     "max": 1000000000
+    },
+    "severity": null,
+    "reasoning": "A reference to a surrogate key is a positive whole number."
+   },
+   {
+    "column": "product_id",
+    "type": "sah.range",
+    "params": {
+     "min": 1,
+     "max": 1000000
+    },
+    "severity": null,
+    "reasoning": "A reference to a surrogate key is a positive whole number."
+   },
+   {
+    "column": "id",
+    "type": "sah.range",
+    "params": {
+     "min": 1,
+     "max": 1000000000
+    },
+    "severity": null,
+    "reasoning": "A surrogate key counts up from one."
+   },
+   {
+    "column": "quantity",
+    "type": "sah.length",
+    "params": {
+     "min": 1,
+     "max": 3
+    },
+    "severity": null,
+    "reasoning": "A quantity has at most three digits."
+   },
+   {
+    "column": "status",
+    "type": "sah.accepted_values",
+    "params": {
+     "values": [
+      "paid",
+      "shipped",
+      "delivered",
+      "cancelled"
+     ]
+    },
+    "severity": null,
+    "reasoning": "An order status is a short closed list."
+   },
+   {
+    "column": "amount",
+    "type": "sah.range",
+    "params": {
+     "min": 0,
+     "max": 100000
+    },
+    "severity": null,
+    "reasoning": "An order amount is positive."
+   }
+  ],
+  "invoices": "```json\n{\n \"proposals\": [\n  {\n   \"column\": \"vat_id\",\n   \"type\": \"sah.unique\",\n   \"severity\": null,\n   \"reasoning\": \"Each invoice in the examples carries its own VAT ID.\"\n  },\n  {\n   \"column\": \"order_id\",\n   \"type\": \"sah.unique\",\n   \"severity\": \"high\",\n   \"reasoning\": \"One invoice per order: the distinct share of order_id is 1.0.\"\n  },\n  {\n   \"column\": \"id\",\n   \"type\": \"sah.range\",\n   \"params\": {\n    \"min\": 1,\n    \"max\": 1000000000\n   },\n   \"severity\": null,\n   \"reasoning\": \"A surrogate key counts up from one.\"\n  },\n  {\n   \"column\": \"vat_id\",\n   \"type\": \"sah.pattern\",\n   \"params\": {\n    \"patterns\": [\n     \"AA999999999\"\n    ]\n   },\n   \"severity\": null,\n   \"reasoning\": \"A German VAT ID is DE and nine digits.\"\n  },\n  {\n   \"column\": \"total\",\n   \"type\": \"sah.range\",\n   \"params\": {\n    \"min\": 0,\n    \"max\": 100000\n   },\n   \"severity\": null,\n   \"reasoning\": \"An invoice total is positive.\"\n  }\n ]\n}\n```",
+  "events": {
+   "proposals": [
+    {
+     "column": "id",
+     "type": "sah.range",
+     "params": {
+      "min": 1,
+      "max": 1000000000
+     },
+     "severity": null,
+     "reasoning": "A surrogate key counts up from one."
+    },
+    {
+     "column": "kind",
+     "type": "sah.accepted_values",
+     "params": {
+      "values": [
+       "view",
+       "cart",
+       "checkout"
+      ]
+     },
+     "severity": null,
+     "reasoning": "An event kind is a short closed list."
+    }
+   ]
+  }
+ }
+}

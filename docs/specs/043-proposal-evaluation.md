@@ -50,11 +50,12 @@ scan or that came earlier in the answer. Every draft that would be stored is run
 ### The target
 
 `TARGET = 0.8`: four of five stored proposals can be approved as they are. A result passes
-when its precision is at least the target and no answer was unreadable.
+when its precision is at least the target, every table of the set was answered and no
+answer was unreadable.
 
 ### Recorded answers
 
-`api/src/sahifa/evals/data/proposal_answers.json`: `{"model", "note", "answers": {table:
+`api/src/sahifa/evals/recorded/proposal_answers.json`: `{"model", "note", "answers": {table:
 answer}}`, an answer being the text a model returned or the JSON it stands for. The shipped
 file was **written for the set, not captured from a model**: answers in the shapes models
 give, with the mistakes they make (a column the table lacks, a type that is not proposable, a
@@ -88,8 +89,14 @@ fence, a bare array). It pins the pipeline. How good a model is, is what `--live
    profile with masked examples of a synthetic table. Its requests are the operator's own:
    they are in no workspace's ledger and count against no workspace's budget. The key is
    only the `Authorization` header; neither prompt nor answer is logged.
-5. A table missing from the answers is not asked about and not judged.
-6. `services/proposals.personal_columns` is the one place that says which columns of a table
+5. A table of the set without an answer is listed as unanswered and the result does not
+   pass: a part of the set is not the set. An answer for a table the set does not have (a
+   misspelt name) stops the command with exit code 2.
+6. `--live --record` writes the answers it got even when a later table fails (they were
+   paid for) and checks before the first request that the file can be written. Settings
+   that do not validate are reported by field name only: a rejected value can be a URL with
+   a password in it.
+7. `services/proposals.personal_columns` is the one place that says which columns of a table
    are personal for a proposal; the route and the judge both use it.
 
 ## Acceptance criteria
@@ -116,7 +123,8 @@ fence, a bare array). It pins the pipeline. How good a model is, is what `--live
 `test_nothing_stored_is_no_precision_and_an_unreadable_answer_fails`,
 `test_the_prompt_is_the_routes_prompt_and_holds_no_raw_personal_value`,
 `test_the_command_judges_the_recorded_set`,
-`test_live_asks_the_gateway_once_per_table_and_records_the_answers`.
+`test_live_asks_the_gateway_once_per_table_and_records_the_answers`,
+`test_the_recorded_answers_ship_with_the_package`.
 
 ## Out of scope
 

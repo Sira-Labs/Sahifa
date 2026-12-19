@@ -63,7 +63,7 @@ def test_a_stored_proposal_is_judged_by_the_clean_data(twins: Twins) -> None:
         {
             "products": answer(
                 entry("sku", "sah.unique"),
-                entry("category", "sah.unique"),  # five categories for forty products
+                entry("category", "sah.unique"),  # five categories for twenty products
                 entry("price", "sah.range", {"min": 0, "max": 1}),  # no price is that low
                 entry("title", "sah.future_dates"),  # a date check on text cannot run
             )
@@ -84,7 +84,9 @@ def test_a_correct_proposal_that_finds_a_planted_fault_is_counted_as_a_catch(twi
     result = judge(twins, {"customers": answer(entry("email", "sah.unique"))})
     (only,) = result.entries
     assert (only.verdict, only.clean_failed, only.caught) == ("correct", 0, True)
-    assert result.precision == 1.0 and result.caught == 1 and result.passed
+    assert result.precision == 1.0 and result.caught == 1
+    # One table of five is not the set: the number stands, the result does not pass.
+    assert result.unanswered == ["events", "invoices", "orders", "products"] and not result.passed
 
 
 def test_nothing_stored_is_no_precision_and_an_unreadable_answer_fails(twins: Twins) -> None:
@@ -94,6 +96,8 @@ def test_nothing_stored_is_no_precision_and_an_unreadable_answer_fails(twins: Tw
     unreadable = judge(twins, {"products": "I would propose a uniqueness rule on sku.", "orders": "[]"})
     assert unreadable.unreadable == ["products"] and not unreadable.passed
     assert judge(twins, {}).precision is None
+    with pytest.raises(ValueError, match="the set has no table prodcts"):
+        judge(twins, {"prodcts": "[]"})
     # More than the route stores, a duplicate in the answer and an entry that is no object.
     many = answer(
         *[entry("sku", "sah.unique")] * 2, "text", *[entry("id", "sah.range", {"min": 1, "max": 9e9})] * 20
@@ -132,8 +136,18 @@ def test_the_command_judges_the_recorded_set(capsys: pytest.CaptureFixture[str],
     printed = json.loads(capsys.readouterr().out)
     assert (printed["model"], printed["precision"], printed["passed"]) == ("careless", 0.0, False)
 
+    assert printed["unanswered"] == ["customers", "events", "invoices", "orders"]
+
     assert main(["--answers", str(tmp_path / "missing.json")]) == 2
     assert "cannot read" in capsys.readouterr().err
+    nested = tmp_path / "nested.json"
+    nested.write_text("[" * 100_000)
+    assert main(["--answers", str(nested)]) == 2
+    assert "cannot read" in capsys.readouterr().err
+    misspelt = tmp_path / "misspelt.json"
+    misspelt.write_text(json.dumps({"answers": {"prodcts": "[]"}}))
+    assert main(["--answers", str(misspelt)]) == 2
+    assert "the set has no table prodcts" in capsys.readouterr().err
     for wrong in (["--record", str(tmp_path / "x.json")], ["--live", "--answers", str(bad)]):
         with pytest.raises(SystemExit):
             main(wrong)
@@ -143,6 +157,7 @@ def test_the_command_judges_the_recorded_set(capsys: pytest.CaptureFixture[str],
 def test_live_asks_the_gateway_once_per_table_and_records_the_answers(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
+    monkeypatch.chdir(tmp_path)  # no `.env` of a developer's checkout is read
     for name in ("SAHIFA_LLM_BASE_URL", "SAHIFA_LLM_MODEL", "SAHIFA_LLM_API_KEY"):
         monkeypatch.delenv(name, raising=False)
     assert main(["--live"]) == 2
@@ -151,11 +166,14 @@ def test_live_asks_the_gateway_once_per_table_and_records_the_answers(
     monkeypatch.setenv("SAHIFA_LLM_BASE_URL", "https://llm.example.test/v1")
     monkeypatch.setenv("SAHIFA_LLM_MODEL", "eval-model")
     asked: list[str] = []
+    broken = [""]
 
     async def fake(settings: Any, messages: list[dict[str, str]], **_: Any) -> Completion:
         table = json.loads(messages[1]["content"].split("Table profile (JSON):\n", 1)[1])["asset"]["name"]
         asked.append(table)
         text = answer(entry("sku", "sah.unique")) if table == "products" else '{"proposals": []}'
+        if table == broken[0]:
+            raise llm.LlmCallError("the endpoint answered HTTP 500")
         return Completion(text=text, tokens_in=10, tokens_out=5)
 
     monkeypatch.setattr(llm, "post_completion", fake)
@@ -169,9 +187,35 @@ def test_live_asks_the_gateway_once_per_table_and_records_the_answers(
     assert main(["--answers", str(kept)]) == 0
     capsys.readouterr()
 
-    async def down(*_: Any, **__: Any) -> Completion:
-        raise llm.LlmCallError("the endpoint could not be reached")
+    # A failure part of the way: what was answered before it is kept, nothing is judged.
+    broken[0] = "invoices"
+    partial = tmp_path / "partial.json"
+    assert main(["--live", "--record", str(partial)]) == 2
+    assert "could not be asked: the endpoint answered HTTP 500" in capsys.readouterr().err
+    assert sorted(json.loads(partial.read_text())["answers"]) == ["customers", "events"]
+    assert main(["--live", "--record", str(tmp_path / "no" / "such" / "folder.json")]) == 2
+    assert "cannot write" in capsys.readouterr().err
 
-    monkeypatch.setattr(llm, "post_completion", down)
+    # Settings that do not validate: the field is named, its value (a password) is not.
+    monkeypatch.setenv("SAHIFA_LLM_BASE_URL", "https://user:hunter2@llm.example.test/v1")
     assert main(["--live"]) == 2
-    assert "could not be asked" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "llm_base_url" in err and "hunter2" not in err
+
+
+def test_the_recorded_answers_ship_with_the_package() -> None:
+    """Tracked by git and inside the package: a folder named `data` is ignored here."""
+    import subprocess
+    from importlib import resources
+
+    found = resources.files("sahifa.evals").joinpath("recorded", evaluation.RECORDED)
+    assert found.is_file()
+    root = Path(__file__).resolve().parents[2]
+    if (root / ".git").exists():
+        tracked = subprocess.run(
+            ["git", "ls-files", "--error-unmatch", "api/src/sahifa/evals/recorded/proposal_answers.json"],
+            cwd=root,
+            capture_output=True,
+            check=False,
+        )
+        assert tracked.returncode == 0, "the recorded answers are not committed"
