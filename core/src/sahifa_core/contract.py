@@ -765,6 +765,17 @@ def import_contract(
             or not COLUMNS_NEEDED[check_type](len(several))
         ):
             return f"{check_type} is a table rule that names its columns, each once"
+        if check_type == "sah.functional_dependency" and isinstance(params, dict):
+            # The names a dependency reads are its determinant and its dependent: the personal
+            # column check below must see those, not whatever `columns` happens to list.
+            det, dep = params.get("determinant"), params.get("dependent")
+            if (
+                not isinstance(det, list)
+                or not all(isinstance(c, str) for c in det)
+                or not isinstance(dep, str)
+                or several != [*det, dep]
+            ):
+                return "its columns are not the determinant columns followed by the dependent"
         named = [column] if column is not None else several
         if any(c not in known for c in named):
             return "a column the table does not have"

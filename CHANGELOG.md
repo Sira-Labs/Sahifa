@@ -13,7 +13,9 @@ All notable changes to this project are documented here. The format follows
   the strongest five per table as baselines (`sah.functional_dependency`). A proposal does not
   score; once locked, every scan reports the rows that do not carry their determinant group's
   most frequent dependent value, with the differing pairs as examples. Personal columns are
-  never searched. The shop's customers carry a planted `city → country` dependency.
+  never searched. A contract imports a dependency only when its `columns` are exactly the
+  determinant columns followed by the dependent; ties keep the lexicographically first
+  dependent value in text order. The shop's customers carry a planted `city → country` dependency.
 - **Rule proposals from a table's profile** (spec 040). An editor asks Sahifa for rules on a
   table with `POST /api/assets/{id}/proposals`; the model sees only the sanitized profile of
   the LLM gateway (never a raw value) and answers JSON of proposed checks. Sahifa validates

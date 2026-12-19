@@ -1224,40 +1224,58 @@ class FunctionalDependency(Check):
 
     def k_query(self, spec: CheckSpec, ctx: Context) -> str:
         det, dep = self.parts(spec)
-        det_cols = ", ".join(ctx.d.ident(c) for c in det)
-        dep_col = ctx.d.ident(dep)
+        # Every column is projected under an internal alias that no source column can have
+        # as a name: a dependent called `total` or `cnt` must not meet the computed columns.
+        det_as = self._aliases(det, ctx)
+        det_keys = ", ".join(ctx.d.ident(c) for c in det)
+        dep_key = ctx.d.ident(dep)
         grouped = (
-            f"SELECT {det_cols}, {dep_col}, count(*) AS cnt, "
-            f"sum(count(*)) OVER (PARTITION BY {det_cols}) AS total "
+            f"SELECT {det_as}, {dep_key} AS fd_v, count(*) AS fd_cnt, "
+            f"sum(count(*)) OVER (PARTITION BY {det_keys}) AS fd_total "
             f"FROM {ctx.rel.ref} AS s WHERE ({self.domain(spec, ctx)}) "
-            f"GROUP BY {det_cols}, {dep_col}"
+            f"GROUP BY {det_keys}, {dep_key}"
         )
         ranked = (
-            f"SELECT total, cnt, row_number() OVER "
-            f"(PARTITION BY {det_cols} ORDER BY cnt DESC, {dep_col} ASC) AS rn "
+            f"SELECT fd_total, fd_cnt, row_number() OVER "
+            f"(PARTITION BY {self._det_aliases(len(det))} ORDER BY fd_cnt DESC, "
+            f"{ctx.d.as_text('fd_v')} ASC) AS rn "
             f"FROM ({grouped}) AS a"
         )
-        return ctx.rel.query(f"SELECT coalesce(sum(total - cnt), 0) FROM ({ranked}) AS b WHERE rn = 1")
+        return ctx.rel.query(f"SELECT coalesce(sum(fd_total - fd_cnt), 0) FROM ({ranked}) AS b WHERE rn = 1")
 
     def examples_sql(self, spec: CheckSpec, ctx: Context) -> str | None:
         det, dep = self.parts(spec)
         if not det or not dep:
             return None
-        det_cols = ", ".join(ctx.d.ident(c) for c in det)
-        dep_col = ctx.d.ident(dep)
+        det_as = self._aliases(det, ctx)
+        det_keys = ", ".join(ctx.d.ident(c) for c in det)
+        dep_key = ctx.d.ident(dep)
         det_text = " || ' → ' || ".join(ctx.d.as_text(ctx.q(c)) for c in det)
         value = f"{det_text} || ' → ' || {ctx.d.as_text(ctx.q(dep))}"
         grouped = (
-            f"SELECT {det_cols}, {dep_col}, {value} AS v, count(*) AS cnt "
+            f"SELECT {det_as}, {dep_key} AS fd_v, {value} AS fd_label, "
+            f"{ctx.d.as_text(ctx.q(dep))} AS fd_vt, count(*) AS fd_cnt "
             f"FROM {ctx.rel.ref} AS s WHERE ({self.domain(spec, ctx)}) "
-            f"GROUP BY {det_cols}, {dep_col}"
+            f"GROUP BY {det_keys}, {dep_key}"
         )
         ranked = (
-            f"SELECT v, cnt, row_number() OVER "
-            f"(PARTITION BY {det_cols} ORDER BY cnt DESC, {dep_col} ASC) AS rn "
+            f"SELECT fd_label, fd_cnt, row_number() OVER "
+            f"(PARTITION BY {self._det_aliases(len(det))} ORDER BY fd_cnt DESC, fd_vt ASC) AS rn "
             f"FROM ({grouped}) AS a"
         )
-        return ctx.rel.query(f"SELECT v, cnt FROM ({ranked}) AS b WHERE rn > 1 ORDER BY cnt DESC, v LIMIT 5")
+        return ctx.rel.query(
+            f"SELECT fd_label AS v, fd_cnt AS cnt FROM ({ranked}) AS b WHERE rn > 1 "
+            f"ORDER BY fd_cnt DESC, fd_label LIMIT 5"
+        )
+
+    @staticmethod
+    def _aliases(det: list[str], ctx: Context) -> str:
+        """The determinant columns projected under `fd_d0`, `fd_d1`, ... (comma-separated)."""
+        return ", ".join(f"{ctx.d.ident(c)} AS fd_d{i}" for i, c in enumerate(det))
+
+    @staticmethod
+    def _det_aliases(n: int) -> str:
+        return ", ".join(f"fd_d{i}" for i in range(n))
 
     def summary(self, spec: CheckSpec, n: int, k: int) -> str:
         arrow = self.arrow(spec)

@@ -244,6 +244,42 @@ def test_a_table_proposes_at_most_five_dependencies(tmp_path: Path) -> None:
     assert all(r.spec.status == CheckStatus.PROPOSED for r in found)
 
 
+def test_a_column_named_like_an_internal_alias_is_measured_correctly(tmp_path: Path) -> None:
+    """A dependent called `total` or `cnt` meets no computed column: the count stays exact."""
+    lines = ["total,cnt,v"]
+    for i in range(90):
+        lines.append(f"g{i % 3},c{i % 3},v{i % 2}")
+    lines.append("g0,cx,v0")
+    (tmp_path / "aliases.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    first = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    second = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW), saved=locked(first))
+    finding = next(f for f in second.findings if f.check_type == FD and f.column == "total, cnt")
+    assert finding.evaluated == 91 and finding.failed == 1
+    values = [e.value or "" for e in finding.examples]
+    assert "g0 → cx" in values, values
+
+
+def test_a_tie_keeps_the_lexicographically_first_dependent_value(tmp_path: Path) -> None:
+    """Equal counts of 2 and 10: the text order puts "10" first, so "2" is the breaking row."""
+    lines = ["grp,val"]
+    for g in range(40):
+        lines.extend([f"g{g},10"] * 20)
+    lines.extend(["tie,2", "tie,10"])
+    (tmp_path / "ties.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    first = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    assert any(
+        r.spec.params.get("determinant") == ["grp"] and r.spec.params.get("dependent") == "val"
+        for a in first.assets
+        for r in a.checks
+    )
+    second = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW), saved=locked(first))
+    finding = next(f for f in second.findings if f.check_type == FD)
+    values = [e.value or "" for e in finding.examples]
+    assert finding.failed == 1
+    assert any(v.endswith("→ 2") for v in values), values
+    assert not any(v.endswith("→ 10") for v in values), values
+
+
 def test_the_check_is_not_in_the_accuracy_benchmark() -> None:
     check = BY_TYPE[FD]
     assert not check.generated and check.kind == "baseline" and check.own_query

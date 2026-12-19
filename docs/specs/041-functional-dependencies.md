@@ -22,12 +22,17 @@ Nothing outside the existing scan report: check `sah.functional_dependency`, dim
 `R3`.
 
 - Spec id: `sah.functional_dependency:<asset label>:<det,dep>`.
-- `columns`: the determinant columns followed by the dependent column.
+- `columns`: the determinant columns followed by the dependent column. A contract imports a
+  dependency only when its `columns` are exactly the determinant columns followed by the
+  dependent, in that order; the unknown-column and personal-column rules of spec 033 then
+  apply to those names, never to a different list the rule may carry.
 - `params`: `{"determinant": ["city"], "dependent": "country", "confidence": 0.99}` (rounded
   to four places, measured on the search sample).
 - The scan's first evaluation of a proposal carries the exact `evaluated` (rows that carry the
-  dependency: no null in any of its columns) and `failed` (rows in a determinant group with
-  more than one non-null dependent value). A proposed check does not score.
+  dependency: no null in any of its columns) and `failed` (rows whose non-null dependent value
+  is not the most frequent dependent value of their determinant group; ties keep the
+  lexicographically first value, in the evaluation as in the search). A proposed check does
+  not score.
 - One table proposes at most five dependencies, strongest first.
 
 ## Behaviour

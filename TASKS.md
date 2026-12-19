@@ -872,6 +872,15 @@ databases and files, and get in by invitation link; staging serves demos.
         table rules naming their columns (2 or 3, so a locked dependency round-trips through
         export and import), and importing one naming a personal column is refused (the
         contract test of the API kept green).
+      - Review follow-ups (CodeRabbit, head 6a5f4e3): the counting and example queries project
+        every source column under an internal alias (`fd_d0`, `fd_d1`, `fd_v`, `fd_cnt`,
+        `fd_total`, `fd_label`, `fd_vt`), so a dependency on a column named `total`, `cnt` or
+        `v` can no longer meet a computed column; the tie-break orders the dependent's text
+        form, so equal counts of 2 and 10 keep "10" (lexicographic) as the majority value in
+        the examples as in the search; a contract imports a dependency only when its `columns`
+        are exactly the determinant columns followed by the dependent (a different list could
+        hide a personal column behind the personal-column check); the spec's `failed`
+        definition now states the majority-value rule.
 
 ## Maintenance (nightly runs)
 
