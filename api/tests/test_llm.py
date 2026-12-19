@@ -149,13 +149,6 @@ async def test_status_budget_and_audit(configured: tuple[AsyncClient, Fake], own
     assert (await client.put(f"{base}/budget", json={})).status_code == 422
     set2 = await client.put(f"{base}/budget", json={"monthly_tokens": 4343})
     assert set2.json()["monthly_tokens"] == 4343
-    # The schema's upper bound is a trillion tokens; the column (bigint) stores it.
-    large = await client.put(f"{base}/budget", json={"monthly_tokens": 10**12})
-    assert large.status_code == 200, large.text
-    assert large.json()["monthly_tokens"] == 10**12
-    assert (await client.get(base)).json()["monthly_tokens"] == 10**12
-    set3 = await client.put(f"{base}/budget", json={"monthly_tokens": 4343})
-    assert set3.json()["monthly_tokens"] == 4343
 
     entries = sql(
         owner,
@@ -165,6 +158,22 @@ async def test_status_budget_and_audit(configured: tuple[AsyncClient, Fake], own
     )
     assert [b["monthly_tokens"] for b, _ in entries[-2:]] == [0, 4242]
     assert [a["monthly_tokens"] for _, a in entries[-2:]] == [4242, 4343]
+
+    # The schema's upper bound is a trillion tokens; the column (bigint) stores it.
+    large = await client.put(f"{base}/budget", json={"monthly_tokens": 10**12})
+    assert large.status_code == 200, large.text
+    assert large.json()["monthly_tokens"] == 10**12
+    assert (await client.get(base)).json()["monthly_tokens"] == 10**12
+    set3 = await client.put(f"{base}/budget", json={"monthly_tokens": 4343})
+    assert set3.json()["monthly_tokens"] == 4343
+    later = sql(
+        owner,
+        "SELECT before, after FROM audit_events WHERE workspace_id = :w AND action = 'llm_budget.updated'"
+        " ORDER BY at",
+        w=ws,
+    )
+    assert [b["monthly_tokens"] for b, _ in later[-2:]] == [4343, 10**12]
+    assert [a["monthly_tokens"] for _, a in later[-2:]] == [10**12, 4343]
 
     listed = await client.get(f"{base}/requests")
     assert listed.status_code == 200 and listed.json() == {"items": []}
@@ -359,15 +368,22 @@ async def test_describe_sends_only_the_profile_and_no_raw_value(
     assert missing.status_code == 404
 
     # An asset of another workspace is 404 through this workspace's route too: the caller is
-    # admin of A and only viewer in B, and the session sees both workspaces' rows.
+    # admin of A and only viewer in B, and the session sees both workspaces' rows. The budget
+    # is written directly: a PUT through the route would audit, and audit rows block the
+    # workspace's deletion (append-only).
     other = make_workspace(owner)
+    sql(
+        owner,
+        "INSERT INTO llm_budgets (workspace_id, monthly_tokens, updated_by) VALUES (:w, 1000, 'test')",
+        w=other,
+    )
     try:
-        await client.put(f"{_base(other)}/budget", json={"monthly_tokens": 1000})
         crossed = await client.post(f"{_base(other)}/describe", json={"asset_id": aid})
         assert crossed.status_code == 404
         assert len(fake.calls) == 1
         assert (await client.get(f"{_base(other)}/requests")).json()["items"] == []
     finally:
+        sql(owner, "DELETE FROM llm_budgets WHERE workspace_id = :w", w=other)
         sql(owner, "DELETE FROM workspaces WHERE id = :w", w=other)
 
 
