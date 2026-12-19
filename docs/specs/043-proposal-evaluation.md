@@ -1,4 +1,4 @@
-# Spec 042 — Evaluation set and precision target for rule proposals
+# Spec 043 — Evaluation set and precision target for rule proposals
 
 Sprint 9, story S9-3. Depends on: 040 (rule proposals), 039 (LLM gateway), 033 (how a scan
 treats a saved check that cannot run). Packages: `api/` (`sahifa.evals`, one helper in

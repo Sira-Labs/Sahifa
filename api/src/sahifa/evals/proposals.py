@@ -1,4 +1,4 @@
-"""How precise are rule proposals? The evaluation set and its judge (spec 042, S9-3).
+"""How precise are rule proposals? The evaluation set and its judge (spec 043, S9-3).
 
 A proposal is judged by the data, not by a label someone wrote: the evaluation set is the
 synthetic shop in two twins, one clean and one with planted faults. The model is shown the

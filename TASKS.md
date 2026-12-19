@@ -840,7 +840,7 @@ databases and files, and get in by invitation link; staging serves demos.
         role is checked again on the locked asset's workspace after the gateway call, so a
         table moved to another workspace meanwhile is refused and nothing is stored.
 
-- [x] **S9-3 Evaluation set and precision target for proposals** — `docs/specs/042-proposal-evaluation.md` (20 Dec)
+- [x] **S9-3 Evaluation set and precision target for proposals** — `docs/specs/043-proposal-evaluation.md` (20 Dec)
       - A proposal is judged by data, not by a hand-written label: the synthetic shop in a
         clean and a faulty twin. The model sees the faulty twin's profile (as in real use); a
         proposal Sahifa would store is correct when it runs on the clean twin and no row

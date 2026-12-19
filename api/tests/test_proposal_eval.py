@@ -1,4 +1,4 @@
-"""The evaluation set for rule proposals and its precision target (spec 042, S9-3).
+"""The evaluation set for rule proposals and its precision target (spec 043, S9-3).
 
 No database and no model: the recorded answers are judged against the synthetic shop.
 """

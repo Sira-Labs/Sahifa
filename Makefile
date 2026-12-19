@@ -21,7 +21,7 @@ fmt:
 demo:
 	cd core && uv run sahifa synth /tmp/sahifa-shop && uv run sahifa scan /tmp/sahifa-shop --pretty
 
-# The precision of rule proposals on the evaluation set (spec 042). ARGS="--live" asks the
+# The precision of rule proposals on the evaluation set (spec 043). ARGS="--live" asks the
 # gateway of SAHIFA_LLM_* instead of judging the recorded answers.
 eval-proposals:
 	cd api && uv run python -m sahifa.evals.proposals $(ARGS)
