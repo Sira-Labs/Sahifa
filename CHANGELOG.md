@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **A precision target for rule proposals** (spec 043). `make eval-proposals` judges a
+  model's proposals on a fixed evaluation set, the synthetic shop in a clean and a faulty
+  twin: a proposal Sahifa would store is correct when no clean row fails it. The target is a
+  precision of 0.8; CI measures it on recorded answers. `make eval-proposals ARGS="--live"`
+  asks the gateway you configured (`SAHIFA_LLM_*`) and tells you how your model does before
+  editors use it.
 - **Approximate functional dependencies** (spec 041, check 22). A scan mines the dependencies
   the table's rows carry (`city → country`) from a sample of up to 1,000 rows — determinants of
   one or two columns, HyFD-style, ranked by the share of rows that break them — and proposes
