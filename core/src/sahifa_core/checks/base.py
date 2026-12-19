@@ -10,6 +10,10 @@ from ..connectors.base import Connector, Relation
 from ..models import AssetProfile, CheckSpec, CheckStatus, ColumnProfile, Dimension, Severity
 from ..sql import Dialect
 
+#: At most this many distinct values a grouped query returns (a check's evaluation and the
+#: pack's evidence gate read the same observations).
+MAX_GROUPS = 50_000
+
 Evaluation = Literal["sql", "python", "profile"]
 
 
@@ -31,6 +35,23 @@ class Context:
     def q(self, column: str) -> str:
         return f"s.{self.d.ident(column)}"
 
+    def grouped(self, column: str) -> list[tuple[str, int]]:
+        """The column's non-null values with their counts, most frequent first, at most
+        `MAX_GROUPS` distinct values; memoised in `extra` so a gate and the check's own
+        evaluation share one query."""
+        cache: dict[str, list[tuple[str, int]]] = self.extra.setdefault("grouped", {})
+        if column not in cache:
+            q = self.q(column)
+            t = self.d.as_text(q)
+            rows = self.src.query(
+                self.rel.query(
+                    f"SELECT {t} AS v, count(*) AS n FROM {self.rel.ref} AS s WHERE {q} IS NOT NULL "
+                    f"GROUP BY {t} ORDER BY n DESC, v LIMIT {MAX_GROUPS}"
+                )
+            )
+            cache[column] = [(str(v), int(n)) for v, n in rows]
+        return cache[column]
+
 
 class Check:
     """Base class: one check type of the catalogue."""
@@ -44,6 +65,13 @@ class Check:
     evaluation: ClassVar[Evaluation] = "sql"
     next_step: ClassVar[str] = ""
     release: ClassVar[str] = "R1"
+    # Which rule pack generates it: None for the generic catalogue, "sap" for the SAP pack
+    # (spec 036), "eu" for the European pack (spec 037). The accuracy benchmark and the shop's
+    # fault tests cover the generic pack.
+    pack: ClassVar[str | None] = None
+    # The check's own values are personal data, whatever the column's inferred type says (a
+    # national identification number has no semantic type): its examples are masked.
+    personal: ClassVar[bool] = False
     # Examples kept per result. More where an example is a difference to act on, not a sample.
     max_examples: ClassVar[int] = 5
     # Judges by what earlier scans measured; a scan without that history has nothing to find.

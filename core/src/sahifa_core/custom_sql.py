@@ -175,6 +175,8 @@ class Table:
     ref: AssetRef
     # column name → semantic type (None when the scan recognised none)
     columns: Mapping[str, str | None]
+    # columns that are personal data by their name (ADR-0019): a VAT or national-ID column
+    personal: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -491,7 +493,10 @@ def _check_personal(root: exp.Expr, owners_of: Owners) -> None:
     would then answer "is this person in the data?". Only the uses listed here pass."""
     for column in root.find_all(exp.Column):
         name = str(column.this.this)
-        personal = any(t.columns.get(name) in semantics.PERSONAL for t in owners_of.get(id(column), []))
+        personal = any(
+            name in t.personal or t.columns.get(name) in semantics.PERSONAL
+            for t in owners_of.get(id(column), [])
+        )
         if personal and not _personal_use_allowed(column):
             raise PersonalColumnError(
                 f"{name[:80]} holds personal data: a condition may test it with IS NULL, measure it "
