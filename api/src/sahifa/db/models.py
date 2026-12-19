@@ -742,3 +742,27 @@ class LlmRequest(Base):
     status: Mapped[str] = mapped_column(String(20))
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class RuleProposal(Base):
+    """One rule the model proposed for a table (spec 040): the reasoning behind the proposed
+    check it belongs to (the check itself is a `checks` row with status `proposed` and origin
+    `suggested`). Workspace-owned through its asset; under row-level security."""
+
+    __tablename__ = "rule_proposals"
+    __table_args__ = (
+        Index("ix_rule_proposals_workspace_id", "workspace_id"),
+        Index("ix_rule_proposals_asset_created", "asset_id", text("created_at DESC")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="CASCADE", name="fk_rule_proposals_workspace_id"),
+        server_default=FetchedValue(),
+    )
+    asset_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assets.id", ondelete="CASCADE"))
+    check_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("checks.id", ondelete="CASCADE"), unique=True)
+    reasoning: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

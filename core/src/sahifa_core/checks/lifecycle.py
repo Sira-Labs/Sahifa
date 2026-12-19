@@ -8,6 +8,7 @@
 | `locked` | either | the saved spec unchanged |
 | `retired` | either | dropped (not evaluated, not re-created) |
 | origin `manual` | either | the saved spec unchanged |
+| origin `suggested` | either | the saved spec unchanged (spec 040: a proposal a person may approve) |
 
 Checks with origin `declared` (a declared foreign key) are generated like any other.
 """
@@ -16,10 +17,13 @@ from __future__ import annotations
 
 from ..models import CheckSpec, CheckStatus
 
+# Origins whose parameters belong to a person, not to the profile: a scan keeps them as saved.
+KEPT_ORIGINS = ("manual", "suggested")
+
 
 def keeps_saved(saved: CheckSpec) -> bool:
     """Whether the saved spec is evaluated as it is, whatever the profile says now."""
-    return saved.status == CheckStatus.LOCKED or saved.origin == "manual"
+    return saved.status == CheckStatus.LOCKED or saved.origin in KEPT_ORIGINS
 
 
 def reconcile(generated: list[CheckSpec], saved: list[CheckSpec]) -> list[CheckSpec]:

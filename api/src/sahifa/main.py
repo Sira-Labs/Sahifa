@@ -37,6 +37,7 @@ from .routers import (
     invitations,
     llm,
     measures,
+    proposals,
     scans,
     schedules,
     workspaces,
@@ -245,6 +246,7 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
     app.include_router(schedules.router, dependencies=protected)
     app.include_router(alerts.router, dependencies=protected)
     app.include_router(llm.router, dependencies=protected)
+    app.include_router(proposals.router, dependencies=protected)
     app.include_router(scans.router, dependencies=protected)
     app.include_router(assets.router, dependencies=protected)
     app.include_router(checks.router, dependencies=protected)
