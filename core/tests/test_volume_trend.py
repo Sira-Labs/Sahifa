@@ -153,7 +153,7 @@ def test_the_shop(tmp_path: Path, clean_shop: Path, clean_report: ScanReport, sh
         ("events", "occurred_at")
     ]
     short = results(drift)["events"].spec.params["measured"]
-    assert short["rows"] <= 0.5 * short["expected"] and short["rows"] < short["low"]
+    assert short["rows"] == 0 and short["rows"] <= 0.5 * short["expected"]
 
 
 @pytest.mark.parametrize("seed", [11, 12, 13])

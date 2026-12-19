@@ -570,6 +570,21 @@ databases and files, and get in by invitation link; staging serves demos.
 
 ## Maintenance (nightly runs)
 
+- [x] **`python core` red on `main`: the benchmark depended on the hour** (19 Dec)
+      - `test_benchmark_small_run` ran `run_benchmark` on the real clock. The events feed ends
+        at `now`, so the partial newest day decided which rows the day before it held; that
+        day kept a fifth of its rows (about 6 at the smallest shop) and the 5 % interval's
+        lower end — the largest of 27 errors at 41 days of history — sat at 3.5 to 5 rows in
+        some draws. The check was missed at 13:41 UTC on 18 Dec (`main` run 50307265263) and
+        again at 06:00 on other days; at 12:00 it passed: the hour, not a change, decided.
+      - `run_benchmark(now=...)` sets the day the shops end on and the scans' time, as
+        `ScanOptions.now` does; `test_benchmark_small_run` pins it to the fixture's NOW.
+      - The drift twin's events feed now has a day without rows (a load that did not run)
+        instead of one keeping a fifth. Check 29 reports a day without rows whatever the
+        interval (spec 029, behaviour 4), so the benchmark finds it in every shop:
+        `bench-accuracy --seeds 20 --rows 5000`: 20 of 20 detected, 0 unexpected.
+      - No spec: a test fix and the synthetic fault it measures; spec 029's decision line and
+        the catalogue's benchmark line are updated.
 - [x] **CI red on every PR: vulnerable API dependencies and a core test that expired**
       (14 Nov, PR #48, replaces Dependabot PR #46)
       - `pip-audit` failed on certifi, joserfc and opentelemetry-api; `main` itself last ran CI

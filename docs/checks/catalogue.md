@@ -287,8 +287,8 @@ probabilistic entity resolution with Splink (Fellegi–Sunter, unsupervised) on 
   expected 20 rows a day.
 - **Explain:** "{asset} has {rows} rows for {day} (by {column}); the {n} days before it make
   {low} to {high} ordinary, and about {expected} were expected."
-- **Benchmark** (2 Dec 2026, 20 seeds): 19 of 20 short days detected, 0 unexpected results, 0
-  findings of 80 baselines on new clean data.
+- **Benchmark** (19 Dec 2026, 20 seeds): 20 of 20 days without rows detected, 0 unexpected
+  results, 0 findings of 80 locked baselines on new clean data.
 
 ### 30. `sah.custom_sql` (R2)
 

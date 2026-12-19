@@ -125,14 +125,20 @@ def run_benchmark(
     rows: int = 5000,
     sample_rows: int = 500,
     progress: Callable[[str], None] | None = None,
+    now: datetime | None = None,
 ) -> AccuracyReport:
-    """Run the benchmark; raises `UsageError` on bad options."""
+    """Run the benchmark; raises `UsageError` on bad options.
+
+    `now` is the day the shops end on and the time their scans measure against (the clock
+    when unset). A fixed `now` makes the run reproducible: the shops' newest day, and so the
+    rows of the day a baseline judges, otherwise depends on the hour the run starts.
+    """
     validate(seeds, rows, sample_rows)
     say = progress or (lambda _m: None)
-    now = datetime.now(UTC).replace(microsecond=0)
+    now = (now or datetime.now(UTC)).replace(microsecond=0)
     acc = {t: CheckAccuracy(t, BY_TYPE[t].kind) for t in CHECKS}
     report = AccuracyReport(seeds, rows, sample_rows, now.isoformat())
-    full = ScanOptions(sample_rows=0)
+    full = ScanOptions(sample_rows=0, now=now)
     with tempfile.TemporaryDirectory(prefix="sahifa-accuracy-") as tmp:
         base = Path(tmp)
         for seed in range(1, seeds + 1):
@@ -151,7 +157,7 @@ def run_benchmark(
             d = run_scan(str(dirs["other"]), full, saved=locked)
             # Each seed draws its own sample: the synthetic faults sit at fixed row positions, so
             # one sample seed for all would always see, or always miss, the same rows.
-            e = run_scan(str(dirs["faulty"]), ScanOptions(sample_rows=sample_rows, seed=seed))
+            e = run_scan(str(dirs["faulty"]), ScanOptions(sample_rows=sample_rows, seed=seed, now=now))
 
             _detection(acc, faulty.faults, _results(a, "rule"))
             _detection(acc, drift.faults, _results(c, "baseline"))
