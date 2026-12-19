@@ -78,6 +78,14 @@ class Settings(BaseSettings):
     # Spec 035: minutes before a failed alert delivery is tried again, and how often in all.
     alert_retry_minutes: int = Field(default=5, ge=1)
     alert_attempts: int = Field(default=3, ge=1, le=10)
+    # Spec 039: an OpenAI-compatible endpoint the gateway posts to (`<base>/chat/completions`).
+    # Unset base URL or model means the gateway is off; the key is optional for self-hosted
+    # endpoints and never leaves the server except as the Authorization header.
+    llm_base_url: str | None = None
+    llm_model: str | None = None
+    llm_api_key: SecretStr | None = None
+    llm_timeout_s: int = Field(default=30, ge=1, le=300)
+    llm_max_output_tokens: int = Field(default=1024, ge=1, le=32768)
 
     # Sign-in (spec 006). Unset `auth_mode` resolves to oidc in prod (proxy when the basic-auth
     # gate is declared) and dev elsewhere; see `resolved_auth_mode`.
@@ -107,12 +115,39 @@ class Settings(BaseSettings):
         "smtp_from",
         "smtp_user",
         "smtp_password",
+        "llm_base_url",
+        "llm_model",
+        "llm_api_key",
         mode="before",
     )
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
         """An empty variable (`SAHIFA_AUTH_MODE=` in a .env file) means unset."""
         return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("llm_base_url", mode="before")
+    @classmethod
+    def _llm_url(cls, value: object) -> object:
+        """An http(s) base URL with a host and nothing else: no credentials, query or fragment."""
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        text = str(value).strip().rstrip("/")
+        try:
+            parts = urlsplit(text)
+            port = parts.port
+        except ValueError as e:
+            raise ValueError("llm_base_url must be an http(s) URL") from e
+        if (
+            parts.scheme not in ("http", "https")
+            or not parts.hostname
+            or parts.username is not None
+            or parts.password is not None
+            or parts.query
+            or parts.fragment
+            or (port is not None and not 1 <= port <= 65535)
+        ):
+            raise ValueError("llm_base_url must be an http(s) URL without credentials, query or fragment")
+        return text
 
     @field_validator("session_idle", "session_absolute", mode="before")
     @classmethod
@@ -175,6 +210,18 @@ class Settings(BaseSettings):
     @property
     def uploads_dir(self) -> Path:
         return self.data_dir / "uploads"
+
+    @property
+    def llm_configured(self) -> bool:
+        """Spec 039: the gateway is on when a base URL and a model are set."""
+        return bool(self.llm_base_url and self.llm_model)
+
+    @property
+    def llm_chat_url(self) -> str:
+        """The chat completions URL; `None`-safe: callers check `llm_configured` first."""
+        if not self.llm_base_url:
+            raise ValueError("SAHIFA_LLM_BASE_URL is not set")
+        return f"{self.llm_base_url.rstrip('/')}/chat/completions"
 
 
 def connection_env() -> dict[str, str]:
@@ -245,10 +292,22 @@ def prod_problems(settings: Settings) -> list[str]:
     if settings.migration_database_url and _placeholder_password(settings.migration_database_url):
         problems.append("SAHIFA_MIGRATION_DATABASE_URL (missing, short or placeholder password)")
     problems += _auth_problems(settings)
+    problems += _llm_problems(settings)
     for name, url in connection_env().items():
         if url.startswith(("postgres://", "postgresql://")) and _placeholder_password(url):
             problems.append(f"{name} (missing, short or placeholder password)")
         problems += _s3_problems(name, url)
+    return problems
+
+
+def _llm_problems(settings: Settings) -> list[str]:
+    """Spec 039: an LLM endpoint set in prod must be usable and must not carry a placeholder key."""
+    problems: list[str] = []
+    if settings.llm_base_url and not settings.llm_model:
+        problems.append("SAHIFA_LLM_MODEL (missing while SAHIFA_LLM_BASE_URL is set)")
+    key = settings.llm_api_key.get_secret_value() if settings.llm_api_key else None
+    if settings.llm_configured and key is not None and _placeholder_secret(key, 1):
+        problems.append("SAHIFA_LLM_API_KEY (placeholder)")
     return problems
 
 

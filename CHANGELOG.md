@@ -7,6 +7,16 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **The LLM gateway** (spec 039). An install can point Sahifa at its own OpenAI-compatible
+  endpoint (`SAHIFA_LLM_BASE_URL`, `SAHIFA_LLM_MODEL`, optional `SAHIFA_LLM_API_KEY`); a
+  workspace's admin sets a monthly token budget (`PUT /api/workspaces/{id}/llm/budget`, audit
+  `llm_budget.updated`), reads the status and the ledger at `GET /api/workspaces/{id}/llm` and
+  `GET /api/workspaces/{id}/llm/requests`, and can send a fixed connection test
+  (`POST …/llm/test`) or ask for a table's description (`POST …/llm/describe`). Only profiles
+  leave the install: column names, types, semantic types, numeric measures and example values
+  masked (first and last two characters) whatever they were stored as; the SQL, summaries and
+  the key never do. A workspace without a budget sends nothing, and a failed request is in the
+  ledger without counting against the budget.
 - **SAP rule pack** (spec 036, ADR-0014). On an extract whose columns look like SAP data (a
   `MANDT` column, or names such as `MATNR`, `KUNNR`, `ERSDA`), each scan checks SAP's own
   conventions: DATS dates (`sap.dats_valid`; `00000000` counts as empty, not invalid), keys

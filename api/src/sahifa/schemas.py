@@ -566,3 +566,66 @@ class AlertDeliveryOut(InWorkspace):
     last_attempt_at: datetime | None
     sent_at: datetime | None
     error: str | None
+
+
+# --- The LLM gateway (spec 039) ------------------------------------------------------------
+
+
+class LlmBudgetIn(BaseModel):
+    """`PUT /api/workspaces/{workspace_id}/llm/budget`: the workspace's monthly token budget."""
+
+    monthly_tokens: int = Field(ge=0, le=10**12)
+
+
+class LlmStatusOut(InWorkspace):
+    configured: bool
+    model: str | None
+    monthly_tokens: int
+    tokens_used: int
+    tokens_remaining: int
+    resets_at: datetime
+
+
+class LlmRequestOut(InWorkspace):
+    """One ledger row: counts and the purpose, never a prompt or an answer."""
+
+    id: uuid.UUID
+    actor: str
+    purpose: str
+    model: str
+    tokens_in: int
+    tokens_out: int
+    status: str
+    error: str | None
+    created_at: datetime
+
+
+class LlmTestOut(InWorkspace):
+    """The answer to a connection test: a fixed prompt, no value from any table."""
+
+    ok: bool
+    model: str
+    reply: str
+    tokens_in: int
+    tokens_out: int
+    tokens_used: int
+    tokens_remaining: int
+
+
+class LlmDescribeIn(BaseModel):
+    """`POST /api/workspaces/{workspace_id}/llm/describe`: the table whose profile is sent."""
+
+    asset_id: uuid.UUID
+
+
+class LlmDescribeOut(InWorkspace):
+    """The model's short description of a table's profile; nothing is stored but its tokens."""
+
+    ok: bool
+    model: str
+    asset_id: uuid.UUID
+    reply: str
+    tokens_in: int
+    tokens_out: int
+    tokens_used: int
+    tokens_remaining: int
