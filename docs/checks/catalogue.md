@@ -268,13 +268,15 @@ always proposed and ranked, because mined constraints are mostly false: research
 - **Applies to:** every table whose profile has at least two suitable text columns: the
   `MAX_COLUMNS` (5) text columns with the most distinct values, at least two each
   (`entity.matching_columns`).
-- **Linkage:** the sample's first `MATCH_ROWS` (2,000) rows are linked with Splink's
-  Fellegi–Sunter model on DuckDB: every compared column is a Jaro-Winkler comparison (exact,
-  ≥ 0.9, ≥ 0.7, else) on its value lower-cased with runs of whitespace as one space; the
-  candidate pairs come from blocking rules on the first `BLOCK_CHARS` (3) characters of a
-  column's value (a column whose largest block would have more than `MAX_BLOCK` (250) rows is
-  no blocking key). The model is fitted unsupervised on those rows (u by random sampling with
-  a fixed seed, m by expectation-maximisation), so the same sample gives the same links.
+- **Linkage:** up to `MATCH_ROWS` (2,000) rows spread evenly over the sample (every `step`-th
+  row, `step = ceil(sample rows / 2,000)`) are linked with Splink's Fellegi–Sunter model on
+  DuckDB: every compared column is a Jaro-Winkler comparison (exact, ≥ 0.9, ≥ 0.7, else) on
+  its value lower-cased with runs of whitespace as one space; the candidate pairs come from
+  blocking rules on the first `BLOCK_CHARS` (3) characters of a column's value (a column
+  whose largest block would have more than `MAX_BLOCK` (250) rows is no blocking key). The
+  model is fitted unsupervised on those rows: u by random sampling with a fixed seed, m by
+  expectation-maximisation on the blocking key with the most distinct prefixes (the finest
+  blocks), so the same sample gives the same links.
 - **Proposed:** the check exists when the model links at least one pair with a match
   probability of at least `THRESHOLD` (0.9). **Columns:** the compared columns.
 - **Fails:** every row of a linked cluster but its first (the rows one entity is written as).

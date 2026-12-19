@@ -844,12 +844,15 @@ databases and files, and get in by invitation link; staging serves demos.
 
 - [x] **S10-2 Entity resolution with Splink** — `docs/specs/042-entity-resolution.md` (19 Dec)
       - `sah.near_duplicates` (check 27) is an asset-level rule with a new evaluation,
-        `records`: the scan reads the sample's first 2,000 rows in one query and Splink (5.0,
-        DuckDB, MIT) fits a Fellegi–Sunter model on the 5 text columns with the most distinct
-        values (Jaro-Winkler 0.9/0.7 on the lower-cased, space-collapsed value; blocking on the
-        first 3 characters while no block exceeds 250 rows; u with a fixed seed, m by EM). Pairs
-        at match probability >= 0.9 are links; a cluster's rows but its first are duplicates.
-        No link, or an error of the model, means no check and no failed asset.
+        `records`: the scan reads up to 2,000 rows spread evenly over the sample in one query
+        and Splink (5.0, DuckDB, MIT) fits a Fellegi–Sunter model on the 5 text columns with
+        the most distinct values (Jaro-Winkler 0.9/0.7 on the lower-cased, space-collapsed
+        value; blocking on the first 3 characters while no block exceeds 250 rows; u with a
+        fixed seed, m by one EM pass on the blocking key with the most distinct prefixes —
+        an EM pass on an almost constant prefix such as an IBAN's "DE…" collapsed with
+        `m_probability … below 1e-300`). Pairs at match probability >= 0.9 are links; a
+        cluster's rows but its first are duplicates. No link, or an error of the model, means
+        no check and no failed asset.
       - Examples: the strongest link of up to five clusters, the two rows' compared values and
         "(match weight w)"; masked because the shop's compared columns include e-mail, IBAN and
         phone (ADR-0006). Not in the accuracy benchmark (`generated = False`); a contract

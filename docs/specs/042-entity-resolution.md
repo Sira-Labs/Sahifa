@@ -39,12 +39,15 @@ merge them or find the import that wrote them twice.
    (`LogicalType.TEXT`) with at least two distinct values and at least two non-null values,
    ordered by distinct values descending and name, at most `MAX_COLUMNS` (5). A column that
    is constant is no identifier; the most distinct columns tell rows apart best (for the
-   shop's customers: e-mail, IBAN, phone, name, city). Fewer than two columns: no check.
-2. **Rows read** (`NearDuplicates._rows`): one query per asset and scan reads the sample's
-   first `MATCH_ROWS` (2,000) rows, numbered by `row_number() OVER ()` as their id:
-   `SELECT row_number() OVER () AS sahifa_uid, <columns> FROM <sample> LIMIT 2000`. The
-   generation and the evaluation share that read (`Context.extra["near_duplicates"]`), so
-   the check costs one query. A table with more rows is linked on its first 2,000.
+   shop's customers: IBAN, phone, e-mail, name, city). Fewer than two columns: no check.
+2. **Rows read** (`NearDuplicates._rows`): one query per asset and scan reads up to
+   `MATCH_ROWS` (2,000) rows spread evenly over the sample — every `step`-th row, `step =
+   ceil(sample rows / MATCH_ROWS)` (all of them when the sample has at most 2,000) — numbered
+   by `row_number() OVER ()` as their id:
+   `SELECT sahifa_uid, <columns> FROM (SELECT row_number() OVER () AS sahifa_uid, <columns>
+   FROM <sample> AS s) AS t WHERE (sahifa_uid - 1) % <step> = 0 LIMIT 2000`. The generation and
+   the evaluation share that read (`Context.extra["near_duplicates"]`), so the check costs one
+   query. A table with more rows is linked on that spread of 2,000.
 3. **Normalised values** (`entity.normalise`): lower case with runs of whitespace as one
    space; NULL stays NULL. The model compares the normalised values, so `"Anna  Schmidt"`
    meets `"Anna Schmidt"` and an e-mail in capitals its lowercase form.
@@ -61,7 +64,11 @@ merge them or find the import that wrote them twice.
    - blocking rules: `block_on` the prefix column of each blocking key;
    - u: `estimate_u_using_random_sampling(max_pairs=min(999_999, n·(n−1)/2), seed=1)` — the
      fixed seed makes the same sample give the same model;
-   - m: `estimate_parameters_using_expectation_maximisation(block_on(<first blocking key>))`;
+   - m: one `estimate_parameters_using_expectation_maximisation(block_on(<key>))` pass on the
+     blocking key with the most distinct prefixes (the finest blocks). A rule whose prefix is
+     almost constant ("+49" for a phone column, "DE…" for an IBAN) pairs rows that share no
+     other evidence, and its pass can drive a level's m below what a double holds
+     (`ValueError: m_probability … below the minimum allowed value of 1e-300`);
    - predictions: the pairs with a match probability of at least `THRESHOLD` (0.9), each
      with its `match_weight`.
    A model that raises costs that check only: `generate` logs `near_duplicates.failed` and

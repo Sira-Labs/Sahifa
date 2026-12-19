@@ -704,11 +704,14 @@ class NearDuplicates(Check):
 
     @staticmethod
     def _rows(ctx: Context, columns: Sequence[str]) -> list[tuple[Any, ...]]:
-        """The rows the linkage reads: the sample's first MATCH_ROWS rows, numbered."""
+        """The rows the linkage reads: up to MATCH_ROWS rows spread evenly over the sample —
+        every `step`-th row, `step` = ceil(sample rows / MATCH_ROWS) — numbered by row number."""
         cols = ", ".join(ctx.d.ident(c) for c in columns)
+        step = max(1, math.ceil(max(ctx.asset.sample_rows, 1) / entity.MATCH_ROWS))
+        numbered = f"SELECT row_number() OVER () AS sahifa_uid, {cols} FROM {ctx.rel.ref} AS s"
         sql = (
-            f"SELECT row_number() OVER () AS sahifa_uid, {cols} "
-            f"FROM {ctx.rel.ref} AS s LIMIT {entity.MATCH_ROWS}"
+            f"SELECT sahifa_uid, {cols} FROM ({numbered}) AS t "
+            f"WHERE (sahifa_uid - 1) % {step} = 0 LIMIT {entity.MATCH_ROWS}"
         )
         return [tuple(row) for row in ctx.src.query(ctx.rel.query(sql))]
 

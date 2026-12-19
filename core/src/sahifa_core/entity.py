@@ -212,7 +212,15 @@ def _predict(
     linker = Linker(registered, settings, log_level="ERROR")
     n = len(table)
     linker.training.estimate_u_using_random_sampling(max_pairs=min(999_999, n * (n - 1) // 2), seed=SEED)
-    linker.training.estimate_parameters_using_expectation_maximisation(block_on(blocking_names[0]))
+    # The EM pass trains on the blocking rule with the most distinct keys (the finest blocks).
+    # A rule whose prefix is almost constant — "+49" for a phone column, "DE…" for an IBAN —
+    # yields pairs that share no other evidence, and the pass can drive a level's m below
+    # what a double can hold (a level no match reaches).
+    training = max(
+        blocking_names,
+        key=lambda name: len({key for key in data[name] if key is not None}),
+    )
+    linker.training.estimate_parameters_using_expectation_maximisation(block_on(training))
     predicted = linker.inference.predict(threshold_match_probability=THRESHOLD)
     out: list[Link] = []
     for record in predicted.as_record_list():
