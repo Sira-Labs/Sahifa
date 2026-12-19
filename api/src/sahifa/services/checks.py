@@ -187,9 +187,11 @@ async def persist_checks(
                 out.skipped += 1  # changed after the scan loaded it: the newer change wins
                 continue
             fresh, before = _generated(spec), row.params
+            # A manual rule and a suggested check (spec 040) belong to a person: a scan keeps
+            # their parameters as stored.
             changed = (
                 row.status in REGENERABLE
-                and row.origin != "manual"
+                and row.origin not in ("manual", "suggested")
                 and any(getattr(row, k) != v for k, v in fresh.items())
             )
             values: dict[str, Any] = {"last_scan_id": scan_id}

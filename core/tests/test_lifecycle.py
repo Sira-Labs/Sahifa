@@ -94,6 +94,17 @@ def test_manual_is_kept() -> None:
     assert reconcile([], [retired]) == []
 
 
+def test_suggested_check_is_kept_against_generated() -> None:
+    """Spec 040: a proposal's parameters stay, whatever the profile would generate now."""
+    proposed = spec(status=CheckStatus.PROPOSED, origin="suggested", min=0, max=100)
+    assert reconcile([spec(min=1, max=9)], [proposed]) == [proposed]
+    assert reconcile([], [proposed]) == [proposed]
+    active = proposed.model_copy(update={"status": CheckStatus.ACTIVE})
+    assert reconcile([spec(min=1, max=9)], [active]) == [active]
+    retired = proposed.model_copy(update={"status": CheckStatus.RETIRED})
+    assert reconcile([], [retired]) == []
+
+
 def test_labels_are_lossless() -> None:
     """Two assets whose dotted parts join to the same text keep distinct labels."""
     a, b = AssetRef(namespace="a.b", name="c"), AssetRef(namespace="a", name="b.c")
