@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **A precision target for rule proposals** (spec 043). `make eval-proposals` judges a
+  model's proposals on a fixed evaluation set, the synthetic shop in a clean and a faulty
+  twin: a proposal Sahifa would store is correct when no clean row fails it. The target is a
+  precision of 0.8; CI measures it on recorded answers. `make eval-proposals ARGS="--live"`
+  asks the gateway you configured (`SAHIFA_LLM_*`) and tells you how your model does before
+  editors use it.
 - **Probable duplicate records** (spec 042, check 27). A scan links a table's records with
   Splink's Fellegi–Sunter model on its identifying text columns — the five with the most
   distinct values, up to 2,000 sampled rows, Jaro-Winkler comparisons on the lower-cased
