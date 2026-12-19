@@ -65,7 +65,8 @@ def add_member(owner: Engine, workspace_id: str, email: str, role: str) -> None:
 
 def make_tree(owner: Engine, workspace_id: str, *, scan_status: str = "succeeded") -> dict[str, str]:
     """A connection in the workspace with a row in every workspace-owned table (spec 016's
-    twelve, plus an alert channel and one of its deliveries, spec 035)."""
+    twelve, plus an alert channel and one of its deliveries, spec 035, and an LLM budget and
+    one ledger row, spec 039)."""
     ids = {
         name: str(uuid.uuid4())
         for name in (
@@ -78,6 +79,7 @@ def make_tree(owner: Engine, workspace_id: str, *, scan_status: str = "succeeded
             "audit",
             "channel",
             "delivery",
+            "ledger",
         )
     }
     statements = (
@@ -115,6 +117,10 @@ def make_tree(owner: Engine, workspace_id: str, *, scan_status: str = "succeeded
         " VALUES (:channel, :ws, 'email', :alert_target, 'test')",
         "INSERT INTO alert_deliveries (id, channel_id, scan_id, event, dedupe_key, payload, status)"
         " VALUES (:delivery, :channel, :scan, 'finding_opened', :alert_key, '{}'::jsonb, 'failed')",
+        "INSERT INTO llm_budgets (workspace_id, monthly_tokens, updated_by) VALUES (:ws, 100000, 'test')"
+        " ON CONFLICT (workspace_id) DO NOTHING",
+        "INSERT INTO llm_requests (id, workspace_id, actor, purpose, model, tokens_in, tokens_out, status)"
+        " VALUES (:ledger, :ws, 'test', 'connection_test', 'm', 1, 1, 'ok')",
     )
     with owner.connect() as conn:
         for statement in statements:
