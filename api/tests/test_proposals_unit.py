@@ -52,15 +52,28 @@ def test_proposal_params_are_validated_per_type() -> None:
     assert params("sah.accepted_values", {"values": ["x" * 201]}) is None
     assert params("sah.accepted_values", {"values": [str(n) for n in range(51)]}) is None
     assert params("sah.accepted_values", {"values": ["a\x00b"]}) is None
-    assert params("sah.pattern", {"patterns": [r"^[A-Z]+$"]}) == {"patterns": [r"^[A-Z]+$"]}
-    assert params("sah.pattern", {"patterns": ["(("]}) is None
+    # An accepted value is compared literally: its spaces stay; only spaces alone are no value.
+    assert params("sah.accepted_values", {"values": [" a", "b "]}) == {"values": [" a", "b "]}
+    assert params("sah.accepted_values", {"values": ["   "]}) is None
+    # Beyond a float: the range's SQL writes its bounds as numbers.
+    assert params("sah.range", {"min": 0, "max": 10**400}) is None
+    assert params("sah.range", {"min": -(10**400), "max": 0}) is None
+    # `sah.pattern` takes the profile's value shapes (`A` letter, `9` digit, `{5+}`), not
+    # regular expressions; a shape the evaluator cannot compile is no shape.
+    assert params("sah.pattern", {"patterns": ["AAA-9999"]}) == {"patterns": ["AAA-9999"]}
+    assert params("sah.pattern", {"patterns": ["A{5+}@A{5+}.AAA", "99/99/9999"]}) == {
+        "patterns": ["A{5+}@A{5+}.AAA", "99/99/9999"]
+    }
+    assert params("sah.pattern", {"patterns": ["AA AA"]}) == {"patterns": ["AA AA"]}
+    assert params("sah.pattern", {"patterns": ["{5+}"]}) is None
+    assert params("sah.pattern", {"patterns": ["   "]}) is None
     assert params("sah.pattern", {"patterns": []}) is None
-    assert params("sah.pattern", {"patterns": ["a"] * 6}) is None
+    assert params("sah.pattern", {"patterns": ["AAA"] * 6}) is None
     assert params("sah.custom_sql", {"sql": "1=1"}) is None
 
 
 def test_proposal_drops_unknown_columns_and_types() -> None:
-    good = {"column": "name", "type": "sah.pattern", "params": {"patterns": ["^A"]}, "reasoning": "n"}
+    good = {"column": "name", "type": "sah.pattern", "params": {"patterns": ["AAA-9999"]}, "reasoning": "n"}
     draft = validate(good, columns=COLUMNS)
     assert isinstance(draft, Draft)
     assert draft.type == "sah.pattern" and draft.column == "name" and draft.severity == "medium"

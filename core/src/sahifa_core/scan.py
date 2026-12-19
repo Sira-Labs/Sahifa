@@ -16,7 +16,7 @@ from typing import Any, TypeVar
 from . import semantics
 from .checks import BY_TYPE, CATALOGUE, VALUE_CHECKS, Check, Context
 from .checks.base import MAX_GROUPS, pct
-from .checks.lifecycle import keeps_saved, reconcile
+from .checks.lifecycle import KEPT_ORIGINS, keeps_saved, reconcile
 from .connectors import Connector, Relation, open_source
 from .custom_sql import TYPE as CUSTOM_SQL
 from .custom_sql import PersonalColumnError
@@ -350,7 +350,9 @@ def _limit(s: CheckSpec, ctx: Context) -> contextlib.AbstractContextManager[None
 
 
 def _manual(s: CheckSpec) -> bool:
-    return s.origin == "manual"
+    """A check a person or the model wrote (`manual`, `suggested`), not one the catalogue
+    generated: whatever is wrong with its parameters must cost that check only (spec 040)."""
+    return s.origin in KEPT_ORIGINS
 
 
 def _personal_columns(ctx: Context) -> set[str]:

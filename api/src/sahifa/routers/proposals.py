@@ -124,6 +124,20 @@ async def propose_rules(
     except proposals.ProposalAnswerError:
         return JSONResponse(status_code=422, content=UNREADABLE)
 
+    # The gateway call committed the session and took a while: an org admin could have moved
+    # the table's connection meanwhile. Lock the asset so it cannot move afterwards, and check
+    # the caller again on the workspace that will receive the proposal.
+    locked = await db.scalar(
+        select(Asset)
+        .where(Asset.id == asset_id)
+        .with_for_update(read=True)
+        .execution_options(populate_existing=True)
+    )
+    if locked is None:
+        raise HTTPException(404, "asset not found")
+    asset = locked
+    caller.require(asset.workspace_id, "editor", action="proposal.create")
+
     names = set(await db.scalars(select(AssetColumn.name).where(AssetColumn.asset_id == asset_id)))
     existing_rows = (
         await db.execute(select(Check.type, Check.column_name).where(Check.asset_id == asset_id))

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from jsonschema import Draft201909Validator
@@ -894,7 +894,15 @@ def test_a_stated_severity_is_told_apart_from_the_check_types_own() -> None:
     assert {s.column: s.severity for s in read.specs} == {"id": own, "status": Severity.LOW, "email": own}
 
 
-def manual(check_type: str, asset: AssetRef, column: str | None = None, **more: Any) -> CheckSpec:
+def manual(
+    check_type: str,
+    asset: AssetRef,
+    column: str | None = None,
+    *,
+    origin: Literal["generated", "manual", "suggested", "declared"] = "manual",
+    status: CheckStatus = CheckStatus.ACTIVE,
+    **more: Any,
+) -> CheckSpec:
     columns = more.pop("columns", [])
     params = more.pop("params", {})
     check = contract.BY_TYPE[check_type]
@@ -909,8 +917,8 @@ def manual(check_type: str, asset: AssetRef, column: str | None = None, **more: 
         dimension=check.dimension,
         severity=check.severity,
         kind=check.kind,
-        status=CheckStatus.ACTIVE,
-        origin="manual",
+        status=status,
+        origin=origin,
     )
 
 
@@ -944,6 +952,31 @@ def test_a_manual_check_that_cannot_run_costs_only_itself(shop, shop_report, sho
     assert len(stopped) >= 8
     mine = {s.id for s in broken}
     untouched = {r.spec.id: (r.evaluated, r.failed) for r in before.checks if r.spec.id not in mine}
+    assert {r.spec.id: (r.evaluated, r.failed) for r in asset.checks if r.spec.id in untouched} == untouched
+
+
+def test_a_suggested_check_that_cannot_run_costs_only_itself(shop, shop_report, shop_now) -> None:  # type: ignore[no-untyped-def]
+    """A proposal is isolated like a manual check (spec 040): a numeric range on a text
+    column is listed as unevaluated, not left to discard the table's other results."""
+    orders = next(a.ref for a in shop_report.assets if a.ref.name == "orders")
+    broken = [
+        manual(
+            "sah.range",
+            orders,
+            "status",
+            params={"min": 1, "max": 2},
+            origin="suggested",
+            status=CheckStatus.PROPOSED,
+        ),
+    ]
+    report = run_scan(str(shop), ScanOptions(sample_rows=0, now=shop_now), saved={orders.label: broken})
+    asset = next(a for a in report.assets if a.ref.name == "orders")
+    before = next(a for a in shop_report.assets if a.ref.name == "orders")
+    assert asset.error is None
+    assert {u.spec.id: u.reason for u in asset.unevaluated}.get(broken[0].id) == "cannot_run"
+    mine = {s.id for s in broken}
+    untouched = {r.spec.id: (r.evaluated, r.failed) for r in before.checks if r.spec.id not in mine}
+    assert untouched
     assert {r.spec.id: (r.evaluated, r.failed) for r in asset.checks if r.spec.id in untouched} == untouched
 
 

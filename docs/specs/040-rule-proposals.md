@@ -43,21 +43,28 @@ Each proposal is `{"column": str, "type": str, "params": {...}, "severity": str|
 | `sah.non_printing` | none | |
 | `sah.future_dates` | none | |
 | `sah.implausible_dates` | none | |
-| `sah.range` | `min`, `max` | finite numbers, `min < max` |
+| `sah.range` | `min`, `max` | finite numbers (an integer must convert to a finite float), `min < max` |
 | `sah.length` | `min`, `max` | integers, `0 <= min <= max <= 1,000,000` |
 | `sah.accepted_values` | `values` | 1 to 50 non-empty strings, each at most 200 characters |
-| `sah.pattern` | `patterns` | 1 to 5 regular expressions, each at most 200 characters, all compile in Python |
+| `sah.pattern` | `patterns` | 1 to 5 value shapes, each at most 200 characters, each compilable by `pattern_regex` |
 
 - For a type without parameters, `params` is dropped and stored as `{}`.
-- Every string in `params` is at most 200 characters, has no NUL character and (for a
-  pattern) compiles; a proposal that breaks a rule of its type is skipped with
+- A `sah.pattern` value is a **shape**, the profile's notation that the check evaluates with
+  `profile.pattern_regex` (spec 004): `A` any letter, `9` any digit, `{5+}` after `A` or `9`
+  five or more of it, every other character literal (`AAA-9999`, `A{5+}@A{5+}.AAA`). A
+  regular expression is not a shape: its operators would be compared as literal characters.
+- Every string in `params` is at most 200 characters, has no NUL character and is not blank
+  (only spaces); it is kept as given, because an accepted value and a shape compare
+  literally, spaces included. A proposal that breaks a rule of its type is skipped with
   `invalid_params`.
 - `severity` is optional: one of `low`, `medium`, `high`, `critical`, or null/absent for the
   catalogue class's default severity. Any other value skips the proposal (`invalid_proposal`).
 - `reasoning` is a non-empty string, truncated to 1,000 characters, NUL characters removed.
 - `column` must be the name of a column of the table; the column's type is not checked
-  against the type (a `sah.range` proposal on a text column is stored and simply evaluates
-  nothing; the person sees the rule before approving it).
+  against the type. A proposal that does not fit the column (a `sah.range` on a text column,
+  a date check on a number) is stored all the same: the next scan evaluates it like a manual
+  check whose parameters do not fit — listed as unevaluated (`cannot_run`) and costing only
+  itself, never the table's other results; the person sees the rule before approving it.
 - Dimension and kind are the catalogue class's (`sah.range`, `sah.length`,
   `sah.accepted_values` and `sah.pattern` are baselines; the rest are rules).
 
@@ -147,8 +154,13 @@ sees (404 otherwise). Answers carry `workspace` and `role` like other workspace 
 4. **Budget and ledger.** The call goes through `llm.complete` with purpose
    `rule_proposal`; the workspace's budget and the `llm_requests` row behave as in spec 039.
    An unconfigured gateway sends nothing, stores nothing and answers 503.
-5. **Visibility.** A workspace the caller does not see answers 404; a role below the route's
-   minimum answers 403 `forbidden_role`; another workspace's proposals are never listed.
+5. **Visibility and the caller's role.** A workspace the caller does not see answers 404; a
+   role below the route's minimum answers 403 `forbidden_role`; another workspace's proposals
+   are never listed. The editor role is checked before the gateway call and again on the
+   workspace that will hold the checks, after locking the asset so its connection cannot move
+   before the commit: a table moved to another workspace while the model answered is refused
+   (404 when the caller does not see it there, 403 when they may not edit it) and nothing is
+   stored.
 6. **No secrets, no raw values.** The prompt is built only by `services/llm.py`; the
    answer's unvalidated text is never stored, logged or returned; the reasoning is the only
    free text kept.
@@ -186,10 +198,13 @@ Integration (`api/tests/test_proposals.py`, needs `SAHIFA_TEST_DATABASE_URL`):
 `test_propose_skips_bad_duplicate_and_extra_proposals`,
 `test_unreadable_answer_stores_nothing_and_answers_422`,
 `test_propose_respects_budget_and_configuration`,
+`test_a_table_moved_during_the_call_is_refused`,
 `test_approved_proposal_runs_and_scores_on_the_next_scan`,
 `test_proposals_are_scoped_by_workspace`.
 
 Core (`core/tests/test_lifecycle.py`): `test_suggested_check_is_kept_against_generated`.
+`core/tests/test_contract.py`: `test_a_suggested_check_that_cannot_run_costs_only_itself`.
+`api/tests/test_workspaces.py`: the move moves `rule_proposals` with the tree.
 `api/tests/test_matrix.py`: both routes in `OPS`.
 
 ## Out of scope

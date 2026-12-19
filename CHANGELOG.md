@@ -13,7 +13,8 @@ All notable changes to this project are documented here. The format follows
   each entry against a fixed set of catalogue types (`sah.not_null`, `sah.not_blank`,
   `sah.unique`, `sah.whitespace`, `sah.non_printing`, `sah.future_dates`,
   `sah.implausible_dates`, and with typed parameters `sah.range`, `sah.length`,
-  `sah.accepted_values`, `sah.pattern` — never SQL) and the table's columns, and stores a
+  `sah.accepted_values`, `sah.pattern` — never SQL; `sah.pattern` takes value shapes
+  (`A` letter, `9` digit, `{5+}`), not regular expressions) and the table's columns, and stores a
   valid one as a `proposed` check of origin `suggested` with the model's reasoning in
   `rule_proposals`. `GET /api/assets/{id}/proposals` lists them; approving (spec 007) makes
   the rule run and score on the next scan, and a scan keeps a suggested check's parameters.

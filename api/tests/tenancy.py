@@ -10,7 +10,8 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-# The 12 workspace-owned tables, each with a row in every tree `make_tree` writes.
+# The workspace-owned tables of a connection's tree, each with a row in every tree
+# `make_tree` writes (spec 016's twelve, plus the rule proposal of spec 040).
 TABLES = (
     "connections",
     "scans",
@@ -24,6 +25,7 @@ TABLES = (
     "finding_occurrences",
     "scores",
     "column_measures",
+    "rule_proposals",
 )
 
 
@@ -80,6 +82,7 @@ def make_tree(owner: Engine, workspace_id: str, *, scan_status: str = "succeeded
             "channel",
             "delivery",
             "ledger",
+            "proposal",
         )
     }
     statements = (
@@ -97,6 +100,8 @@ def make_tree(owner: Engine, workspace_id: str, *, scan_status: str = "succeeded
         " 'generated', 'active', '{\"min\": 1, \"max\": 5}'::jsonb)",
         "INSERT INTO check_events (id, check_id, actor, action, to_status)"
         " VALUES (gen_random_uuid(), :check, 'test', 'approve', 'active')",
+        "INSERT INTO rule_proposals (id, asset_id, check_id, reasoning, model, created_by)"
+        " VALUES (:proposal, :asset, :check, 'why', 'm', 'test')",
         "INSERT INTO findings (id, check_id, status, severity, first_seen_at, last_seen_at)"
         " VALUES (:finding, :check, 'open', 'high', now(), now())",
         "INSERT INTO finding_events (id, finding_id, actor, action, to_status)"
@@ -157,6 +162,7 @@ def workspaces_of(owner: Engine, connection_id: str) -> dict[str, set[str]]:
         "finding_events": "finding_id IN (SELECT f.id FROM findings f JOIN checks k ON k.id = f.check_id"
         " JOIN assets a ON a.id = k.asset_id WHERE a.connection_id = :c)",
         "finding_occurrences": "scan_id IN (SELECT id FROM scans WHERE connection_id = :c)",
+        "rule_proposals": "asset_id IN (SELECT id FROM assets WHERE connection_id = :c)",
     }
     return {
         table: {

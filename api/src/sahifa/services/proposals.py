@@ -19,6 +19,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from sahifa_core.profile import pattern_regex
+
 # The most proposals one answer may bring; later entries are skipped as `too_many`.
 MAX_PROPOSALS = 20
 REASONING_MAX = 1000
@@ -43,7 +45,11 @@ WITH_PARAMS: dict[str, str] = {
     "sah.range": '{"min": number, "max": number} — finite numbers, min < max',
     "sah.length": '{"min": int, "max": int} — whole numbers, 0 <= min <= max',
     "sah.accepted_values": '{"values": [string, ...]} — 1 to 50 allowed values',
-    "sah.pattern": '{"patterns": ["regex", ...]} — 1 to 5 regular expressions, Python syntax',
+    "sah.pattern": (
+        '{"patterns": ["<shape>", ...]} — 1 to 5 value shapes, not regular expressions: '
+        "A = any letter, 9 = any digit, {5+} after A or 9 = five or more of it, "
+        'every other character literal (e.g. "AAA-9999" or "AA-999999-999")'
+    ),
 }
 PROPOSABLE: tuple[str, ...] = (*PARAM_LESS, *WITH_PARAMS)
 PROPOSABLE_SET = frozenset(PROPOSABLE)
@@ -126,24 +132,45 @@ def parse_answer(text: str) -> list[Any]:
 
 
 def _number(value: Any) -> int | float | None:
-    """A finite int or float; None for booleans, strings, NaN and infinities."""
+    """A finite int or float the range's SQL can hold; None for booleans, strings, NaN,
+    infinities and integers too large to become a float."""
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
-        return value
+        try:
+            as_float = float(value)
+        except OverflowError:
+            return None
+        return value if math.isfinite(as_float) else None
     if isinstance(value, float) and math.isfinite(value):
         return value
     return None
 
 
 def _text(value: Any, *, limit: int = STRING_MAX) -> str | None:
-    """A non-empty string without NUL characters, at most `limit` characters; None otherwise."""
+    """A non-empty string without NUL characters, at most `limit` characters; None otherwise.
+
+    The string is kept as given: an accepted value or a pattern shape compares literally, so
+    its spaces matter. Trimming only decides whether it is empty.
+    """
     if not isinstance(value, str) or "\x00" in value:
         return None
-    cleaned = value.strip()
-    if not cleaned or len(cleaned) > limit:
+    if not value.strip() or len(value) > limit:
         return None
-    return cleaned
+    return value
+
+
+def _shape(value: Any) -> str | None:
+    """A `sah.pattern` value shape, or None when the check's evaluator (`pattern_regex`)
+    cannot compile it."""
+    item = _text(value)
+    if item is None:
+        return None
+    try:
+        re.compile(pattern_regex(item, "[A-Za-z]"))
+    except (re.error, OverflowError):
+        return None
+    return item
 
 
 def normalize_params(check_type: str, raw: Any) -> dict[str, Any] | None:
@@ -183,12 +210,8 @@ def normalize_params(check_type: str, raw: Any) -> dict[str, Any] | None:
             return None
         compiled: list[str] = []
         for pattern in patterns:
-            item = _text(pattern)
+            item = _shape(pattern)
             if item is None:
-                return None
-            try:
-                re.compile(item)
-            except re.error:
                 return None
             if item not in compiled:
                 compiled.append(item)

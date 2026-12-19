@@ -747,7 +747,14 @@ databases and files, and get in by invitation link; staging serves demos.
         and `persist_checks` treat origin `suggested` like `manual` — a scan keeps a
         suggested check's parameters against a generated spec of the same id (`keeps_saved`),
         evaluates it while proposed (no score) and scores it once active.
-      - Review follow-ups, if any, are added under this entry.
+      - Review follow-ups (CodeRabbit, head 3ee2b20): `sah.pattern` proposals take the
+        profile's value shapes (`A` letter, `9` digit, `{5+}`), not regular expressions, as the
+        check evaluates them with `pattern_regex`; a `sah.range` bound must convert to a finite
+        float; literal strings keep their spaces; a suggested check that cannot run on its
+        column (a `sah.range` on text) is isolated like a manual one (`cannot_run`) instead of
+        discarding the table's results; `move_connection` moves `rule_proposals` too; the editor
+        role is checked again on the locked asset's workspace after the gateway call, so a
+        table moved to another workspace meanwhile is refused and nothing is stored.
 
 ## Maintenance (nightly runs)
 

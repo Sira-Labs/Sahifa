@@ -31,7 +31,7 @@ from sahifa.services import llm
 from sahifa.settings import Settings
 
 from .conftest import CSRF, DB_URL, needs_db, owner_engine
-from .tenancy import default_workspace, make_tree, make_workspace, sql
+from .tenancy import add_member, default_workspace, make_tree, make_workspace, sql
 from .test_checks import asset_id, connect, make_asset, make_connection, scan
 
 pytestmark = [needs_db, pytest.mark.usefixtures("drops_workspaces")]
@@ -140,7 +140,7 @@ async def test_propose_stores_proposed_checks_with_reasoning(
                 {
                     "column": "email",
                     "type": "sah.pattern",
-                    "params": {"patterns": [r"^[^@\s]+@[^@\s]+$"]},
+                    "params": {"patterns": ["A{5+}@A{5+}.AAA"]},
                     "reasoning": "An e-mail address has one @ between two parts.",
                 },
             ]
@@ -336,6 +336,64 @@ async def test_not_configured_answers_503(client: AsyncClient, owner: Engine) ->
     assert missing.status_code == 404
 
 
+async def test_a_table_moved_during_the_call_is_refused(
+    owner: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The editor role is checked again on the workspace that would receive the check: a table
+    an org admin moved while the gateway was answering is refused when the caller is no editor
+    there, and nothing is stored."""
+    from .fake_idp import FakeIdp
+    from .test_auth_flow import ADMIN, ALLOWED, Env, auth_settings, browser, sign_in
+
+    idp = FakeIdp()
+    app = main.create_app(
+        auth_settings(tmp_path, llm_base_url=LLM_URL, llm_model=LLM_MODEL, llm_api_key=SecretStr(LLM_KEY)),
+        oidc=idp.client(),
+    )
+    env = Env(idp=idp, app=app, make=None, owner=owner)
+    shop = tmp_path / "shop"
+    write_shop(shop, rows=1000)
+    calls = {"n": 0}
+    other = {"id": ""}
+
+    async def move_meanwhile(
+        settings: Settings, messages: list[dict[str, str]], *, max_tokens: int | None = None
+    ) -> llm.Completion:
+        calls["n"] += 1
+        sql(owner, "UPDATE assets SET workspace_id = :w WHERE id = :a", w=other["id"], a=aid)
+        return llm.Completion(text=json.dumps({"proposals": [_proposal()]}), tokens_in=3, tokens_out=1)
+
+    async with LifespanManager(app), browser(app) as admin, browser(app) as ana:
+        await sign_in(env, admin, email=ADMIN)
+        await sign_in(env, ana, email=ALLOWED)
+        add_member(owner, default_workspace(owner), ALLOWED, "editor")
+        cid = await connect(admin, monkeypatch, shop)
+        await scan(admin, cid)
+        aid = await asset_id(admin, cid, "customers")
+        other["id"] = make_workspace(owner)
+        add_member(owner, other["id"], ALLOWED, "viewer")
+        sql(
+            owner,
+            "INSERT INTO llm_budgets (workspace_id, monthly_tokens, updated_by)"
+            " SELECT id, 100000, 'test' FROM workspaces WHERE is_default"
+            " ON CONFLICT (workspace_id) DO UPDATE SET monthly_tokens = 100000",
+        )
+        monkeypatch.setattr(llm, "post_completion", move_meanwhile)
+        answer = await ana.post(f"/api/assets/{aid}/proposals")
+        assert answer.status_code == 403, answer.text
+        assert answer.json()["detail"] == "forbidden_role"
+        assert calls["n"] == 1
+    assert sql(owner, "SELECT count(*) FROM rule_proposals WHERE asset_id = :a", a=aid)[0][0] == 0
+    suggested = "SELECT count(*) FROM checks WHERE asset_id = :a AND origin = 'suggested'"
+    assert sql(owner, suggested, a=aid)[0][0] == 0
+    # Put the table back under its connection's workspace, as the move left it behind.
+    sql(
+        owner,
+        "UPDATE assets SET workspace_id = (SELECT id FROM workspaces WHERE is_default) WHERE id = :a",
+        a=aid,
+    )
+
+
 async def test_approved_proposal_runs_and_scores_on_the_next_scan(
     configured: tuple[AsyncClient, Fake],
     owner: Engine,
@@ -383,26 +441,15 @@ async def test_proposals_are_scoped_by_workspace(owner: Engine) -> None:
     assert DB_URL
     a, b = make_workspace(owner), make_workspace(owner)
     tree_a, tree_b = make_tree(owner, a), make_tree(owner, b)
-    rows: dict[str, str] = {}
+    # The trigger filled the workspace from the asset.
     for ws, tree in ((a, tree_a), (b, tree_b)):
-        rid = str(uuid.uuid4())
-        rows[ws] = rid
-        sql(
-            owner,
-            "INSERT INTO rule_proposals (id, asset_id, check_id, reasoning, model, created_by)"
-            " VALUES (:id, :asset, :check, 'why', 'm', 'test')",
-            id=rid,
-            asset=tree["asset"],
-            check=tree["check"],
-        )
-        # The trigger filled the workspace from the asset.
-        filled = sql(owner, "SELECT workspace_id FROM rule_proposals WHERE id = :id", id=rid)[0][0]
-        assert str(filled) == ws
+        filled = sql(owner, "SELECT workspace_id FROM rule_proposals WHERE id = :id", id=tree["proposal"])
+        assert str(filled[0][0]) == ws
     db = Database(DB_URL)
     try:
         async with db.sessions() as s:
             s.info[WORKSPACES] = (uuid.UUID(a),)
-            assert set((await s.scalars(select(RuleProposal.id))).all()) == {uuid.UUID(rows[a])}
+            assert set((await s.scalars(select(RuleProposal.id))).all()) == {uuid.UUID(tree_a["proposal"])}
         async with db.sessions() as s:
             s.info[WORKSPACES] = (uuid.UUID(a), uuid.UUID(b))
             assert len((await s.scalars(select(RuleProposal.id))).all()) == 2
@@ -414,7 +461,22 @@ async def test_proposals_are_scoped_by_workspace(owner: Engine) -> None:
                         "INSERT INTO rule_proposals (id, asset_id, check_id, reasoning, model,"
                         " created_by) VALUES (gen_random_uuid(), :asset, :check, 'why', 'm', 'test')"
                     ),
-                    {"asset": tree_b["asset"], "check": tree_b["check"]},
+                    {"asset": tree_b["asset"], "check": fresh_check(owner, tree_b["asset"])},
                 )
     finally:
         await db.dispose()
+
+
+def fresh_check(owner: Engine, asset: str) -> str:
+    """Another check of `asset`, for a proposal row of its own."""
+    check = str(uuid.uuid4())
+    sql(
+        owner,
+        "INSERT INTO checks (id, asset_id, key, type, column_name, dimension, severity, kind, origin,"
+        " status, params) VALUES (:id, :asset, :key, 'sah.range', 'c', 'accuracy', 'high', 'baseline',"
+        " 'generated', 'active', '{}'::jsonb)",
+        id=check,
+        asset=asset,
+        key=f"fresh:{check}",
+    )
+    return check
