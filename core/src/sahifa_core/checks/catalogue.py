@@ -1223,6 +1223,9 @@ CATALOGUE: tuple[Check, ...] = (
 BY_TYPE: dict[str, Check] = {c.type: c for c in CATALOGUE}
 # Checks that count values. On a column of personal data a hand-written one would answer "is
 # this value in the table?" through its count, which the masked examples are there to prevent:
-# such a check is not imported (spec 033) and not run.
-VALUE_CHECKS = frozenset({"sah.accepted_values", "sah.pattern", "sah.distribution_shift"})
+# such a check is not imported (spec 033) and not run. `sap.client_consistency`'s `clients`
+# form compares a column against a list, the same question as `sah.accepted_values`.
+VALUE_CHECKS = frozenset(
+    {"sah.accepted_values", "sah.pattern", "sah.distribution_shift", "sap.client_consistency"}
+)
 LEADING_ZERO = LEADING_ZERO_NUMBER

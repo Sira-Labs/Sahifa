@@ -387,6 +387,32 @@ def test_pack_parameters_have_a_contract_form(sap_report: ScanReport) -> None:
             assert contract.params_problem(s.type, contract.clean_params(s.params)) is None, s
 
 
+def test_sap_contracts_round_trip(sap_report: ScanReport) -> None:
+    # A contract Sahifa exports for an SAP asset is imported back without a skipped rule; the
+    # two reference checks name two columns, as `sah.column_order` does.
+    docs = [contract.load_yaml(contract.dump_yaml(d)) for d in contract.contracts_of(sap_report).values()]
+    assets = {
+        a.ref.label: (
+            a.ref,
+            [
+                contract.ContractColumn(
+                    c.profile.name,
+                    c.profile.physical_type,
+                    c.profile.logical_type.value,
+                    c.profile.semantic_type,
+                    c.profile.role.value == "key",
+                )
+                for c in a.columns
+            ],
+        )
+        for a in sap_report.assets
+    }
+    saved, skipped = contract.saved_from_contracts(docs, assets)
+    assert skipped == []
+    types = {s.type for v in saved.values() for s in v}
+    assert {"sap.currency_reference", "sap.unit_reference"} <= types
+
+
 def test_a_missing_parent_is_unevaluated(tmp_path: Path) -> None:
     write_sap_sample(tmp_path, clean=True)
     first = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
