@@ -192,6 +192,9 @@ Rules:
     | `SAHIFA_SMTP_USER`, `SAHIFA_SMTP_PASSWORD` | unset | SMTP login; STARTTLS is on unless `SAHIFA_SMTP_STARTTLS=false` |
     | `SAHIFA_ALERT_RETRY_MINUTES`, `SAHIFA_ALERT_ATTEMPTS` | `5`, `3` | retry spacing and attempts before an alert delivery is marked failed |
     | `SAHIFA_ALERT_<NAME>` | — | the HMAC secret of a webhook alert channel, named by the channel's `secret_ref` (spec 035) |
+    | `SAHIFA_LLM_BASE_URL`, `SAHIFA_LLM_MODEL` | unset | an OpenAI-compatible endpoint and model for the LLM gateway (spec 039); unset, the gateway is off and the routes answer 503 `llm_not_configured` |
+    | `SAHIFA_LLM_API_KEY` | unset | sent as `Authorization: Bearer` to that endpoint; never stored or logged |
+    | `SAHIFA_LLM_TIMEOUT_S`, `SAHIFA_LLM_MAX_OUTPUT_TOKENS` | `30`, `1024` | timeout per request and the `max_tokens` of a request |
     | `SAHIFA_LOG_LEVEL` | `info` | |
 
     **Upload size at nginx.** CapRover's nginx refuses request bodies above its
