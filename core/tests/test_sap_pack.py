@@ -142,6 +142,18 @@ def test_zero_date_read_as_a_number_is_empty_not_invalid(tmp_path: Path) -> None
     assert [e.value for e in result.examples] == ["20261332"]
 
 
+def test_zero_in_a_text_dats_column_is_invalid(tmp_path: Path) -> None:
+    # With a 00000000 in the column the export keeps it text: `0` is then a value, not "no date".
+    rows = ["100,20260115"] * 8 + ["100,00000000", "100,0", "100,20261332"]
+    (tmp_path / "MARA.csv").write_text("MANDT,ERSDA\n" + "\n".join(rows) + "\n")
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "sap.dats_valid", "MARA", "ERSDA")
+    assert result.spec.params == {"numeric": False}
+    assert result.evaluated == 10  # only 00000000 is out of the domain; 0 and the bad date are in
+    assert result.failed == 2
+    assert {e.value for e in result.examples} == {"0", "20261332"}
+
+
 def test_currency_keys_are_read_from_tcurc(tmp_path: Path) -> None:
     (tmp_path / "TCURC.csv").write_text("WAERS,ISOCD\nZ01,Z01\nZ02,Z02\n")
     rows = ["100,Z01,12.50"] * 5 + ["100,Z02,99.00"] * 4 + ["100,QQQ,7.00"]
@@ -238,6 +250,18 @@ def test_a_parent_holding_several_clients_is_still_a_candidate(tmp_path: Path) -
     result = result_of(report, "sap.client_consistency", "BSEG", "KUNNR")
     assert result.evaluated == 10
     assert result.failed == 0
+
+
+def test_a_space_padded_reference_key_still_matches(tmp_path: Path) -> None:
+    # The SAP GUI pads ALPHA keys with spaces: the padded key is a reference and joins trimmed.
+    kna1 = ["100,0000000001"] * 10
+    (tmp_path / "KNA1.csv").write_text("MANDT,KUNNR\n" + "\n".join(kna1) + "\n")
+    bseg = ["100, 0000000001"] * 10 + ["100, 0000000000 ", "100,0000000009"]
+    (tmp_path / "BSEG.csv").write_text("MANDT,KUNNR\n" + "\n".join(bseg) + "\n")
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    result = result_of(report, "sap.client_consistency", "BSEG", "KUNNR")
+    assert result.evaluated == 11  # the zero-padded initial value is no reference
+    assert result.failed == 1  # only 0000000009 is unknown
 
 
 def test_the_sample_refuses_too_few_rows() -> None:

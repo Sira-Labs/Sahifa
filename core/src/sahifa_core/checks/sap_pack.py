@@ -28,15 +28,24 @@ class DatsValid(Check):
     def applies(self, col: ColumnProfile, ctx: Context) -> bool:
         return sap.looks_like_sap(ctx.asset) and sap.is_dats_column(col)
 
+    def params(self, col: ColumnProfile, ctx: Context) -> dict[str, Any]:
+        # `0` is SAP's "no date" only in a column read as a whole number (`is_dats_column`
+        # decides by the same fact); a text column holds `0` as a value of its own.
+        return {"numeric": col.logical_type == LogicalType.INTEGER}
+
     def evaluate_values(
         self, spec: CheckSpec, values: list[tuple[str, int]]
     ) -> tuple[int, int, list[tuple[str, int]]]:
-        dates = [(v, c) for v, c in values if not sap.is_empty_dats(v)]
+        numeric = bool(spec.params.get("numeric", False))
+        dates = [(v, c) for v, c in values if not sap.is_empty_dats(v, numeric=numeric)]
         bad = [(v, c) for v, c in dates if not sap.is_dats_value(v)]
         return sum(c for _, c in dates), sum(c for _, c in bad), sorted(bad, key=lambda x: -x[1])[:5]
 
     def failing_values(self, spec: CheckSpec, values: list[tuple[str, int]]) -> list[str] | None:
-        return [v for v, _c in values if not sap.is_empty_dats(v) and not sap.is_dats_value(v)]
+        numeric = bool(spec.params.get("numeric", False))
+        return [
+            v for v, _c in values if not sap.is_empty_dats(v, numeric=numeric) and not sap.is_dats_value(v)
+        ]
 
     def summary(self, spec: CheckSpec, n: int, k: int) -> str:
         return (
@@ -67,6 +76,7 @@ class AlphaConversion(Check):
             and (col.numeric_like or 0) == col.non_null
             and (col.leading_zero_numbers or 0) > 0
             and (col.max_length or 0) >= 2
+            and not sap.is_dats_column(col)
             and self._digits_only(col, ctx)
         )
 
@@ -286,7 +296,7 @@ class ClientConsistency(Check):
         if "clients" in spec.params:
             return f"{ctx.q(spec.column or '')} IS NOT NULL"
         t = ctx.d.as_text(ctx.q(spec.column or ""))
-        return f"{t} IS NOT NULL AND trim({t}) <> '' AND ltrim({t}, '0') <> ''"
+        return f"{t} IS NOT NULL AND trim({t}) <> '' AND ltrim(trim({t}), '0') <> ''"
 
     def fail(self, spec: CheckSpec, ctx: Context) -> str:
         if "clients" in spec.params:
@@ -301,7 +311,7 @@ class ClientConsistency(Check):
         cm = ctx.d.as_text(ctx.q(mine.name))
         return (
             f"NOT EXISTS (SELECT 1 FROM {ctx.src.full_ref(parent.ref)} AS p "
-            f"WHERE {pk} = {fk} AND {pm} = {cm})"
+            f"WHERE trim({pk}) = trim({fk}) AND {pm} = {cm})"
         )
 
     def accept(self, spec: CheckSpec, n: int, k: int) -> bool:

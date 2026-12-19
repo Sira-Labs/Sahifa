@@ -43,7 +43,10 @@ All are rule checks of severity high, key `sap.<name>:<asset label>:<column or c
   counter is no date field, however its name reads). A DATS field exported without quotes may
   have been read as `INTEGER`; a `00000000` in the column keeps it text because the zeros
   matter, and read as a number the same day arrives as `0` (both are SAP's "no date"; `0` is
-  an empty date only in a whole-number column, in a text column it is a value). Evaluated are
+  an empty date only in a whole-number column, in a text column it is a value). The check
+  stores which column it was generated on as its parameter `numeric` (`true` for an
+  `INTEGER` column, `false` for text; both shapes are contract forms), so in a text column
+  `0` is evaluated and fails. Evaluated are
   the non-null values other than the zero date (counted as empty, not invalid, per ADR-0014);
   fails a value that is not a valid calendar date in `YYYYMMDD` (month 13, 30 February, a
   year 0000). Evaluated in Python over the grouped values, evaluated and failing counts
@@ -51,7 +54,8 @@ All are rule checks of severity high, key `sap.<name>:<asset label>:<column or c
   `truncated` is decided by the grouped read itself (at most `MAX_GROUPS` groups; cut off when
   their counts fall short of the column's non-null values), not by the evaluated count.
 - **`sap.alpha_conversion`** (consistency, a column). Applies to a text column with at least 10
-  values, all digits, at least one with a leading zero (ALPHA-converted content). Parameter
+  values, all digits, at least one with a leading zero (ALPHA-converted content), that is not
+  a DATS column (`sap.is_dats_column`: a date column holding `00000000` is no ALPHA key). Parameter
   `width`: the most frequent value length (by row count, the longer on a tie), counted over all
   rows in one `GROUP BY length(…)` query — not over the 20 shown top values, which with more
   than 20 distinct values are only the repeated ones. The length is measured on the trimmed

@@ -199,7 +199,7 @@ def mandt_column(asset: AssetProfile) -> ColumnProfile | None:
     return next((c for c in asset.columns if c.name.upper() == "MANDT"), None)
 
 
-def is_empty_dats(value: str, *, numeric: bool = True) -> bool:
+def is_empty_dats(value: str, *, numeric: bool) -> bool:
     """SAP's "no date": `00000000`, or `0` when the field was read as a number (`numeric`).
     In a text column `0` is a value of its own and not an empty date."""
     return value == DATS_EMPTY or (numeric and value == "0")

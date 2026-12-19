@@ -248,6 +248,7 @@ PARAMS: dict[str, tuple[Form, ...]] = {
     "sah.volume_trend": ({"rate": _rate, "days": lambda v: _whole(v) and 7 <= v <= 366},),
     "eu.postcode": ({"country": lambda v: _text(v) and v in europe.POSTCODES},),
     "eu.national_id": ({"kind": lambda v: _text(v) and v in europe.NATIONAL_IDS},),
+    "sap.dats_valid": ({"numeric": lambda v: isinstance(v, bool)}, {}),
     "sap.alpha_conversion": ({"width": lambda v: _whole(v) and v >= 2},),
     "sap.client_consistency": (
         {"clients": _texts},

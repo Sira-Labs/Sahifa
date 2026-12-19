@@ -620,6 +620,14 @@ databases and files, and get in by invitation link; staging serves demos.
         read (closes the open point above; `counts_every_value` is gone). Not changed: a
         truncated deletion-flag count assumes any non-blank value is a flag, as the spec says
         (`L` and `S` count, not only `X`).
+      - Review of #95 (Fable 5.2, GLM-5.4, next round): `sap.dats_valid` stored which column it
+        was generated on as its parameter `numeric` (`true` for a whole-number column), so a
+        text column's `0` is evaluated and fails as the spec says
+        (`test_zero_in_a_text_dats_column_is_invalid`); `is_empty_dats` no longer has a default
+        for `numeric`. `sap.client_consistency` trims the reference domain
+        (`ltrim(trim(t), '0')`) and both sides of the key join (`trim`), so a space-padded key
+        matches (`test_a_space_padded_reference_key_still_matches`);
+        `sap.alpha_conversion` is not generated on a DATS column.
 - [x] **S8-4 European rule pack** — `docs/specs/037-european-rule-pack.md` (18 Dec)
       - Three rule checks on columns whose name says what they hold: `eu.postcode` (16
         countries, the country from the column name or the table's country column — never
