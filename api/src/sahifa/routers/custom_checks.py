@@ -38,6 +38,7 @@ async def _compiled(db: AsyncSession, asset: Asset, sql: str) -> Compiled:
     stored them. Raises 422 with the core's reason."""
     from sahifa_core.custom_sql import Table, compile_condition
     from sahifa_core.errors import UsageError
+    from sahifa_core.europe import personal_column_names
     from sahifa_core.models import AssetRef
     from sahifa_core.sql import DIALECTS
 
@@ -45,19 +46,32 @@ async def _compiled(db: AsyncSession, asset: Asset, sql: str) -> Compiled:
     kind = connection.kind if connection is not None else "duckdb"
     dialect = DIALECTS["postgres" if kind == "postgres" else "duckdb"]
     rows = await db.execute(
-        select(Asset.namespace, Asset.name, Asset.kind, AssetColumn.name, AssetColumn.semantic_type)
+        select(
+            Asset.namespace,
+            Asset.name,
+            Asset.kind,
+            AssetColumn.name,
+            AssetColumn.logical_type,
+            AssetColumn.semantic_type,
+        )
         .outerjoin(AssetColumn, AssetColumn.asset_id == Asset.id)
         .where(Asset.connection_id == asset.connection_id)
     )
     columns: dict[str, dict[str, str | None]] = {}
+    personal: dict[str, set[str]] = {}
     refs: dict[str, AssetRef] = {}
-    for namespace, name, asset_kind, column, semantic_type in rows:
+    for namespace, name, asset_kind, column, logical_type, semantic_type in rows:
         label = label_of(namespace, name)
         refs[label] = AssetRef(namespace=namespace, name=name, kind=asset_kind)  # type: ignore[arg-type]
         columns.setdefault(label, {})
         if column is not None:
             columns[label][column] = semantic_type
-    tables = {label: Table(ref=ref, columns=columns[label]) for label, ref in refs.items()}
+            if personal_column_names(column, logical_type, semantic_type):
+                personal.setdefault(label, set()).add(column)
+    tables = {
+        label: Table(ref=ref, columns=columns[label], personal=frozenset(personal.get(label, ())))
+        for label, ref in refs.items()
+    }
     try:
         return compile_condition(sql, dialect, tables[asset.label], tables)
     except UsageError as e:

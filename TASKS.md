@@ -568,6 +568,135 @@ databases and files, and get in by invitation link; staging serves demos.
         own error for one that cannot run (the error text can hold values from the data).
         Contracts show a custom rule and do not import one.
 
+- [x] **S8-4 European rule pack** — `docs/specs/037-european-rule-pack.md` (18 Dec)
+      - Three rule checks on columns whose name says what they hold: `eu.postcode` (16
+        countries, the country from the column name or the table's country column — never
+        guessed from the digits), `eu.vat_id` (format and check digit for AT, BE, DE, DK, ES,
+        FI, FR, IT, LU, PL, PT, SE; the Netherlands format only, since 2020 a one-person
+        business's number need not pass the 11-test) and `eu.national_id` (German Steuer-ID,
+        Dutch BSN, Belgian national number). ADR-0019.
+      - The evidence rule: a check on VAT or national numbers is kept only when four in five
+        values pass; a column of random digits with the right format is dropped (the demo
+        shop's `vat_id` is one), so the clean shop keeps its empty report. A locked check
+        stays. The check digits were verified against python-stdnum (LGPL, not a dependency).
+      - VAT IDs and national numbers are personal whatever the inferred type says:
+        `Check.personal` masks their examples. A national number read as a whole number is
+        checked with the digits as stored (a lost leading zero fails).
+      - The pack has `pack = "eu"`: the accuracy benchmark and `test_checks.py` cover the
+        generic pack; `test_eu_pack.py` covers the anonymised sample (`europe_sample.py`) and
+        `test_postcodes_are_checked_by_country` / `test_vat_numbers_are_checked_by_country`
+        the tables.
+      - Review follow-ups (PR #96): `eu.postcode` needs four in five of the seen values to
+        look like a postcode of some known country (`postcode_column_holds_postcodes`), so a
+        `cap` column of words and a `postal_address` column get no check while a `plz` column
+        of Dutch postcodes stays checked; the Belgian number accepts BIS months 21–32 and
+        41–52; the sample's `MIN_ROWS` is 10 (at 4 the evidence rule dropped its broken VAT
+        and national-ID columns; at 10 the French postcode column can be read as an integer,
+        so that one fault shows only with more rows). The CHANGELOG limits the evidence rule
+        to VAT and national IDs, the catalogue names the inferred `postcode_de` route and the
+        shape gate, spec 037 and ADR-0019 follow.
+      - Privacy fix from the review of PR #96: `Check.personal` masked only a check's own
+        examples; the column profile in the report still showed raw values of a national
+        number read as an integer (`top`, `min`, `max`, `quantiles`; 20 of 300 Steuer-IDs and
+        BSNs were in the report). A kept check with `personal = True` now masks the column's
+        profile as well (`profile.mask_personal`, called after the asset's checks and before
+        the report is built), and `test_no_value_of_a_personal_pack_column_is_in_the_report`
+        greps the whole report for the sample's raw VAT and national-ID values.
+      - Second review round of PR #96 (GLM second opinion and CodeRabbit): the column a pack
+        check names personal is now masked from the check candidates before the evidence rule
+        can drop one (`test_a_dropped_pack_candidate_still_masks_its_column`), and is never a
+        segment column of an explanation, which printed a BSN value in its text
+        (`test_a_personal_pack_column_is_never_a_segment_column`). `eu.postcode` applies to a
+        whole-number column as the national-ID check does
+        (`test_a_postcode_read_as_a_whole_number_is_checked`); French postcodes admit the
+        overseas departments and Monaco (`test_french_overseas_postcodes_are_valid`, 01000–
+        99999). The postcode country is the name's last word only (`zip_at_checkout` is no
+        Austrian column, `test_a_country_word_in_the_middle_of_a_name_is_not_the_country`),
+        then the table's country column, and only then the inferred `postcode_de`
+        (`test_the_country_column_beats_the_inferred_postcode_type`). Spec 037, ADR-0019 and
+        the catalogue follow.
+      - Third review round of PR #96 (Fable 5.2 and GLM-5.4 second opinion, head ce35bbd):
+        * **Blocker — other checks still printed a personal column's values.** Every check on
+          a personal column now masks its examples (`result_of` takes `personal_columns`), and
+          no generic candidate whose parameters carry the column's profile values
+          (`sah.range`, `sah.outliers`, `sah.distribution_shift`, `sah.accepted_values`, the
+          `mean` `sah.metric_anomaly`) is generated for it — before, `sah.outliers` carried
+          the median, `sah.range` min/max, `sah.whitespace` the raw numbers.
+        * **Blocker — a retired pack check un-masked the column.** The personal set is now
+          taken from the column names before `reconcile` and `accept`
+          (`scan._personal_columns`: every column a `Check.personal` check applies to).
+        * **Blocker — `national_id_kind` matched substrings** (`kunden_id_nr`, `obs_num`,
+          `jobs_name`, `insza`); hints now match the whole flattened name or a whole word.
+        * VAT names: prefix matching is gone (`vat_status`, `vat_rate`, `tva_rate`,
+          `iva_amount`, `vatican_city` are ordinary columns again); a name must be a known
+          VAT identifier or all VAT/identifier words.
+        * Postcode country order: name's last-word country code, then the asset's single
+          country (alpha-2 or alpha-3; a country outside the pack such as `US` means no check,
+          no `postcode_de` fallback), then the name's own word (`plz` in an `AT` table is
+          Austrian), then the inferred type only for a table without a country column.
+        * Belgian BIS months 20–32 and 40–52 (20 and 40 for month 00), vectors added;
+          `test_benchmark_small_run` pins `run_benchmark(now=...)` at noon instead of
+          tolerating the `sah.volume_trend` miss.
+        Spec 037, ADR-0019, catalogue and CHANGELOG follow.
+      - Fourth review round of PR #96 (CodeRabbit on `5f66e83`):
+        * **Major — a saved value-carrying check on a personal column still printed its
+          values.** After `reconcile`, a saved check whose `params` carry the column's values
+          (`sah.range`, `sah.outliers`, `sah.distribution_shift`, `sah.accepted_values`, the
+          `mean` `sah.metric_anomaly`) is not evaluated: it is listed as unevaluated
+          (`reason = personal_column`) and its `params` are withheld from the report
+          (`test_a_saved_value_carrying_check_on_a_personal_column_is_not_evaluated`).
+        * **Major — `sah.column_order` pair examples were unmasked** when the pair names a
+          personal column (`start_bsn`/`end_bsn`): `result_of` now checks every column the
+          spec names (`test_a_column_order_pair_of_national_ids_masks_its_examples`).
+        * **Major — `mask_personal` left `newest`** (the raw maximum date of a temporal
+          column) (`test_mask_personal_drops_a_temporal_columns_newest_date`).
+        * **Minor — the postcode evidence gate read only the shown top 20 values**; it now
+          counts all grouped observations through `Context.grouped`
+          (`test_a_postcode_gate_counts_all_values_not_only_the_top_twenty`).
+        * **Minor — a country column that names two countries fell back to `postcode_de`**;
+          the fallback now needs a table without a country column
+          (`test_a_country_column_with_two_countries_gives_no_inferred_postcode_fallback`).
+        Spec 037, ADR-0019 and CHANGELOG follow.
+      - Fifth review round of PR #96 (Fable 5.2 and GLM-5.4 second opinion, head 520d217):
+        * **Blocker (Fable) — the name-based personal set reached only the profile masking.**
+          A hand-written value check (`sah.pattern`, `sah.accepted_values`,
+          `sah.distribution_shift`) or a custom rule comparing a `bsn`/`steuer_id` column with a
+          fixed value was still evaluated, so the count answered "is this number in the
+          table?". `europe.personal_column_names` is now the single predicate: `missing_reason`
+          takes the personal set, `custom_sql.Table` carries `personal`, the contract import
+          checks the same set (`test_a_manual_value_check_on_a_national_id_column_is_not_evaluated`,
+          `test_a_custom_rule_that_names_a_national_id_value_is_not_evaluated`,
+          `test_a_contract_value_check_on_a_national_id_column_is_not_imported`).
+        * **Blocker (GLM) — `eu.postcode` fired on whole-number columns named `cap`/`cp`**
+          (`credit_cap`, `market_cap`, `cp`): `cap` and `cp` name a postcode on a text column
+          only (`test_an_integer_column_named_cap_or_cp_is_no_postcode_column`).
+        * `postal_no` read as Norway (`no` is "number"); `code_postal_us` fell back to the
+          table's country; a country column naming several countries let the name's word
+          decide (`plz` as German in a DE/AT/CH table): all three now give no check or follow
+          the country column (`test_a_postcode_word_with_no_is_not_norway`,
+          `test_a_postcode_named_for_a_country_outside_the_pack_gets_no_check`,
+          `test_a_postcode_word_in_a_table_of_several_countries_gets_no_check`), and the name's
+          own word is matched on the whole flattened name, not a substring.
+        * `idnr` alone is a plain "ID number" (only the whole name or beside `steuer`, never on
+          `ust_idnr`); `codice` / `partita` are qualifiers that need `iva`
+          (`test_a_word_that_only_contains_a_national_id_hint_is_no_national_id_column`,
+          `test_a_plain_word_is_no_vat_column`). Danish postcodes admit 0800–9999; French
+          postcodes drop `2A`/`2B` (department codes, not postcodes).
+        * Evidence rule: ADR-0019 states it is decided afresh at each scan (a check kept
+          earlier is dropped below four in five; the generic format check still reports the
+          column).
+        Spec 037, ADR-0019 and CHANGELOG follow.
+      - Not changed (nits, recorded): a written country prefix on a postcode (`L-1009`,
+        `D-10115`) still counts as invalid; `europe._this_year` reads the wall clock instead of
+        the scan's `now`, so a Belgian number of the current birth year depends on the clock;
+        the Belgian national number has no scan-level vector in the sample (unit vectors only).
+      - Open from the story's line: check 11 `sah.code_list` (built-in ISO 3166-2, NUTS and
+        ICD-10 lists are licensed data; an owner-uploaded list is a story of its own), check
+        21 `sah.mixed_types` and check 23 `sah.aggregate_balance`. Not built: other national
+        IDs (FR NIR, AT SVNr: lawful basis is the owner's call), VIES lookups, per-country
+        `postcode_*` semantic types (check 5 can still read a five-digit postcode column of
+        another country as German).
+
 ## Maintenance (nightly runs)
 
 - [x] **`python core` red on `main`: the benchmark depended on the hour** (19 Dec)
