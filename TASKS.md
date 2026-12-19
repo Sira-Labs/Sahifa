@@ -524,6 +524,10 @@ databases and files, and get in by invitation link; staging serves demos.
         page now says so ("Only this workspace's alerts among the 200 most recent of all your
         workspaces are shown…") instead of looking complete for the workspace
         (`says when the header workspace narrows the 200 most recent alerts of all workspaces`).
+        A row shows only its last action's error: starting a toggle or a removal resets the
+        other mutation, so a removal error is not hidden by an earlier toggle error and a
+        successful action clears the row's error
+        (`shows the error of the last action on a row, and a successful action clears it`).
 - [x] **S8-2 Alerts to email and webhooks** — `docs/specs/035-alerts.md` (18 Dec)
       - One outbox row (`alert_deliveries`) per enabled channel and change, written in the scan's
         transaction; the unique (channel, dedupe key) constraint is what makes it once per change:

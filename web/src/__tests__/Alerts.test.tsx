@@ -504,6 +504,32 @@ describe("the alerts page (spec 038)", () => {
     expect(rowOf("ops@example.org")).toBeTruthy();
   });
 
+  it("shows the error of the last action on a row, and a successful action clears it", async () => {
+    const opts = { failPatch: true, failDelete: true };
+    serve({}, opts);
+    renderApp("/alerts");
+    const user = userEvent.setup();
+    const table = await screen.findByRole("table", { name: "Alert channels" });
+    const row = () => within(table).getByRole("rowheader", { name: "ops@example.org" }).closest("tr")!;
+
+    await user.click(within(table).getByRole("button", { name: "Switch off ops@example.org" }));
+    expect((await within(row()).findByRole("alert")).textContent).toContain(
+      "only a workspace admin can change",
+    );
+
+    // The removal fails too: the row shows the removal's error, not the earlier toggle's.
+    await user.click(within(table).getByRole("button", { name: "Remove ops@example.org" }));
+    await waitFor(() =>
+      expect(within(row()).getByRole("alert").textContent).toContain("could not be removed"),
+    );
+    expect(within(row()).getByRole("alert").textContent).not.toContain("only a workspace admin");
+
+    // A toggle that works clears the failed removal's error.
+    opts.failPatch = false;
+    await user.click(within(table).getByRole("button", { name: "Switch off ops@example.org" }));
+    await waitFor(() => expect(within(row()).queryByRole("alert")).toBeNull());
+  });
+
   it("says when the header workspace narrows the 200 most recent alerts of all workspaces", async () => {
     const FINANCE_CHANNEL = "a0000000-0000-4000-8000-000000000003";
     const ana: Me = {

@@ -183,6 +183,16 @@ function ChannelRow({ channel, showWorkspace }: { channel: AlertChannel; showWor
     onSuccess: done,
   });
   const remove = useMutation({ mutationFn: () => api.deleteAlertChannel(channel.id), onSuccess: done });
+  // The row shows one error at a time: the last action's. A mutation keeps its error until it
+  // is reset, so starting one clears the other (review of #97).
+  const startToggle = () => {
+    remove.reset();
+    toggle.mutate();
+  };
+  const startRemove = () => {
+    toggle.reset();
+    remove.mutate();
+  };
   const error = toggle.error ?? remove.error;
 
   return (
@@ -211,7 +221,7 @@ function ChannelRow({ channel, showWorkspace }: { channel: AlertChannel; showWor
             disabled={reason !== null || toggle.isPending}
             title={reason ?? undefined}
             aria-label={`${channel.enabled ? "Switch off" : "Switch on"} ${channel.target}`}
-            onClick={() => toggle.mutate()}
+            onClick={startToggle}
           >
             {channel.enabled ? "Switch off" : "Switch on"}
           </button>
@@ -221,7 +231,7 @@ function ChannelRow({ channel, showWorkspace }: { channel: AlertChannel; showWor
             disabled={reason !== null || remove.isPending}
             title={reason ?? undefined}
             aria-label={`Remove ${channel.target}`}
-            onClick={() => remove.mutate()}
+            onClick={startRemove}
           >
             Remove
           </button>

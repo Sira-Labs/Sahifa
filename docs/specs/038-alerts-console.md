@@ -94,7 +94,9 @@ five routes of spec 035 as they are, with the types `AlertChannel`, `AlertChanne
    workspace, so a channel never goes to a workspace they only read.
 6. **Errors are shown where they happen.** A failed list shows the error panel with Retry; a
    failed create shows the API's message in the form; a failed toggle or removal shows it on the
-   row; the other rows stay.
+   row; the other rows stay. A row shows one error at a time — its most recent action's:
+   starting a toggle or a removal clears the other action's error, and a successful action
+   clears it too (review of #97).
 7. **Invariant.** The page reads and changes only the alert routes; no secret value is shown or
    sent — `secret_ref` is a variable's name.
 
@@ -132,6 +134,7 @@ Unit (`web/src/__tests__/Alerts.test.tsx`), rendering the app at `/alerts` with 
 `renders markup from an error as text`,
 `drops the channel filter when the filtered channel is removed or the header workspace changes`,
 `shows a failed toggle or removal on its row and leaves the other rows alone`,
+`shows the error of the last action on a row, and a successful action clears it`,
 `says when the header workspace narrows the 200 most recent alerts of all workspaces`,
 `says when a filter matches none of the 200 most recent alerts`.
 
