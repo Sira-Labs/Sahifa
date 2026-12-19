@@ -128,11 +128,15 @@ def run_benchmark(
     progress: Callable[[str], None] | None = None,
     now: datetime | None = None,
 ) -> AccuracyReport:
-    """Run the benchmark; raises `UsageError` on bad options. `now` pins the shop's clock and
-    the scans' clock for a deterministic run; the wall clock when unset."""
+    """Run the benchmark; raises `UsageError` on bad options.
+
+    `now` is the day the shops end on and the time their scans measure against (the clock
+    when unset). A fixed `now` makes the run reproducible: the shops' newest day, and so the
+    rows of the day a baseline judges, otherwise depends on the hour the run starts.
+    """
     validate(seeds, rows, sample_rows)
     say = progress or (lambda _m: None)
-    now = now or datetime.now(UTC).replace(microsecond=0)
+    now = (now or datetime.now(UTC)).replace(microsecond=0)
     acc = {t: CheckAccuracy(t, BY_TYPE[t].kind) for t in CHECKS}
     report = AccuracyReport(seeds, rows, sample_rows, now.isoformat())
     full = ScanOptions(sample_rows=0, now=now)
