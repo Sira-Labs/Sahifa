@@ -568,6 +568,26 @@ databases and files, and get in by invitation link; staging serves demos.
         own error for one that cannot run (the error text can hold values from the data).
         Contracts show a custom rule and do not import one.
 
+## Sprint 9 — rules proposed by an LLM (R3)
+
+- [x] **S9-1 LLM gateway** — `docs/specs/039-llm-gateway.md` (19 Dec)
+      - The gateway is an OpenAI-compatible chat completions endpoint (`SAHIFA_LLM_BASE_URL`,
+        `SAHIFA_LLM_MODEL`, optional `SAHIFA_LLM_API_KEY`); unset URL or model means off and the
+        routes answer 503 `llm_not_configured`. The key is only ever the `Authorization` header.
+      - Budgets per workspace in `llm_budgets` (monthly tokens, 0 without a row: nothing is sent
+        until an admin sets one), usage in `llm_requests` (`ok` rows of the UTC calendar month
+        count; error rows do not). The check is before the call and the usage counted after it,
+        so a request that crosses the limit is counted in full and the next one is refused.
+      - `services/llm.py` is the only place a prompt with data is built: whitelisted profile
+        fields, numeric measures only, at most 200 columns and 50 examples, and every example
+        value truncated to 200 characters and masked by `sahifa_core.semantics.mask` whatever
+        its stored `masked` flag says. SQL, summaries and other evidence are not copied.
+      - `POST …/llm/test` sends Sahifa's own words only (no data); `POST …/llm/describe` sends a
+        table's profile and returns the model's description without storing it (purpose
+        `asset_description`). Both are admin-only and need a budget; `PUT …/llm/budget` writes
+        the audit entry `llm_budget.updated`.
+      - No web page: the routes are the surface until a later sprint.
+
 ## Maintenance (nightly runs)
 
 - [x] **CI red on every PR: vulnerable API dependencies and a core test that expired**
