@@ -73,6 +73,13 @@ function AddChannel({ adminOf }: { adminOf: { id: string; name: string; is_defau
     create.mutate(body);
   }
 
+  // A failed submission's message belongs to the values it sent: editing any field clears it.
+  // While a submission is pending the fields are disabled, so it keeps its message.
+  function edited() {
+    if (!create.isPending) create.reset();
+  }
+  const busy = create.isPending;
+
   return (
     <form className="card stack-sm" aria-label="Add an alert channel" onSubmit={submit}>
       <h2>Add a channel</h2>
@@ -88,7 +95,11 @@ function AddChannel({ adminOf }: { adminOf: { id: string; name: string; is_defau
           id={kindId}
           className="input input-small"
           value={kind}
-          onChange={(e) => setKind(e.target.value as AlertChannelKind)}
+          disabled={busy}
+          onChange={(e) => {
+            setKind(e.target.value as AlertChannelKind);
+            edited();
+          }}
         >
           <option value="email">Email</option>
           <option value="webhook">Webhook</option>
@@ -104,8 +115,12 @@ function AddChannel({ adminOf }: { adminOf: { id: string; name: string; is_defau
           type={kind === "email" ? "email" : "url"}
           maxLength={2000}
           value={target}
+          disabled={busy}
           placeholder={kind === "email" ? "ops@example.org" : "https://ops.example.org/hooks/sahifa"}
-          onChange={(e) => setTarget(e.target.value)}
+          onChange={(e) => {
+            setTarget(e.target.value);
+            edited();
+          }}
         />
       </div>
       {kind === "webhook" && (
@@ -118,8 +133,12 @@ function AddChannel({ adminOf }: { adminOf: { id: string; name: string; is_defau
             className="input"
             maxLength={200}
             value={secret}
+            disabled={busy}
             placeholder="SAHIFA_ALERT_OPS"
-            onChange={(e) => setSecret(e.target.value)}
+            onChange={(e) => {
+              setSecret(e.target.value);
+              edited();
+            }}
           />
           <p className="muted text-sm">
             The name of a <code>SAHIFA_ALERT_*</code> variable on the API, never the secret itself.
@@ -135,7 +154,11 @@ function AddChannel({ adminOf }: { adminOf: { id: string; name: string; is_defau
             id={workspaceId}
             className="input input-small"
             value={chosen}
-            onChange={(e) => setPicked(e.target.value)}
+            disabled={busy}
+            onChange={(e) => {
+              setPicked(e.target.value);
+              edited();
+            }}
           >
             {adminOf.map((w) => (
               <option key={w.id} value={w.id}>
@@ -150,7 +173,11 @@ function AddChannel({ adminOf }: { adminOf: { id: string; name: string; is_defau
           id={enabledId}
           type="checkbox"
           checked={enabled}
-          onChange={(e) => setEnabled(e.target.checked)}
+          disabled={busy}
+          onChange={(e) => {
+            setEnabled(e.target.checked);
+            edited();
+          }}
         />
         <label htmlFor={enabledId}>Send alerts to this channel</label>
       </div>

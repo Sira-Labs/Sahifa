@@ -66,7 +66,7 @@ function serve(
     failChannels?: boolean;
     failPatch?: boolean;
     failDelete?: boolean;
-    onCreate?: (body: unknown) => Response | undefined;
+    onCreate?: (body: unknown) => Response | Promise<Response> | undefined;
   } = {},
 ) {
   let channels = initial.channels ?? [channel(), hook()];
@@ -228,6 +228,56 @@ describe("the alerts page (spec 038)", () => {
     const alert = await within(form).findByRole("alert");
     expect(alert.textContent).toContain("an alert channel with this target exists in the workspace");
     expect((within(form).getByRole("button", { name: "Add channel" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("clears a failed submission's message when its input changes", async () => {
+    serve(
+      { channels: [], deliveries: [] },
+      { onCreate: () => json({ detail: "an alert channel with this target exists in the workspace" }, 409) },
+    );
+    renderApp("/alerts");
+    const user = userEvent.setup();
+
+    const form = await screen.findByRole("form", { name: "Add an alert channel" });
+    const target = within(form).getByLabelText("Email address") as HTMLInputElement;
+    await user.type(target, "ops@example.org");
+    await user.click(within(form).getByRole("button", { name: "Add channel" }));
+    await within(form).findByRole("alert");
+    // The message belongs to the address it was about: another address clears it.
+    await user.type(target, "x");
+    await waitFor(() => expect(within(form).queryByRole("alert")).toBeNull());
+    expect(target.value).toBe("ops@example.orgx");
+  });
+
+  it("locks the form while a channel is being created and starts over once it is", async () => {
+    let finish: (r: Response) => void = () => {};
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    serve({ channels: [], deliveries: [] }, { onCreate: () => pending });
+    renderApp("/alerts");
+    const user = userEvent.setup();
+
+    const form = await screen.findByRole("form", { name: "Add an alert channel" });
+    const target = within(form).getByLabelText("Email address") as HTMLInputElement;
+    await user.type(target, "ops@example.org");
+    await user.click(within(form).getByRole("button", { name: "Add channel" }));
+    // While the request runs no field can be edited: a draft typed meanwhile would be
+    // cleared by the success, which only knows the channel it sent.
+    await waitFor(() => expect(target.disabled).toBe(true));
+    expect((within(form).getByRole("combobox", { name: "Kind" }) as HTMLSelectElement).disabled).toBe(true);
+    expect((within(form).getByLabelText("Send alerts to this channel") as HTMLInputElement).disabled).toBe(true);
+    expect((within(form).getByRole("button", { name: "Adding…" }) as HTMLButtonElement).disabled).toBe(true);
+
+    finish(
+      json(
+        channel({ id: "a0000000-0000-4000-8000-000000000009", target: "ops@example.org", created_at: "2026-12-18T10:00:00Z" }),
+        201,
+      ),
+    );
+    await waitFor(() => expect(target.value).toBe(""));
+    expect(target.disabled).toBe(false);
+    expect(within(form).getByRole("button", { name: "Add channel" })).toBeTruthy();
   });
 
   it("lets an admin switch a channel off and remove another", async () => {
