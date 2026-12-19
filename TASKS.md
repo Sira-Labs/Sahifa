@@ -808,6 +808,38 @@ databases and files, and get in by invitation link; staging serves demos.
         no longer leave the install; the connection test's `reply` is 200 characters.
       - No web page: the routes are the surface until a later sprint.
 
+- [x] **S9-2 Rule proposals from profiles and column semantics** — `docs/specs/040-rule-proposals.md` (19 Dec)
+      - `POST /api/assets/{id}/proposals` (editor) sends the table's sanitized profile (the
+        prompt of spec 039, built only by `services/llm.py`) with `services/proposals.py`'s
+        `PROPOSE_TASK`: a JSON answer `{"proposals": [...]}`, at most 20 entries. Each entry
+        is validated against a fixed set of proposable catalogue types — the self-contained
+        rule checks `sah.not_null`, `not_blank`, `unique`, `whitespace`, `non_printing`,
+        `future_dates`, `implausible_dates` and, with typed params, `sah.range`,
+        `sah.length`, `sah.accepted_values`, `sah.pattern`. No SQL, no other table, no
+        measured values; `sah.custom_sql` is never proposable.
+      - A valid proposal is stored as a `checks` row `status=proposed`, `origin=suggested`,
+        key `type:asset:column`, with a `created` event and one audit entry `check.propose`;
+        the reasoning (at most 1,000 chars, no NUL) is in `rule_proposals` (migration 0019,
+        workspace-owned through the asset, forced RLS). Skips come back as
+        `{index, reason}`: `invalid_proposal`, `unknown_column`, `not_proposable`,
+        `invalid_params`, `already_exists`, `too_many`. An unreadable answer is 422
+        `unreadable_proposals` and stores nothing (the ledger row stays `ok`).
+      - The call goes through the gateway with purpose `rule_proposal`; budget, 503/429/502
+        mapping and the ledger as spec 039. `GET /api/assets/{id}/proposals` (viewer) lists
+        the stored proposals with reasoning and the check's current status.
+      - Approval is spec 007's route (proposed → active; reject → retired). Core: `reconcile`
+        and `persist_checks` treat origin `suggested` like `manual` — a scan keeps a
+        suggested check's parameters against a generated spec of the same id (`keeps_saved`),
+        evaluates it while proposed (no score) and scores it once active.
+      - Review follow-ups (CodeRabbit, head 3ee2b20): `sah.pattern` proposals take the
+        profile's value shapes (`A` letter, `9` digit, `{5+}`), not regular expressions, as the
+        check evaluates them with `pattern_regex`; a `sah.range` bound must convert to a finite
+        float; literal strings keep their spaces; a suggested check that cannot run on its
+        column (a `sah.range` on text) is isolated like a manual one (`cannot_run`) instead of
+        discarding the table's results; `move_connection` moves `rule_proposals` too; the editor
+        role is checked again on the locked asset's workspace after the gateway call, so a
+        table moved to another workspace meanwhile is refused and nothing is stored.
+
 ## Sprint 10 — dependencies, entity resolution (R3)
 
 - [x] **S10-1 Functional dependencies** — `docs/specs/041-functional-dependencies.md` (19 Dec)
