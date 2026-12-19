@@ -8,7 +8,7 @@ import json
 import re
 from collections import Counter
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -91,12 +91,12 @@ def recount_drift(t: Rows, clean: Rows, check: str, asset: str, column: str | No
         newest = max(stamp(r["occurred_at"]) for r in t[asset])
         return int(newest < max(stamp(r["occurred_at"]) for r in clean[asset]))
     if check == "sah.volume_trend":
-        # One short day: the day before the newest has fewer than half the rows it had.
-        def per_day(rows: list[dict[str, str]]) -> Counter[object]:
+        # The day before the newest has no rows: a load that did not run.
+        def per_day(rows: list[dict[str, str]]) -> Counter[date]:
             return Counter(stamp(r["occurred_at"]).date() for r in rows)
 
         now_days, clean_days = per_day(t[asset]), per_day(clean[asset])
-        day, clean_day = sorted(now_days)[-2], sorted(clean_days)[-2]
+        day, clean_day = max(now_days) - timedelta(days=1), max(clean_days) - timedelta(days=1)
         return int(now_days[day] < clean_days[clean_day] / 2)
     if check == "sah.schema_drift":
         return len(set(t[asset][0]) ^ set(clean[asset][0]))
@@ -159,11 +159,10 @@ def test_every_check_has_a_fault() -> None:
 
 
 def test_benchmark_small_run() -> None:
-    # The clock is pinned, so the smoke run is the same at any wall-clock time; noon gives the
-    # newest day enough hours of rows for the volume trend of spec 029 (at 06:00 it missed a
-    # seed at some dates, a conformal-interval width effect, not a check regression).
-    bench_now = datetime(2026, 10, 2, 12, 0, tzinfo=UTC)
-    report = run_benchmark(seeds=2, rows=MIN_DRIFT_ROWS, sample_rows=300, now=bench_now)
+    # The clock is pinned: the shops end on `now`, and the newest day of the events decides
+    # which rows a baseline judges, so the run's result would otherwise depend on the hour.
+    report = run_benchmark(seeds=2, rows=MIN_DRIFT_ROWS, sample_rows=300, now=NOW)
+    assert report.started_at == NOW.isoformat()
     by_check = report.by_check()
     assert set(by_check) == set(CHECKS)
     for m in report.checks:

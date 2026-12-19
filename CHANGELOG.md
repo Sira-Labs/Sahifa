@@ -152,6 +152,11 @@ All notable changes to this project are documented here. The format follows
   in the header, and `SAHIFA_ORG_NAME` for the name shown there.
 
 ### Fixed
+- **The accuracy benchmark no longer depends on the hour it starts.** `run_benchmark` takes
+  `now` like `ScanOptions` and the small-run test pins it. The drift twin's events feed now
+  has a day without rows (a load that did not run) instead of a day keeping a fifth of its
+  rows: in the smallest shop that left about 6 rows, below the interval's lower end only in
+  some shops, so `python core` failed on `main` depending on the time of day.
 - **A workspace with scanned uploads can be deleted.** Deleting it failed with a server error
   as soon as one of its scans had findings.
 - **A failing API is no longer flooded by the web app.** When the session check failed, every
