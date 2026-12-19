@@ -13,6 +13,7 @@ dependencies = [
     "sqlglot>=30.40",
     # Data contracts as ODCS YAML (spec 033); MIT.
     "pyyaml>=6",
+    "splink>=5.0.0",
 ]
 
 [project.optional-dependencies]
@@ -64,7 +65,7 @@ packages = ["sahifa_core"]
 mypy_path = "src"
 
 [[tool.mypy.overrides]]
-module = ["duckdb", "duckdb.*"]
+module = ["duckdb", "duckdb.*", "pyarrow", "pyarrow.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
