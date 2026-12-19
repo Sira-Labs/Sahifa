@@ -883,6 +883,57 @@ def test_a_manual_value_check_on_a_national_id_column_is_not_evaluated(tmp_path:
     assert not [r for r in asset.checks if r.spec.id == saved.id]
 
 
+@pytest.mark.parametrize(
+    ("header", "column", "check_type", "params"),
+    [
+        (
+            "bsn",  # name-based personal column (spec 037 behaviour 4)
+            "bsn",
+            "sah.pattern",
+            {"patterns": ["999999999"]},
+        ),
+        (
+            "email",  # semantic type `email` is personal (spec 033 behaviour 4)
+            "email",
+            "sah.accepted_values",
+            {"values": ["a@example.org"]},
+        ),
+    ],
+)
+def test_a_suggested_value_check_on_a_personal_column_is_not_evaluated(
+    tmp_path: Path, header: str, column: str, check_type: str, params: dict[str, list[str]]
+) -> None:
+    # A proposal from the model (`origin="suggested"`, spec 040) is evaluated while only
+    # `proposed`; a value check on it would count rows against values the model wrote
+    # before anyone approved the check, so it is withheld like a manual one.
+    values = (
+        ["486398614", "111222333", "123456782"]
+        if header == "bsn"
+        else ["a@example.org", "b@example.org", "c@example.org"]
+    )
+    rows = [[str(i), values[i % 3]] for i in range(1, 31)]
+    write_csv(tmp_path, "people", ["id", header], rows)
+    first = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    ref = first.assets[0].ref
+    saved = CheckSpec(
+        id=f"{check_type}:{ref.label}:{column}",
+        type=check_type,
+        asset=ref,
+        column=column,
+        params=params,
+        dimension=Dimension.VALIDITY,
+        severity=Severity.MEDIUM,
+        kind="manual",
+        status=CheckStatus.PROPOSED,
+        origin="suggested",
+    )
+    second = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW), saved={ref.label: [saved]})
+    asset = next(a for a in second.assets if a.ref.label == ref.label)
+    held = [u for u in asset.unevaluated if u.spec.id == saved.id]
+    assert held and held[0].reason == "personal_column"
+    assert not [r for r in asset.checks if r.spec.id == saved.id]
+
+
 def test_a_custom_rule_that_names_a_national_id_value_is_not_evaluated(tmp_path: Path) -> None:
     bsns = ["486398614", "111222333", "123456782"]
     rows = [[str(i), bsns[i % 3]] for i in range(1, 31)]

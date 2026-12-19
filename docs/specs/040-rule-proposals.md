@@ -67,6 +67,13 @@ Each proposal is `{"column": str, "type": str, "params": {...}, "severity": str|
   itself, never the table's other results; the person sees the rule before approving it.
 - Dimension and kind are the catalogue class's (`sah.range`, `sah.length`,
   `sah.accepted_values` and `sah.pattern` are baselines; the rest are rules).
+- A value check (`sah.accepted_values`, `sah.pattern`) on a personal column is skipped with
+  `personal_column`: the column's semantic type is in the personal set (`semantics.PERSONAL`,
+  e.g. `email`) or its name is a VAT or national-ID column (`europe.personal_column_names`),
+  as the contract import refuses it. The scan never evaluates such a check (spec 033
+  behaviour 4, spec 037 behaviour 4), so storing it would leave the editor with a proposal
+  that cannot run; and counting rows against values the model wrote would answer whether a
+  value is in the table before anyone approved the rule.
 
 ### What leaves the install
 
@@ -103,7 +110,9 @@ origin is `manual` **or `suggested`**: a scan evaluates a `suggested` check (pro
 or locked) with its stored parameters, whatever the profile says now, and never a generated
 spec with the same id. The scan's persistence (`persist_checks`) likewise does not regenerate
 a `suggested` check. Proposed checks are evaluated and shown but do not score; once approved
-(active) they score (spec 007).
+(active) they score (spec 007). The scan's `personal_column` guard for value checks
+(`missing_reason`) covers `suggested` like `manual`: a `sah.accepted_values` or `sah.pattern`
+on a personal column is listed as unevaluated and never run, whatever the check's status.
 
 ### Routes
 
@@ -137,6 +146,8 @@ sees (404 otherwise). Answers carry `workspace` and `role` like other workspace 
      `invalid_proposal` (also an unknown `severity`);
    - `column` is not a column of the asset → `unknown_column`;
    - `type` is not in the table above → `not_proposable`;
+   - `type` is a value check (`sah.accepted_values`, `sah.pattern`) and `column` is a
+     personal column → `personal_column`;
    - `params` do not match the type's rule → `invalid_params`;
    - the asset already has a check of that `type` and column, in any status (including a
      retired one, and one stored earlier in the same answer) → `already_exists`.
@@ -174,7 +185,7 @@ sees (404 otherwise). Answers carry `workspace` and `role` like other workspace 
       audit entry; the model's source text is in no audit entry and no ledger row.
 - [x] Skips: unknown column, non-proposable type (e.g. `sah.custom_sql`), bad params,
       an existing check (any status), a duplicate inside the same answer, more than 20
-      entries.
+      entries, and a value check on a personal column (`personal_column`).
 - [x] A non-JSON or wrongly shaped answer is 422 `unreadable_proposals` and stores no
       check; the ledger has the `ok` row.
 - [x] Budget, configuration and failure mapping as in spec 039 (503, 429, 502), nothing
@@ -191,7 +202,8 @@ sees (404 otherwise). Answers carry `workspace` and `role` like other workspace 
 
 Unit (`api/tests/test_proposals_unit.py`): `test_parse_answer_accepts_object_list_and_fences`,
 `test_parse_answer_refuses_other_shapes`, `test_proposal_params_are_validated_per_type`,
-`test_proposal_drops_unknown_columns_and_types`, `test_proposal_reasoning_is_bounded`.
+`test_proposal_drops_unknown_columns_and_types`, `test_a_value_check_on_a_personal_column_is_skipped`,
+`test_proposal_reasoning_is_bounded`.
 
 Integration (`api/tests/test_proposals.py`, needs `SAHIFA_TEST_DATABASE_URL`):
 `test_propose_stores_proposed_checks_with_reasoning`,
@@ -203,6 +215,7 @@ Integration (`api/tests/test_proposals.py`, needs `SAHIFA_TEST_DATABASE_URL`):
 `test_proposals_are_scoped_by_workspace`.
 
 Core (`core/tests/test_lifecycle.py`): `test_suggested_check_is_kept_against_generated`.
+`core/tests/test_eu_pack.py`: `test_a_suggested_value_check_on_a_personal_column_is_not_evaluated`.
 `core/tests/test_contract.py`: `test_a_suggested_check_that_cannot_run_costs_only_itself`.
 `api/tests/test_workspaces.py`: the move moves `rule_proposals` with the tree.
 `api/tests/test_matrix.py`: both routes in `OPS`.

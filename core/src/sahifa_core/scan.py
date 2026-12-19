@@ -323,7 +323,7 @@ def missing_reason(
             return "personal_column"
         except SahifaError:
             return None  # listed as `cannot_run` with its reason when the scan tries it
-    if s.origin == "manual" and s.type in VALUE_CHECKS:
+    if s.origin in KEPT_ORIGINS and s.type in VALUE_CHECKS:
         column = ctx.asset.column(s.column or "")
         if column is not None and (
             column.semantic_type in semantics.PERSONAL or column.name in personal_columns

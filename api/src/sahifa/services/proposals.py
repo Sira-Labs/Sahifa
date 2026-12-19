@@ -59,6 +59,7 @@ SKIP_REASONS = (
     "invalid_proposal",
     "unknown_column",
     "not_proposable",
+    "personal_column",
     "invalid_params",
     "already_exists",
     "too_many",
@@ -119,7 +120,7 @@ def parse_answer(text: str) -> list[Any]:
         body = "\n".join(lines).strip()
     try:
         payload = json.loads(body)
-    except ValueError as e:
+    except (ValueError, RecursionError) as e:
         raise ProposalAnswerError("the answer is not JSON of proposed rules") from e
     if isinstance(payload, dict):
         entries = payload.get("proposals")
@@ -154,6 +155,10 @@ def _text(value: Any, *, limit: int = STRING_MAX) -> str | None:
     its spaces matter. Trimming only decides whether it is empty.
     """
     if not isinstance(value, str) or "\x00" in value:
+        return None
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:  # a lone surrogate (a cut-off escape) is no literal value
         return None
     if not value.strip() or len(value) > limit:
         return None
@@ -219,9 +224,19 @@ def normalize_params(check_type: str, raw: Any) -> dict[str, Any] | None:
     return None
 
 
-def validate(entry: Any, *, columns: set[str] | frozenset[str]) -> Draft | str:
-    """One answer entry as a `Draft`, or the skip reason as a string (spec 040, behaviour 1)."""
-    from sahifa_core.checks import BY_TYPE
+def validate(
+    entry: Any,
+    *,
+    columns: set[str] | frozenset[str],
+    personal: set[str] | frozenset[str] = frozenset(),
+) -> Draft | str:
+    """One answer entry as a `Draft`, or the skip reason as a string (spec 040, behaviour 1).
+
+    `personal` is the names of the table's personal columns (semantic type in the personal
+    set, or named like a VAT or national-ID column); a value check on one of them is refused
+    here, as the contract import refuses it, because the scan would never evaluate it.
+    """
+    from sahifa_core.checks import BY_TYPE, VALUE_CHECKS
 
     if not isinstance(entry, Mapping):
         return "invalid_proposal"
@@ -233,12 +248,16 @@ def validate(entry: Any, *, columns: set[str] | frozenset[str]) -> Draft | str:
     if not isinstance(reasoning, str):
         return "invalid_proposal"
     text = reasoning.replace("\x00", "").strip()[:REASONING_MAX]
-    if not text:
+    # A lone surrogate (a cut-off escaped character in the answer) cannot be stored as UTF-8.
+    text = text.encode("utf-8", "replace").decode("utf-8")
+    if not text.strip():
         return "invalid_proposal"
     if column not in columns:
         return "unknown_column"
     if check_type not in PROPOSABLE_SET:
         return "not_proposable"
+    if check_type in VALUE_CHECKS and column in personal:
+        return "personal_column"
     params = normalize_params(check_type, entry.get("params"))
     if params is None:
         return "invalid_params"

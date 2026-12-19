@@ -22,7 +22,7 @@ def test_parse_answer_accepts_object_list_and_fences() -> None:
 
 @pytest.mark.parametrize(
     "text",
-    ["", "ok", "not json", "{}", '{"proposals": "none"}', '{"other": []}', "42", "null"],
+    ["", "ok", "not json", "{}", '{"proposals": "none"}', '{"other": []}', "42", "null", "[" * 100000],
 )
 def test_parse_answer_refuses_other_shapes(text: str) -> None:
     with pytest.raises(ProposalAnswerError):
@@ -100,6 +100,40 @@ def test_proposal_drops_unknown_columns_and_types() -> None:
     assert isinstance(high, Draft) and high.severity == "high"
     # A literal NUL in the column name is not a column of the table.
     assert validate(good | {"column": "a\x00b"}, columns=COLUMNS) == "unknown_column"
+    # A lone surrogate in a value or a shape cannot be stored (the insert would fail as a 500).
+    surrogate_values = {
+        "column": "name",
+        "type": "sah.accepted_values",
+        "params": {"values": ["\ud83d"]},
+        "reasoning": "r",
+    }
+    assert validate(surrogate_values, columns=COLUMNS) == "invalid_params"
+    surrogate_shape = good | {"params": {"patterns": ["AAA\ud83d"]}}
+    assert validate(surrogate_shape, columns=COLUMNS) == "invalid_params"
+
+
+def test_a_value_check_on_a_personal_column_is_skipped() -> None:
+    personal = {"email"}
+    columns = COLUMNS | personal
+    pattern = {
+        "column": "email",
+        "type": "sah.pattern",
+        "params": {"patterns": ["A{5+}@A{5+}.AAA"]},
+        "reasoning": "r",
+    }
+    accepted = {
+        "column": "email",
+        "type": "sah.accepted_values",
+        "params": {"values": ["a@example.org"]},
+        "reasoning": "r",
+    }
+    assert validate(pattern, columns=columns, personal=personal) == "personal_column"
+    assert validate(accepted, columns=columns, personal=personal) == "personal_column"
+    # A check that states no value, or one on another column, is stored as before.
+    not_null = {"column": "email", "type": "sah.not_null", "reasoning": "r"}
+    assert isinstance(validate(not_null, columns=columns, personal=personal), Draft)
+    elsewhere = pattern | {"column": "name"}
+    assert isinstance(validate(elsewhere, columns=columns, personal=personal), Draft)
 
 
 def test_proposal_reasoning_is_bounded() -> None:
@@ -110,6 +144,10 @@ def test_proposal_reasoning_is_bounded() -> None:
     nul = {"column": "id", "type": "sah.not_null", "reasoning": "a\x00b"}
     cleaned = validate(nul, columns=COLUMNS)
     assert isinstance(cleaned, Draft) and cleaned.reasoning == "ab"
+    # A lone surrogate from a cut-off escape is replaced, not left to fail the UTF-8 insert.
+    broken = {"column": "id", "type": "sah.not_null", "reasoning": "broken \ud83d emoji"}
+    fixed = validate(broken, columns=COLUMNS)
+    assert isinstance(fixed, Draft) and fixed.reasoning == "broken ? emoji"
 
 
 def test_the_prompt_lists_every_proposable_type() -> None:

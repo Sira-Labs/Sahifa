@@ -138,7 +138,22 @@ async def propose_rules(
     asset = locked
     caller.require(asset.workspace_id, "editor", action="proposal.create")
 
-    names = set(await db.scalars(select(AssetColumn.name).where(AssetColumn.asset_id == asset_id)))
+    from sahifa_core import europe, semantics
+
+    column_rows = (
+        await db.execute(
+            select(AssetColumn.name, AssetColumn.logical_type, AssetColumn.semantic_type).where(
+                AssetColumn.asset_id == asset_id
+            )
+        )
+    ).all()
+    names = {name for name, _, _ in column_rows}
+    personal = {
+        name
+        for name, logical_type, semantic_type in column_rows
+        if semantic_type in semantics.PERSONAL
+        or europe.personal_column_names(name, logical_type, semantic_type)
+    }
     existing_rows = (
         await db.execute(select(Check.type, Check.column_name).where(Check.asset_id == asset_id))
     ).all()
@@ -151,7 +166,7 @@ async def propose_rules(
         if index >= proposals.MAX_PROPOSALS:
             skipped.append(ProposalSkip(index=index, reason="too_many"))
             continue
-        draft = proposals.validate(entry, columns=names)
+        draft = proposals.validate(entry, columns=names, personal=personal)
         if isinstance(draft, str):
             skipped.append(ProposalSkip(index=index, reason=draft))
             continue

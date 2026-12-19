@@ -18,8 +18,10 @@ All notable changes to this project are documented here. The format follows
   valid one as a `proposed` check of origin `suggested` with the model's reasoning in
   `rule_proposals`. `GET /api/assets/{id}/proposals` lists them; approving (spec 007) makes
   the rule run and score on the next scan, and a scan keeps a suggested check's parameters.
-  Invalid, unknown-column, non-proposable or duplicate entries are reported as skipped with
-  a reason; an unreadable answer is 422 and stores nothing. The request counts against the
+  Invalid, unknown-column, non-proposable, personal-column (a value check on a personal
+  column is skipped as `personal_column`, and a scan withholds a suggested value check on a
+  personal column like a manual one), or duplicate entries are reported as skipped with a
+  reason; an unreadable answer is 422 and stores nothing. The request counts against the
   workspace's token budget (purpose `rule_proposal`).
 - **The LLM gateway** (spec 039). An install can point Sahifa at its own OpenAI-compatible
   endpoint (`SAHIFA_LLM_BASE_URL`, `SAHIFA_LLM_MODEL`, optional `SAHIFA_LLM_API_KEY`); a

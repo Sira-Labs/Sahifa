@@ -138,10 +138,10 @@ async def test_propose_stores_proposed_checks_with_reasoning(
             "proposals": [
                 _proposal(),
                 {
-                    "column": "email",
+                    "column": "country",
                     "type": "sah.pattern",
-                    "params": {"patterns": ["A{5+}@A{5+}.AAA"]},
-                    "reasoning": "An e-mail address has one @ between two parts.",
+                    "params": {"patterns": ["AA"]},
+                    "reasoning": "A country code is two letters.",
                 },
             ]
         }
@@ -160,7 +160,7 @@ async def test_propose_stores_proposed_checks_with_reasoning(
     assert first["params"] == {"min": 1, "max": 1_000_000}
     assert first["reasoning"] == "Ids are positive keys within a bounded range."
     assert first["model"] == LLM_MODEL and first["created_by"] == "dev"
-    assert second["column"] == "email" and second["title"] == "Unusual value shape"
+    assert second["column"] == "country" and second["title"] == "Unusual value shape"
     assert second["severity"] == "medium"
 
     # The prompt is the sanitized profile: the task text and the JSON part, no other data.
@@ -176,7 +176,7 @@ async def test_propose_stores_proposed_checks_with_reasoning(
     assert len(listed) == before + 2
     suggested = {c["key"]: c for c in listed if c["origin"] == "suggested"}
     key = "sah.range:customers:id"
-    assert set(suggested) == {key, "sah.pattern:customers:email"}
+    assert set(suggested) == {key, "sah.pattern:customers:country"}
     assert suggested[key]["id"] == first["check_id"]
     assert suggested[key]["status"] == "proposed" and suggested[key]["version"] == 1
     assert suggested[key]["params"] == {"min": 1, "max": 1_000_000}
@@ -200,7 +200,7 @@ async def test_propose_stores_proposed_checks_with_reasoning(
     assert {p["check_id"] for p in got} == {first["check_id"], second["check_id"]}
     assert {p["reasoning"] for p in got} == {
         "Ids are positive keys within a bounded range.",
-        "An e-mail address has one @ between two parts.",
+        "A country code is two letters.",
     }
     fake.text = json.dumps(
         {
@@ -243,6 +243,12 @@ async def test_propose_skips_bad_duplicate_and_extra_proposals(
                 _proposal(params={"min": 5, "max": 1}),
                 _proposal(reasoning="the same rule again"),
                 {"column": "email", "type": "sah.not_null", "reasoning": "already generated"},
+                {
+                    "column": "email",
+                    "type": "sah.pattern",
+                    "params": {"patterns": ["A{5+}@A{5+}.AAA"]},
+                    "reasoning": "a value check on a personal column",
+                },
                 {"column": "id", "type": "sah.range", "params": {"min": 1, "max": 9}},
                 "a string, not an object",
             ]
@@ -259,8 +265,9 @@ async def test_propose_skips_bad_duplicate_and_extra_proposals(
         {"index": 3, "reason": "invalid_params"},
         {"index": 4, "reason": "already_exists"},
         {"index": 5, "reason": "already_exists"},
-        {"index": 6, "reason": "invalid_proposal"},
+        {"index": 6, "reason": "personal_column"},
         {"index": 7, "reason": "invalid_proposal"},
+        {"index": 8, "reason": "invalid_proposal"},
     ]
     stored = sql(owner, "SELECT count(*) FROM rule_proposals WHERE asset_id = :a", a=aid)[0][0]
     assert stored == 1
