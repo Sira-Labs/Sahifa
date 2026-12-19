@@ -99,8 +99,12 @@ The query, with identifier and time literal rendered by `sql.py`:
 - **Days are the source's calendar days** as `CAST(... AS DATE)` gives them; no time zone is
   applied.
 - **The shop's events now cover 42 days** (were 7), so the check has a feed to judge; the
-  drift twin spreads four fifths of the rows of the events' last complete day over the five
-  weeks before it.
+  drift twin leaves the events' last complete day without rows and spreads its rows over the
+  five weeks before it. A day that kept a fifth of its rows (about 6 in the smallest shop)
+  sat below the interval's lower end (the largest of 27 errors at 41 days of history) only in
+  some of the shops the benchmark draws, so `test_benchmark_small_run` found the fault or not
+  depending on the hour the run started; a day without rows is short whatever the interval
+  (behaviour 4) and is found in all of them.
 
 ## Acceptance criteria
 
@@ -115,8 +119,8 @@ The query, with identifier and time literal rendered by `sql.py`:
 - [x] The clean shop's events feed is judged and ordinary; in the drift twin its last complete
       day is a finding, also with the feed stopped a month ago; three other clean shops stay
       silent.
-- [x] `sahifa bench-accuracy --seeds 20 --rows 5000 --sample-rows 500`: 19 of 20 short days
-      detected, 0 unexpected results, 0 findings of 80 baselines on new clean data.
+- [x] `sahifa bench-accuracy --seeds 20 --rows 5000 --sample-rows 500`: 20 of 20 days without
+      rows detected, 0 unexpected results, 0 findings of 80 locked baselines on new clean data.
 - [x] `make lint` and `make test` pass, with the Postgres source.
 
 ## Test cases

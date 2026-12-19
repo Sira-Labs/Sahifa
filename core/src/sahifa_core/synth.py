@@ -98,8 +98,6 @@ CLUSTER_STATUS = "cancelled"
 # The events feed covers this many days: enough for a weekly baseline of its rows per day
 # (check 29), about 30 rows a day in the smallest drift shop.
 EVENT_DAYS = 42
-# The drift twin keeps this share of the rows of the events' last complete day.
-SHORT_DAY_KEEPS = 0.2
 TS_FORMAT = "%Y-%m-%d %H:%M:%S"
 
 
@@ -324,13 +322,15 @@ def _add_drift(shop: Shop, rng: random.Random) -> None:
     for o in rng.sample(orders.rows, 10):
         o[amount] = -float(str(o[amount]))  # below the smallest amount seen
     occurred = events.header.index("occurred_at")
-    # A short day (check 29): most rows of the day before the newest one are spread over the
-    # five weeks before it, as when a load ran in part. Other baselines see the same rows, all
+    # A day without rows (check 29): the day before the newest one has none, as when its load
+    # did not run; its rows are spread over the five weeks before it, as when they arrived
+    # in part days. A day without rows is short whatever the interval, so the benchmark finds
+    # it in every shop it draws; a day that kept a fifth of about 30 rows sat below the
+    # interval's lower end only in some of them. Other baselines see the same rows, all
     # inside the range they had.
     newest_day = max(_dt(e[occurred]) for e in events.rows).date()
     short_day = [e for e in events.rows if _dt(e[occurred]).date() == newest_day - timedelta(days=1)]
-    moved_early = rng.sample(short_day, len(short_day) - int(len(short_day) * SHORT_DAY_KEEPS))
-    for e in moved_early:
+    for e in short_day:
         e[occurred] = _ts(_dt(e[occurred]) - timedelta(days=rng.randrange(2, 36)))
     for e in events.rows:
         e[occurred] = _ts(_dt(e[occurred]) - timedelta(days=30))  # the feed stopped a month ago

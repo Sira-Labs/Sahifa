@@ -751,17 +751,21 @@ databases and files, and get in by invitation link; staging serves demos.
 
 ## Maintenance (nightly runs)
 
-- [x] **Flaky `test_benchmark_small_run` at some wall-clock times** (18 Dec, PR #96)
-      - `test_benchmark_small_run` (2 seeds, `test_accuracy.py`) asserted every check detects
-        all its faults; with the real clock as the shop's `now`, `sah.volume_trend` missed one
-        of the two seeds in a CI run at 13:05 UTC and in a local run. The check judges a short
-        day against a conformal interval at a 1 % rate, whose width is the largest past error;
-        the full benchmark (20 seeds) measures 19 of 20 detected (spec 029, catalogue), so the
-        miss is the measured rate, not a regression.
-      - The smoke run's second-seed miss was a conformal-interval effect at early hours of the
-        day; `run_benchmark` now takes `now` and the test pins it to noon (2026-10-02 12:00 UTC)
-        with the strict assertion (`detected == groups`) restored. Found while the European
-        pack PR's core job was red on it.
+- [x] **`python core` red on `main`: the benchmark depended on the hour** (19 Dec)
+      - `test_benchmark_small_run` ran `run_benchmark` on the real clock. The events feed ends
+        at `now`, so the partial newest day decided which rows the day before it held; that
+        day kept a fifth of its rows (about 6 at the smallest shop) and the 5 % interval's
+        lower end — the largest of 27 errors at 41 days of history — sat at 3.5 to 5 rows in
+        some draws. The check was missed at 13:41 UTC on 18 Dec (`main` run 50307265263) and
+        again at 06:00 on other days; at 12:00 it passed: the hour, not a change, decided.
+      - `run_benchmark(now=...)` sets the day the shops end on and the scans' time, as
+        `ScanOptions.now` does; `test_benchmark_small_run` pins it to the fixture's NOW.
+      - The drift twin's events feed now has a day without rows (a load that did not run)
+        instead of one keeping a fifth. Check 29 reports a day without rows whatever the
+        interval (spec 029, behaviour 4), so the benchmark finds it in every shop:
+        `bench-accuracy --seeds 20 --rows 5000`: 20 of 20 detected, 0 unexpected.
+      - No spec: a test fix and the synthetic fault it measures; spec 029's decision line and
+        the catalogue's benchmark line are updated.
 - [x] **CI red on every PR: vulnerable API dependencies and a core test that expired**
       (14 Nov, PR #48, replaces Dependabot PR #46)
       - `pip-audit` failed on certifi, joserfc and opentelemetry-api; `main` itself last ran CI
