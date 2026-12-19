@@ -10,6 +10,8 @@ from sahifa_core.checks import CATALOGUE
 # The rule packs (SAP spec 036, European spec 037) have their own samples and tests.
 RULES = sorted(c.type for c in CATALOGUE if c.kind == "rule" and c.generated and c.pack is None)
 BASELINES = sorted(c.type for c in CATALOGUE if c.kind == "baseline")
+# The SAP pack's checks run on SAP data only and have their fault and clean tests on the SAP
+# sample (spec 036, test_sap_pack.py).
 
 
 @pytest.mark.parametrize("check", RULES)

@@ -571,6 +571,11 @@ def carried(check: dict[str, Any], *, library: bool = False) -> dict[str, Any]:
             "personal column",
         ),
         (
+            {"type": "sap.client_consistency", "params": {"clients": ["a@example.org"]}},
+            "email",
+            "personal column",
+        ),
+        (
             {"type": "sah.metric_anomaly", "params": {"measure": "mean", "rate": 1e-320}},
             "id",
             "takes the parameters",

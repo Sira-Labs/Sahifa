@@ -69,10 +69,15 @@ SHAPE = {
     "sah.schema_drift": "table",
     "sah.column_order": "columns",
     "sah.duplicate_rows": "columns",
+    # The SAP pack's reference checks read a measure column and its key column (spec 036).
+    "sap.currency_reference": "columns",
+    "sap.unit_reference": "columns",
 }
 COLUMNS_NEEDED: dict[str, Callable[[int], bool]] = {
     "sah.column_order": lambda n: n == 2,
     "sah.duplicate_rows": lambda n: n >= 2,
+    "sap.currency_reference": lambda n: n == 2,
+    "sap.unit_reference": lambda n: n == 2,
 }
 
 
@@ -243,6 +248,12 @@ PARAMS: dict[str, tuple[Form, ...]] = {
     "sah.volume_trend": ({"rate": _rate, "days": lambda v: _whole(v) and 7 <= v <= 366},),
     "eu.postcode": ({"country": lambda v: _text(v) and v in europe.POSTCODES},),
     "eu.national_id": ({"kind": lambda v: _text(v) and v in europe.NATIONAL_IDS},),
+    "sap.dats_valid": ({"numeric": lambda v: isinstance(v, bool)}, {}),
+    "sap.alpha_conversion": ({"width": lambda v: _whole(v) and v >= 2},),
+    "sap.client_consistency": (
+        {"clients": _texts},
+        {"parent": _name, "parent_column": _name},
+    ),
 }
 
 NUMERIC = frozenset({"integer", "decimal"})

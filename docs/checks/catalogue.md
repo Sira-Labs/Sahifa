@@ -322,10 +322,12 @@ failing row, as it would follow `WHERE`. Never generated; active from the moment
 - **Cannot run:** a condition the source refuses (a text compared with a number, a table that
   is gone, the timeout) is listed as unevaluated; the table's other checks keep their results.
 
-## SAP pack (R2, ADR-0014)
+## SAP pack (R2, ADR-0014, spec 036)
 
-Generated when a profile looks like SAP data (a `MANDT` column, `DATS` or `NUMC` patterns, or
-an SAP connector). Same manifest, result and scoring as the generic checks.
+Generated when a profile looks like SAP data: a `MANDT` column, or three columns named like SAP
+fields (`MATNR`, `KUNNR`, `ERSDA`, `WAERS`, ...). Same manifest, result and scoring as the
+generic checks. Detection and checks: `core/src/sahifa_core/sap.py`, `checks/sap_pack.py`; the
+anonymised sample: `sap_sample.py`.
 
 | Check | Dimension | What it catches |
 |---|---|---|
@@ -334,7 +336,33 @@ an SAP connector). Same manifest, result and scoring as the generic checks.
 | `sap.currency_reference` | consistency | non-zero amounts without a currency key, or with an unknown one (`TCURC`) |
 | `sap.unit_reference` | consistency | non-zero quantities without a unit of measure (`T006`) |
 | `sap.client_consistency` | consistency | rows or references crossing clients (`MANDT`) |
-| `sap.deletion_flag_share` | store health | share of rows flagged for deletion (`LOEKZ`, `LOEVM`) |
+| `sap.deletion_flag_share` | store health | share of rows flagged for deletion (`LOEKZ`, `LOEVM`, `LVORM`; any non-blank value) |
+
+- **`sap.dats_valid`:** evaluated are the non-null values other than `00000000`; fails a value
+  that is not a valid calendar date in `YYYYMMDD`. A DATS field read as a whole number (no
+  quotes) is found too; `00000000` keeps the column text. A column with no real `YYYYMMDD`
+  date among its top values (a 0/1 flag column, an all-zero counter) is no DATS column.
+- **`sap.alpha_conversion`:** parameter `width` (the most frequent value length); fails a value
+  of another length that is not all zeros. All digits only: signs, decimal points and
+  exponents are no ALPHA key.
+- **`sap.currency_reference`:** one check per amount column of an asset with a currency key
+  column (`WAERS`, `HWAER`, `KWAER`, `RWAER`); evaluated are the non-zero amounts; fails a
+  missing, blank or unknown key. Known keys are ISO 4217 and SAP's legacy currencies, plus the
+  keys of a `TCURC` asset of the scan when the source has one. One key column qualifies every
+  amount of the asset: `WAERS` when the asset has it, else the first key column; a second
+  currency key is not paired per amount.
+- **`sap.unit_reference`:** likewise for quantities (`MENGE`, ...) and unit columns (`MEINS`,
+  `MSEHI`, `GEWEI`, `VOLEH`); known units are the common SAP units, plus the units of a
+  `T006` asset of the scan when the source has one.
+- **`sap.client_consistency`:** on the `MANDT` column, `clients` are the values holding at least
+  a tenth of the rows; a row of another client fails. On an SAP key column (`MATNR`, `KUNNR`,
+  `LIFNR`, `WERKS`, `BUKRS`, `EBELN`, `VBELN`, `SAKNR`, `KOSTL`, `AUFNR`, `VKORG`) whose column
+  exists in another asset with distinct values and a `MANDT` column, the parent row must exist
+  in the same client; blank and all-zero (initial) values are no reference, and a candidate is
+  kept only when nine of ten references match. The parent is a name-based guess (`MATNR` in
+  `MARA`, `KUNNR` in `KNA1`, ...) until the data dictionary is read (`DD03L`/`DD08L`, later).
+- **`sap.deletion_flag_share`:** a store health item, not a check: an SAP table's `LOEKZ`,
+  `LOEVM` or `LVORM` column with non-blank values reports how many rows and the share.
 
 ## European pack (R2, ADR-0019, spec 037)
 
@@ -394,6 +422,7 @@ Values are judged by the rules of their country: `core/src/sahifa_core/europe.py
 | `store.empty_table` | assets with no rows | R1 |
 | `store.no_primary_key` | Postgres tables without a declared primary key | R1 |
 | `store.numbers_as_text` | text columns whose every value is a number without leading zeros | R1 |
+| `sap.deletion_flag_share` | rows flagged for deletion in an SAP table's `LOEKZ`/`LOEVM`/`LVORM` column (spec 036) | R2 |
 | `store.unused_table` | tables nobody queried for 90 days (query logs, `pg_stat_user_tables`) | R3 |
 | `store.duplicate_tables` | tables whose contents overlap (MinHash, LSH Ensemble) | R3 |
 | `store.small_files` | Iceberg and Delta partitions with more than four data files | R3 |

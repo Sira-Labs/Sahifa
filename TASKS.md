@@ -568,6 +568,66 @@ databases and files, and get in by invitation link; staging serves demos.
         own error for one that cannot run (the error text can hold values from the data).
         Contracts show a custom rule and do not import one.
 
+- [x] **S8-3 SAP rule pack** — `docs/specs/036-sap-rule-pack.md` (18 Dec)
+      - Generated only on assets that look like SAP: a `MANDT` column or three SAP field names
+        (`sap.looks_like_sap`). Five rule checks — `sap.dats_valid`, `sap.alpha_conversion`,
+        `sap.currency_reference`, `sap.unit_reference`, `sap.client_consistency` — and the
+        store health item `sap.deletion_flag_share` for `LOEKZ`/`LOEVM`/`LVORM`.
+      - A DATS column is found by its values (`YYYYMMDD` among the top values) and counts
+        `00000000` as empty, not invalid (and `0` when an export read the field as an integer);
+        a DATS export read as an integer is found too, while a `00000000` keeps the column text.
+      - `TCURC` and `T006` are read when the source lists them as assets; otherwise ISO 4217
+        plus SAP's legacy currencies and the common SAP units apply. `WAERS` is the currency
+        key where the asset has it, `MEINS` the unit key (`_ReferenceCheck.preferred_key`).
+      - The ALPHA width is the most frequent value length over all rows (one
+        `GROUP BY length(…)` query), not over the 20 shown top values; the expected clients of
+        `sap.client_consistency` are a tenth of all rows.
+      - References are guessed by SAP key names (the parent named in `sap.SAP_KEY_PARENT` or
+        the only candidate with distinct values and `MANDT`; a named parent may repeat its keys
+        across clients), kept only at a 90 % match, and required to match in the same client.
+        Data-dictionary foreign keys (DD03L/DD08L) are not built: their field names need a real
+        extract or a HANA instance (S7-4) to verify.
+      - Not built: excluding deletion-flagged rows from completeness scoring on request; a
+        measure for the share of `00000000`; the ADR-0014 clause that `00000000` counts as
+        null for completeness (the generic `sah.not_blank` still counts it as present — open
+        follow-up, recorded in spec 036 "Out of scope").
+      - The pack has `pack = "sap"`: the accuracy benchmark and `test_checks.py` cover the
+        generic pack; `test_sap_pack.py` covers the anonymous SAP sample (`sap_sample.py`) and
+        `test_postgres.py` runs the same sample on Postgres.
+      - `run_benchmark` takes `now`: the short-day drift fault depended on the real clock (the
+        shop's weekdays move with it) and `test_benchmark_small_run` was red at some hours on
+        `main`; the test now pins `now` to 2026-10-07 12:00 UTC.
+      - Review of #95 (Fable 5.2, GLM-5.4): a DATS column needs at least one real `YYYYMMDD`
+        top value and `0` is an empty date only in a whole-number column — `sap.dats_valid`
+        fired at 100 % on 0/1 flag columns whose name contains `dat`, such as `updated`, and
+        ran vacuously on an all-zero counter; a master table is not the child of its neighbour
+        (`MARA.MATNR` was paired against `MAKT`); `sap.alpha_conversion` requires digits on
+        every row (one count query; `numeric_like` also matched `-3.25`, `1e5`, `12,5`) and
+        its domain is digit-only so a saved check skips them too; deletion flags count any
+        non-blank value (`L` in `EKPO-LOEKZ`, not only `X`) and include `LVORM` (the material
+        master's flag; the sample now uses `MARA.LVORM`).
+      - Review of #95 (CodeRabbit): `sap.alpha_conversion` measured the padding for a space-padded
+        ALPHA key (`" 0000000001"`, width 10): `fail()` now measures `trim()` as the domain
+        does, and the width in `params()` is counted over trimmed lengths too
+        (`test_space_padded_alpha_keys_are_measured_after_trim`).
+      - Review of #95 (CodeRabbit, next round): `sap_sample.MIN_ROWS` is 20 (at 8..19 rows the
+        planted `KUNNR` reference guess fell below 90 % and was dropped, and `BELNR` had fewer
+        than ten values so the ALPHA check did not apply: the sample accepted sizes that omit
+        documented findings); the planted orphan's key is derived from the generated customer
+        keys (the fixed `0000009999` collided from 39 960 rows on); `truncated` is decided by
+        the grouped read itself — its counts short of the column's non-null values — instead
+        of `n < non_null`, so `sap.dats_valid` is marked truncated when `MAX_GROUPS` cuts the
+        read (closes the open point above; `counts_every_value` is gone). Not changed: a
+        truncated deletion-flag count assumes any non-blank value is a flag, as the spec says
+        (`L` and `S` count, not only `X`).
+      - Review of #95 (Fable 5.2, GLM-5.4, next round): `sap.dats_valid` stored which column it
+        was generated on as its parameter `numeric` (`true` for a whole-number column), so a
+        text column's `0` is evaluated and fails as the spec says
+        (`test_zero_in_a_text_dats_column_is_invalid`); `is_empty_dats` no longer has a default
+        for `numeric`. `sap.client_consistency` trims the reference domain
+        (`ltrim(trim(t), '0')`) and both sides of the key join (`trim`), so a space-padded key
+        matches (`test_a_space_padded_reference_key_still_matches`);
+        `sap.alpha_conversion` is not generated on a DATS column.
 - [x] **S8-4 European rule pack** — `docs/specs/037-european-rule-pack.md` (18 Dec)
       - Three rule checks on columns whose name says what they hold: `eu.postcode` (16
         countries, the country from the column name or the table's country column — never

@@ -149,6 +149,13 @@ def test_every_check_has_a_fault() -> None:
     assert {c.type for c in CATALOGUE if not c.generated} == {"sah.custom_sql"}
     # The rule packs run on their own samples: `test_sap_pack.py` (spec 036) and
     # `test_eu_pack.py` (spec 037) hold their fault and clean tests.
+    assert {c.type for c in CATALOGUE if c.pack == "sap"} == {
+        "sap.dats_valid",
+        "sap.alpha_conversion",
+        "sap.currency_reference",
+        "sap.unit_reference",
+        "sap.client_consistency",
+    }
     assert {c.type for c in CATALOGUE if c.pack == "eu"} == {
         "eu.postcode",
         "eu.vat_id",

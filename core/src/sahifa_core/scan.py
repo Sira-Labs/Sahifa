@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, TypeVar
 
-from . import semantics
+from . import sap, semantics
 from .checks import BY_TYPE, CATALOGUE, VALUE_CHECKS, Check, Context
 from .checks.base import MAX_GROUPS, pct
 from .checks.lifecycle import keeps_saved, reconcile
@@ -313,9 +313,21 @@ def missing_reason(
     present = {c.name for c in ctx.asset.columns}
     if any(c not in present for c in [s.column or "", *s.columns] if c):
         return "column_missing"
-    parent = s.params.get("parent") if s.type == "sah.foreign_key" else None
+    parent = (
+        s.params.get("parent")
+        if s.type == "sah.foreign_key" or (s.type == "sap.client_consistency" and "parent" in s.params)
+        else None
+    )
     if parent is not None and parent not in ctx.assets:
         return "parent_missing"
+    if s.type == "sap.client_consistency" and "parent" in s.params and parent is not None:
+        other = ctx.assets[parent]
+        if (
+            other.column(str(s.params.get("parent_column", ""))) is None
+            or sap.mandt_column(other) is None
+            or sap.mandt_column(ctx.asset) is None
+        ):
+            return "column_missing"
     if s.type == CUSTOM_SQL:
         try:
             BY_TYPE[s.type].fail(s, ctx)
@@ -556,7 +568,16 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
                 continue
             skipped = s.id not in fetch
         try:
-            result = result_of(c, s, n, k, examples, ctx, personal_columns=out.personal_columns)
+            result = result_of(
+                c,
+                s,
+                n,
+                k,
+                examples,
+                ctx,
+                values_cache.get(s.column or "") if c.evaluation == "python" else None,
+                personal_columns=out.personal_columns,
+            )
         except Exception as e:
             if not _manual(s):
                 raise
@@ -728,6 +749,7 @@ def result_of(
     k: int,
     examples: list[tuple[str, int]],
     ctx: Context,
+    values: list[tuple[str, int]] | None = None,
     personal_columns: set[str] | frozenset[str] = frozenset(),
 ) -> CheckResult:
     population = n
@@ -759,6 +781,16 @@ def result_of(
         sql = c.examples_sql(s, ctx) or ctx.rel.query(
             f"SELECT {c.n_expr(s, ctx)} AS evaluated, {c.k_expr(s, ctx)} AS failed FROM {ctx.rel.ref} AS s"
         )
+    # A Python check reads the column's grouped values, at most MAX_GROUPS groups; the read
+    # was cut off when their counts fall short of the column's non-null values. The evaluated
+    # count itself can be smaller by definition (SAP's zero date is the check's domain), so
+    # the grouped read, not `n`, says whether a value was left unread.
+    cut_off = (
+        c.evaluation == "python"
+        and col is not None
+        and values is not None
+        and sum(count for _v, count in values) < col.non_null
+    )
     return CheckResult(
         spec=s,
         evaluated=n,
@@ -772,7 +804,7 @@ def result_of(
         next_step=c.next_step,
         examples=shown,
         sql=sql,
-        truncated=c.evaluation == "python" and n < (col.non_null if col else n),
+        truncated=cut_off,
     )
 
 
@@ -896,4 +928,31 @@ def health_items(profiles: list[AssetProfile], kind: str) -> list[Any]:
                         f"({pct(c.non_null, c.non_null)} of values are numeric).",
                     )
                 )
+        if sap.looks_like_sap(p):
+            for c in p.columns:
+                if c.name.upper() not in sap.SAP_DELETION_FLAGS or p.sample_rows == 0:
+                    continue
+                flagged = sum(v.count for v in c.top if v.value is not None and v.value.strip() != "")
+                if c.top_truncated:
+                    # any non-blank value is a flag: what is not blank counts (profile counts blanks).
+                    flagged = max(flagged, c.non_null - (c.blanks or 0))
+                if flagged:
+                    if p.sampled:
+                        text = (
+                            f"{p.ref.label}.{c.name} has {flagged:,} of {c.rows:,} sampled rows "
+                            f"flagged for deletion ({pct(flagged, c.rows)} of the sample)."
+                        )
+                    else:
+                        text = (
+                            f"{p.ref.label}.{c.name} has {flagged:,} of {c.rows:,} rows flagged "
+                            f"for deletion ({pct(flagged, c.rows)})."
+                        )
+                    items.append(
+                        HealthItem(
+                            type="sap.deletion_flag_share",
+                            asset=p.ref.label,
+                            column=c.name,
+                            summary=text,
+                        )
+                    )
     return items

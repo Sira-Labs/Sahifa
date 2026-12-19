@@ -17,6 +17,14 @@ All notable changes to this project are documented here. The format follows
   masked (first and last two characters) whatever they were stored as; the SQL, summaries and
   the key never do. A workspace without a budget sends nothing, and a failed request is in the
   ledger without counting against the budget.
+- **SAP rule pack** (spec 036, ADR-0014). On an extract whose columns look like SAP data (a
+  `MANDT` column, or names such as `MATNR`, `KUNNR`, `ERSDA`), each scan checks SAP's own
+  conventions: DATS dates (`sap.dats_valid`; `00000000` counts as empty, not invalid), keys
+  that lost their leading zeros (`sap.alpha_conversion`), non-zero amounts without a valid
+  currency key (`sap.currency_reference`, the keys of `TCURC` when the source has it),
+  quantities without a unit of measure (`sap.unit_reference`, `T006` when there), and rows or
+  references across clients (`sap.client_consistency`). Rows flagged for deletion (`LOEKZ`,
+  `LOEVM`, `LVORM`) are reported as store health. The generic checks are unchanged.
 - **European rule pack** (spec 037, ADR-0019). On columns that name a European postcode, a
   VAT identification number or a national identification number, each scan checks them by the
   rules of their country: `eu.postcode` (16 countries; the country comes from the column name,
@@ -183,6 +191,11 @@ All notable changes to this project are documented here. The format follows
   fixed day with one date 40 days ahead; scans ran on the real clock, so from 12 November the
   "dates in the future" test found nothing. `ScanOptions.now` sets the time a scan measures
   against, and the tests pin it.
+- **The accuracy benchmark's test no longer depends on the hour it runs.** The bench shop's
+  days and weekdays move with the clock, and the short-day fault of its drift twin was found
+  on some calendars and missed on others, so the small benchmark test failed at some hours on
+  `main`. `run_benchmark(now=...)` pins the clock as `ScanOptions.now` does, and the test uses
+  the day the benchmark was measured on.
 - The compose bundle's web container started only with `SAHIFA_DOMAIN` set; without a domain
   Caddy got an empty site address and exited. Found by the new quick-start CI job.
 - Two admins inviting the same address at once no longer make one of them fail, and cleanup
