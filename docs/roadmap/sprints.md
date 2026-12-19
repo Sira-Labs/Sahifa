@@ -228,7 +228,7 @@ Goal: an LLM proposes rules that a person approves and Sahifa runs deterministic
 |---|---|---|---|
 | S9-1 | LLM gateway: bring your own OpenAI-compatible endpoint, budgets per workspace, only profiles and masked examples leave the install | M | no unmasked value is ever in a prompt (test) ✅ spec 039 |
 | S9-2 | Rule proposals from profiles and column semantics (the LLMClean and ZeroED pattern), stored as proposed checks with their reasoning | M | a person approves a proposal and it runs like any check ✅ spec 040 |
-| S9-3 | Evaluation set and precision target for proposals | S | precision is measured in CI on the eval set |
+| S9-3 | Evaluation set and precision target for proposals | S | precision is measured in CI on the eval set ✅ spec 042 (judged by clean data, target 0.8; recorded answers are authored, `--live` measures a model) |
 
 ## Sprint 10 — dependencies, entity resolution (R3)
 

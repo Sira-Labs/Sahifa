@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -222,6 +222,19 @@ def normalize_params(check_type: str, raw: Any) -> dict[str, Any] | None:
                 compiled.append(item)
         return {"patterns": compiled}
     return None
+
+
+def personal_columns(columns: Iterable[tuple[str, str, str | None]]) -> set[str]:
+    """The names of a table's personal columns, from (name, logical type, semantic type): the
+    semantic type is in the personal set, or the name is a VAT or national-ID column."""
+    from sahifa_core import europe, semantics
+
+    return {
+        name
+        for name, logical_type, semantic_type in columns
+        if semantic_type in semantics.PERSONAL
+        or europe.personal_column_names(name, logical_type, semantic_type)
+    }
 
 
 def validate(

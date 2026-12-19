@@ -1,5 +1,5 @@
 # Developer entry points. Each directory also works on its own (uv / pnpm).
-.PHONY: all test lint fmt demo dev-infra api-dev web-dev db-upgrade db-revision
+.PHONY: all test lint fmt demo eval-proposals dev-infra api-dev web-dev db-upgrade db-revision
 
 all: lint test
 
@@ -20,6 +20,11 @@ fmt:
 # Write the faulty demo shop and scan it.
 demo:
 	cd core && uv run sahifa synth /tmp/sahifa-shop && uv run sahifa scan /tmp/sahifa-shop --pretty
+
+# The precision of rule proposals on the evaluation set (spec 042). ARGS="--live" asks the
+# gateway of SAHIFA_LLM_* instead of judging the recorded answers.
+eval-proposals:
+	cd api && uv run python -m sahifa.evals.proposals $(ARGS)
 
 # Postgres 17 for metadata and a demo source (docker compose).
 dev-infra:

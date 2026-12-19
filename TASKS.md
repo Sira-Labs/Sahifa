@@ -840,6 +840,25 @@ databases and files, and get in by invitation link; staging serves demos.
         role is checked again on the locked asset's workspace after the gateway call, so a
         table moved to another workspace meanwhile is refused and nothing is stored.
 
+- [x] **S9-3 Evaluation set and precision target for proposals** — `docs/specs/042-proposal-evaluation.md` (20 Dec)
+      - A proposal is judged by data, not by a hand-written label: the synthetic shop in a
+        clean and a faulty twin. The model sees the faulty twin's profile (as in real use); a
+        proposal Sahifa would store is correct when it runs on the clean twin and no row
+        fails. Labels would have to be kept in step with every change to the shop.
+      - Precision is of what is stored, after the route's validation and deduplication: that
+        is what an editor gets to approve. Entries the validation drops are in neither count.
+      - Target 0.8, as a constant next to the judge. CI has no model, so it measures recorded
+        answers. The shipped ones were written for the set and say so in the file: they pin
+        the pipeline (a looser validation or a scan that stops isolating a bad proposal
+        lowers the number). `make eval-proposals ARGS="--live"` measures a real model.
+      - A live run's requests are the operator's own: no workspace, no ledger row, no budget.
+        It sends a synthetic table's sanitized profile, built by the same functions as the
+        route's prompt.
+      - "Correct" does not mean "useful": a wide range on a key passes. The count of correct
+        proposals that fail on the faulty twin is reported next to the precision.
+      - `proposals.personal_columns` now says in one place which columns are personal for a
+        proposal; the route had the rule inline.
+
 ## Maintenance (nightly runs)
 
 - [x] **`python core` red on `main`: the benchmark depended on the hour** (19 Dec)
