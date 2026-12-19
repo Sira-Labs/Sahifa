@@ -9,6 +9,7 @@ It never reads the role from the route code, so a route that loses its check sho
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack
@@ -27,7 +28,7 @@ from sahifa.auth.access import Access
 from sahifa.auth.deps import DEV_PRINCIPAL
 from sahifa.db import SYSTEM
 from sahifa.routers import scans as scans_router
-from sahifa.services import llm
+from sahifa.services import llm, proposals
 
 from .conftest import needs_db
 from .tenancy import add_member, make_tree, make_workspace, sql, user_id
@@ -324,6 +325,25 @@ OPS: tuple[Op, ...] = (
         200,
         lambda w: (f"/api/workspaces/{w.a}/llm/describe", {"json": {"asset_id": w.tree["asset"]}}),
         rls=False,
+    ),
+    # Rule proposals from a table's profile (spec 040): a viewer reads them, an editor asks for
+    # them. The endpoint is faked in the `setup` fixture and answers proposals for a proposal
+    # prompt.
+    Op(
+        "GET",
+        "/api/assets/{asset_id}/proposals",
+        "viewer",
+        "object",
+        200,
+        lambda w: (f"/api/assets/{w.tree['asset']}/proposals", {}),
+    ),
+    Op(
+        "POST",
+        "/api/assets/{asset_id}/proposals",
+        "editor",
+        "object",
+        200,
+        lambda w: (f"/api/assets/{w.tree['asset']}/proposals", {}),
     ),
     # Scans
     Op(
@@ -703,10 +723,16 @@ async def setup(
     monkeypatch.setattr(scans_router, "DEMO_ROWS", 200)
 
     # The LLM gateway (spec 039) is configured and its endpoint faked: the connection test
-    # then succeeds for an admin without leaving the test.
+    # then succeeds for an admin without leaving the test. A proposal prompt (spec 040) gets a
+    # valid proposal for the tree's column `c`; any other prompt gets "ok".
     async def answer(
         settings: Any, messages: list[dict[str, str]], *, max_tokens: int | None = None
     ) -> llm.Completion:
+        if proposals.PROPOSE_TASK in messages[-1]["content"]:
+            text = json.dumps(
+                {"proposals": [{"column": "c", "type": "sah.not_null", "reasoning": "c looks required"}]}
+            )
+            return llm.Completion(text=text, tokens_in=1, tokens_out=1)
         return llm.Completion(text="ok", tokens_in=1, tokens_out=1)
 
     monkeypatch.setattr(llm, "post_completion", answer)

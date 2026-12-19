@@ -629,3 +629,43 @@ class LlmDescribeOut(InWorkspace):
     tokens_out: int
     tokens_used: int
     tokens_remaining: int
+
+
+class ProposalOut(InWorkspace):
+    """One stored rule proposal: its proposed check (with the check's current status) and the
+    model's reasoning (spec 040)."""
+
+    check_id: uuid.UUID
+    type: str
+    title: str
+    column: str
+    params: dict[str, Any]
+    dimension: str
+    severity: str
+    kind: str
+    status: str
+    reasoning: str
+    model: str
+    created_by: str
+    created_at: datetime
+
+
+class ProposalSkip(BaseModel):
+    """An entry of the model's answer that was not stored, and why."""
+
+    index: int
+    reason: str
+
+
+class ProposalRunOut(InWorkspace):
+    """The answer to `POST …/proposals`: the stored proposals, the skips and the tokens."""
+
+    ok: bool
+    model: str
+    asset_id: uuid.UUID
+    proposals: list[ProposalOut]
+    skipped: list[ProposalSkip]
+    tokens_in: int
+    tokens_out: int
+    tokens_used: int
+    tokens_remaining: int
