@@ -17,7 +17,7 @@ from sahifa_core.cli import pretty
 from sahifa_core.health import StoreFacts, health_items
 from sahifa_core.models import AssetProfile, AssetRef, ColumnProfile, HealthItem, LogicalType
 from sahifa_core.scan import ScanOptions, run_scan
-from sahifa_core.sql import PostgresDialect
+from sahifa_core.sql import DuckDBDialect, PostgresDialect
 
 NOW = datetime(2026, 10, 2, 6, 0, tzinfo=UTC)
 
@@ -222,6 +222,48 @@ def test_tables_with_different_rows_are_not_duplicates(tmp_path: Path) -> None:
     )
     report = run_scan(str(db), ScanOptions(sample_rows=0, now=NOW))
     assert not [h for h in report.health if h.type == "store.duplicate_tables"]
+
+
+def test_duplicate_tables_with_rows_in_another_order_are_found(tmp_path: Path) -> None:
+    """The sample is a content hash, not the first rows in physical order (spec 047)."""
+    db = _scan_db(
+        tmp_path,
+        [
+            "CREATE TABLE orders AS SELECT i AS id, 'p' || i AS place FROM range(400) t(i)",
+            "CREATE TABLE orders_copy AS SELECT * FROM orders ORDER BY id DESC",
+        ],
+    )
+    report = run_scan(str(db), ScanOptions(sample_rows=0, now=NOW))
+    items = [h for h in report.health if h.type == "store.duplicate_tables"]
+    assert [(h.asset, h.summary) for h in items] == [
+        ("orders", "orders and orders_copy overlap: an estimated 100.0 % of their rows are shared.")
+    ]
+
+
+def test_the_duplicate_sample_reads_a_hash_bucket(tmp_path: Path) -> None:
+    """More than 200 rows: about 160 of them are read, chosen by the row hash (spec 047)."""
+    db = _scan_db(
+        tmp_path,
+        [
+            "CREATE TABLE big AS SELECT i AS id, 'p' || i AS place FROM range(5000) t(i)",
+            "CREATE TABLE big_copy AS SELECT * FROM big",
+        ],
+    )
+    report = run_scan(str(db), ScanOptions(sample_rows=0, now=NOW))
+    items = [h for h in report.health if h.type == "store.duplicate_tables"]
+    assert [h.asset for h in items] == ["big"]
+    evidence = items[0].evidence or ""
+    read = int(evidence.split("MinHash over ")[1].split(" rows")[0].replace(",", ""))
+    assert 100 <= read <= 200, evidence
+    assert "big and big_copy" in items[0].summary
+
+
+def test_the_row_hash_predicate_is_rendered_per_dialect() -> None:
+    columns = ['"a"', '"b"']
+    assert DuckDBDialect().row_hash_mod(columns, 8) == '(hash("a", "b") % 8) = 0'
+    assert PostgresDialect().row_hash_mod(columns, 8) == (
+        '(hashtextextended(ROW("a", "b")::text, 0) % 8) = 0'
+    )
 
 
 # -- store.small_files -------------------------------------------------------------------------

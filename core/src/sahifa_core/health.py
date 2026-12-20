@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -27,6 +28,9 @@ log = logging.getLogger("sahifa_core.health")
 UNUSED_DAYS = 90
 #: Rows read from each table for the MinHash estimate of shared rows.
 DUPLICATE_ROWS = 200
+#: Share of `DUPLICATE_ROWS` a content-hash bucket is expected to hold; the rest is headroom
+#: for a bucket that comes out large and for a planner estimate that is low (spec 047).
+DUPLICATE_BUCKET_SHARE = 0.8
 #: MinHash permutations; the estimate is the matching positions out of these.
 DUPLICATE_HASHES = 64
 #: Estimated share of shared rows from which two tables are reported.
@@ -375,10 +379,25 @@ def _duplicate_tables(profiles: list[AssetProfile], src: Connector) -> list[Heal
     return _sorted(out)
 
 
+def _sample_step(population: int) -> int:
+    """One row in this many is kept by the content-hash sample of spec 047.
+
+    1 for a table of at most `DUPLICATE_ROWS` rows (read whole); otherwise
+    `ceil(population / (DUPLICATE_ROWS * DUPLICATE_BUCKET_SHARE))`, so the bucket holds about
+    160 rows and `LIMIT DUPLICATE_ROWS` has headroom.
+    """
+    if population <= DUPLICATE_ROWS:
+        return 1
+    return max(2, math.ceil(population / (DUPLICATE_ROWS * DUPLICATE_BUCKET_SHARE)))
+
+
 def _minhash(src: Connector, p: AssetProfile) -> tuple[list[int], int]:
-    """The MinHash signature of up to `DUPLICATE_ROWS` rows of one table, and how many it read."""
-    cols = ", ".join(src.dialect.ident(c.name) for c in sorted(p.columns, key=lambda c: c.name))
-    rows = src.query(f"SELECT {cols} FROM {src.full_ref(p.ref)} LIMIT {DUPLICATE_ROWS}")
+    """The MinHash signature of a content-hash sample of `DUPLICATE_ROWS` rows of one table,
+    and how many it read (spec 045; the sample by content, spec 047)."""
+    cols = [src.dialect.ident(c.name) for c in sorted(p.columns, key=lambda c: c.name)]
+    step = _sample_step(p.population)
+    where = f" WHERE {src.dialect.row_hash_mod(cols, step)}" if step > 1 else ""
+    rows = src.query(f"SELECT {', '.join(cols)} FROM {src.full_ref(p.ref)}{where} LIMIT {DUPLICATE_ROWS}")
     sig: list[int] | None = None
     for row in rows:
         digest = hashlib.blake2b(repr(tuple(row)).encode("utf-8", "surrogatepass"), digest_size=8).digest()
