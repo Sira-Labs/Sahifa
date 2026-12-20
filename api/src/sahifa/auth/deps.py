@@ -33,6 +33,7 @@ class Principal:
 
     `oidc`: a signed-in user with access. `dev`: the local developer, no sign-in. `proxy`: the
     single principal behind HTTP basic auth at the proxy, which Sahifa cannot tell apart.
+    `token`: an API token (spec 044), a viewer of its one workspace (`token_workspace`).
     """
 
     mode: str
@@ -42,6 +43,8 @@ class Principal:
     user_id: uuid.UUID | None = None
     session_id: uuid.UUID | None = None
     admin: bool = False
+    token_id: uuid.UUID | None = None
+    token_workspace: uuid.UUID | None = None
 
 
 def actor_of(principal: Principal) -> str:
@@ -116,8 +119,37 @@ async def require_session(request: Request) -> CurrentSession:
     return found
 
 
+async def token_principal(request: Request, header: str) -> Principal:
+    """The principal of `Authorization: Bearer <token>` (spec 044): a viewer of the token's
+    workspace. 401 `invalid_token` for a malformed, unknown or revoked token; the token is
+    compared by its SHA-256 digest and never logged."""
+    from ..services.tokens import find_token, token_of, touch_token
+
+    token = token_of(header)
+    row = None
+    if token is not None:
+        db: Database = request.app.state.db
+        async with db.system() as s:
+            row = await find_token(s, token)
+            if row is not None:
+                await touch_token(s, row.id)
+    if row is None:
+        log.info("auth.denied", reason="invalid_token", path=request.url.path)
+        raise HTTPException(status_code=401, detail="invalid_token")
+    return Principal(
+        mode="token",
+        sign_in_method="token",
+        display_name=f"API token: {row.name}",
+        token_id=row.id,
+        token_workspace=row.workspace_id,
+    )
+
+
 async def signed_in(request: Request) -> Principal:
     """The principal of a signed-in request, with or without access; 401 without a session."""
+    header = request.headers.get("authorization")
+    if header is not None:
+        return await token_principal(request, header)
     settings = settings_of(request)
     mode = settings.resolved_auth_mode
     if mode == "dev":

@@ -83,6 +83,7 @@ def make_tree(owner: Engine, workspace_id: str, *, scan_status: str = "succeeded
             "delivery",
             "ledger",
             "proposal",
+            "token",
         )
     }
     statements = (
@@ -126,6 +127,9 @@ def make_tree(owner: Engine, workspace_id: str, *, scan_status: str = "succeeded
         " ON CONFLICT (workspace_id) DO NOTHING",
         "INSERT INTO llm_requests (id, workspace_id, actor, purpose, model, tokens_in, tokens_out, status)"
         " VALUES (:ledger, :ws, 'test', 'connection_test', 'm', 1, 1, 'ok')",
+        # An API token (spec 044); not in TABLES: it belongs to the workspace, not the tree.
+        "INSERT INTO api_tokens (id, workspace_id, name, prefix, token_hash, created_by)"
+        " VALUES (:token, :ws, 'Matrix', 'sfh_m7x2q', :token_hash, 'test')",
     )
     with owner.connect() as conn:
         for statement in statements:
@@ -139,6 +143,7 @@ def make_tree(owner: Engine, workspace_id: str, *, scan_status: str = "succeeded
                     "status": scan_status,
                     "alert_target": f"alerts-{ids['channel']}@example.org",
                     "alert_key": f"finding:{ids['delivery']}:opened:1",
+                    "token_hash": uuid.UUID(ids["token"]).bytes,
                 },
             )
     return ids

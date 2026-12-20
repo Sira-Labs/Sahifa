@@ -1,0 +1,92 @@
+"""API tokens and score badges without a database (spec 044): minting, hashing, the bearer
+header, the badge's text, colour and SVG."""
+
+from __future__ import annotations
+
+import hashlib
+import math
+
+import pytest
+
+from sahifa.services.tokens import (
+    PREFIX,
+    SHOWN_PREFIX,
+    badge_colour,
+    badge_svg,
+    badge_text,
+    hash_token,
+    new_api_token,
+    token_of,
+)
+
+
+def test_new_api_token_has_the_prefix_and_is_unique() -> None:
+    token, shown = new_api_token()
+    assert token.startswith(PREFIX)
+    assert len(token) == len(PREFIX) + 43
+    assert shown == token[:SHOWN_PREFIX] == token[:12]
+    assert PREFIX not in shown.replace(PREFIX, "", 1)  # only the leading prefix occurrence
+    other, other_shown = new_api_token()
+    assert token != other and shown != other_shown
+
+
+def test_hash_token_is_the_sha256_digest() -> None:
+    token, _ = new_api_token()
+    assert hash_token(token) == hashlib.sha256(token.encode()).digest()
+    assert len(hash_token(token)) == 32
+    assert hash_token(token) != token.encode()
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        ("Bearer abc123", "abc123"),
+        ("bearer abc123", "abc123"),
+        ("BEARER abc123", "abc123"),
+        ("Bearer   abc123  ", "abc123"),
+        ("Basic abc123", None),
+        ("Bearer", None),
+        ("Bearer   ", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_token_of_reads_a_bearer_header(header: str | None, expected: str | None) -> None:
+    assert token_of(header) == expected
+
+
+def test_badge_text_formats_the_score_and_the_empty_cases() -> None:
+    assert badge_text(87.46, scanned=True) == "87.5"
+    assert badge_text(80.0, scanned=True) == "80.0"
+    assert badge_text(0.0, scanned=True) == "0.0"
+    assert badge_text(None, scanned=True) == "no score"
+    assert badge_text(87.0, scanned=False) == "no scan"
+    assert badge_text(None, scanned=False) == "no scan"
+    assert badge_text(math.nan, scanned=True) == "no score"
+
+
+def test_badge_colour_follows_the_thresholds() -> None:
+    assert badge_colour(100.0) == "#1a7f37"
+    assert badge_colour(80.0) == "#1a7f37"
+    assert badge_colour(79.9) == "#bf8700"
+    assert badge_colour(60.0) == "#bf8700"
+    assert badge_colour(59.9) == "#cf222e"
+    assert badge_colour(0.0) == "#cf222e"
+    assert badge_colour(None) == "#6e7781"
+    assert badge_colour(math.nan) == "#6e7781"
+
+
+def test_badge_svg_carries_the_value_and_its_colour() -> None:
+    svg = badge_svg("87.5", badge_colour(87.5))
+    assert svg.startswith("<svg ")
+    assert 'xmlns="http://www.w3.org/2000/svg"' in svg
+    assert 'width="130"' in svg and 'height="20"' in svg
+    assert ">sahifa<" in svg and ">87.5<" in svg
+    assert "#1a7f37" in svg and "#bf8700" not in svg
+    assert "<title>" in svg and "87.5" in svg
+
+
+def test_badge_svg_escapes_its_text() -> None:
+    svg = badge_svg("<script>&", "#6e7781")
+    assert "<script>" not in svg
+    assert "&lt;script&gt;&amp;" in svg

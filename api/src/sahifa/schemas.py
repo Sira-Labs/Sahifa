@@ -669,3 +669,28 @@ class ProposalRunOut(InWorkspace):
     tokens_out: int
     tokens_used: int
     tokens_remaining: int
+
+
+class ApiTokenIn(BaseModel):
+    """An API token to create (spec 044)."""
+
+    name: str = Field(min_length=1, max_length=100, pattern=r"^\S(.*\S)?$")
+    workspace_id: uuid.UUID | None = None
+
+
+class ApiTokenOut(InWorkspace):
+    """An API token as admins list it: never with the token or its hash."""
+
+    id: uuid.UUID
+    name: str
+    prefix: str
+    created_at: datetime
+    created_by: str
+    last_used_at: datetime | None = None
+    revoked_at: datetime | None = None
+
+
+class ApiTokenCreated(ApiTokenOut):
+    """The answer to creating one: the only time the token is shown."""
+
+    token: str
