@@ -44,6 +44,10 @@ def pretty(report: dict) -> str:  # type: ignore[type-arg]
         lines.append("No findings from active checks.")
     for h in report["health"]:
         lines.append(f"  health   {h['summary']}  ({h['type']})")
+        if h.get("evidence"):
+            lines.append(f"{'':<11}{h['evidence']}")
+        if h.get("next_step"):
+            lines.append(f"{'':<11}Next: {h['next_step']}")
     return "\n".join(lines)
 
 

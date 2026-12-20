@@ -257,6 +257,8 @@ function StoreHealth({ report }: { report: ScanReport }) {
             <li key={i}>
               <code className="tag">{h.type}</code> <code className="break-anywhere">{assetColumn(h.asset, h.column)}</code>
               <p>{h.summary}</p>
+              {h.evidence && <p className="muted text-sm">{h.evidence}</p>}
+              {h.next_step && <p className="text-sm">Next: {h.next_step}</p>}
             </li>
           ))}
         </ul>
