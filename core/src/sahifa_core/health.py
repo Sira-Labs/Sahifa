@@ -79,8 +79,17 @@ def collect_facts(src: Connector) -> StoreFacts | None:
     if window_start is None:
         return None
     reads: dict[tuple[str, str], int] = {}
+    # Postgres counts the reads of a partitioned table on its partitions, not on the parent
+    # (pg_stat_user_tables has a row for each, and the parent's stay at 0): sum a table and its
+    # partitions under the root the catalog lists (spec 045).
     for schema, table, n in src.query(
-        "SELECT schemaname, relname, coalesce(seq_scan, 0) + coalesce(idx_scan, 0) FROM pg_stat_user_tables"
+        "SELECT rn.nspname, rc.relname, "
+        "coalesce(sum(coalesce(s.seq_scan, 0) + coalesce(s.idx_scan, 0)), 0) "
+        "FROM pg_stat_user_tables s "
+        "JOIN pg_class c ON c.oid = s.relid "
+        "JOIN pg_class rc ON rc.oid = coalesce(pg_partition_root(c.oid), c.oid) "
+        "JOIN pg_namespace rn ON rn.oid = rc.relnamespace "
+        "GROUP BY rn.nspname, rc.relname"
     ):
         reads[(str(schema), str(table))] = int(n or 0)
     return StoreFacts(window_start=window_start, reset=reset_at is not None, reads=reads)

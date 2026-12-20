@@ -76,6 +76,25 @@ def test_a_table_without_reads_is_called_unused_until_the_scan_reads_it(schema: 
     assert not [h for h in second.health if h.type == "store.unused_table"]
 
 
+def test_a_read_partitioned_table_is_not_called_unused(schema: str) -> None:
+    """Postgres counts the reads of a partitioned table on its partitions (spec 045)."""
+    with psycopg.connect(URL, autocommit=True) as con:
+        for name in ("events", "cold"):
+            con.execute(
+                f"CREATE TABLE {schema}.{name} (id int NOT NULL, day date NOT NULL) PARTITION BY RANGE (day)"
+            )
+            con.execute(
+                f"CREATE TABLE {schema}.{name}_2026 PARTITION OF {schema}.{name} "
+                f"FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')"
+            )
+        con.execute(f"INSERT INTO {schema}.events VALUES (1, '2026-06-01')")
+        con.execute(f"SELECT count(*) FROM {schema}.events").fetchone()
+    _wait_for_reads(schema, "events_2026")
+    report = run_scan(_url(schema), ScanOptions(sample_rows=0, workers=1, unused_days=0))
+    items = [h for h in report.health if h.type == "store.unused_table"]
+    assert [h.asset for h in items] == [f"{schema}.cold"]
+
+
 def test_a_foreign_key_without_an_index_is_reported_until_it_has_one(schema: str) -> None:
     with psycopg.connect(URL, autocommit=True) as con:
         con.execute(f"CREATE TABLE {schema}.customers (id int PRIMARY KEY)")

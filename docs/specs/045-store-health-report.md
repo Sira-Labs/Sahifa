@@ -59,7 +59,10 @@ when they are present.
   call a table unused: `now − window start ≥ unused_days`. A younger window reports nothing,
   because it cannot tell.
 - **Reported when** the table is a table (not a view), the statistics cover at least
-  `unused_days` and `coalesce(seq_scan, 0) + coalesce(idx_scan, 0) = 0`.
+  `unused_days` and `coalesce(seq_scan, 0) + coalesce(idx_scan, 0) = 0`. Postgres counts the
+  reads of a partitioned table on its partitions, so the reads of a table and all its
+  partitions are summed under the partitioned parent (`pg_partition_root`); a partitioned
+  table read through its partitions is not called unused.
 - **Evidence:** `No reads (seq_scan 0, idx_scan 0) in the <days> days of statistics since
   <date>.` **Next step:** `Confirm no scheduled query reads it, then drop the table or move it
   to an archive.`
@@ -180,6 +183,7 @@ partition), `test_a_partitioned_table_reports_each_partition`,
 (`core/tests/test_postgres_health.py`, needs `SAHIFA_TEST_SOURCE_URL`):
 `test_a_young_statistics_window_calls_no_table_unused`,
 `test_a_table_without_reads_is_called_unused_until_the_scan_reads_it`,
+`test_a_read_partitioned_table_is_not_called_unused`,
 `test_a_foreign_key_without_an_index_is_reported_until_it_has_one`. Web
 (`web/src/__tests__/Report.test.tsx`): the store health section shows evidence and next step;
 a test renders an item of an older report without them.
