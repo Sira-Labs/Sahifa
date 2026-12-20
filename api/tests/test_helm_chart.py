@@ -1,0 +1,298 @@
+"""The Helm chart draft of spec 048: files, the pinned database image and, when helm is
+installed, lint and render. A runner without helm skips the helm tests and still checks the
+files (three tests)."""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+CHART = ROOT / "deploy" / "helm" / "sahifa"
+COMPOSE = ROOT / "deploy" / "compose.yaml"
+HELM = shutil.which("helm")
+
+
+def values() -> dict[str, Any]:
+    loaded = yaml.safe_load((CHART / "values.yaml").read_text())
+    assert isinstance(loaded, dict)
+    return dict(loaded)
+
+
+def helm(*args: str) -> subprocess.CompletedProcess[str]:
+    assert HELM is not None
+    return subprocess.run([HELM, *args], capture_output=True, text=True)
+
+
+def render(*sets: str, expect_ok: bool = True) -> str:
+    result = helm(
+        "template",
+        "t",
+        str(CHART),
+        "--set",
+        "existingSecret=sahifa-env",
+        "--set",
+        "api.tag=0.2.0",
+        "--set",
+        "web.tag=0.2.0",
+        *sum((("--set", s) for s in sets), ()),
+    )
+    if expect_ok:
+        assert result.returncode == 0, result.stderr
+        return result.stdout
+    assert result.returncode != 0
+    return result.stderr
+
+
+def docs(text: str) -> list[dict[str, Any]]:
+    return [d for d in yaml.safe_load_all(text) if d]
+
+
+def by_name(rendered: list[dict[str, Any]], suffix: str, kind: str = "Deployment") -> dict[str, Any]:
+    found = [d for d in rendered if d["kind"] == kind and d["metadata"]["name"].endswith(suffix)]
+    assert len(found) == 1, suffix
+    return found[0]
+
+
+def env_of(rendered: list[dict[str, Any]], suffix: str) -> dict[str, dict[str, Any]]:
+    spec = by_name(rendered, suffix)["spec"]["template"]["spec"]["containers"][0]
+    return {e["name"]: e for e in spec["env"]}
+
+
+def test_chart_files_exist() -> None:
+    assert (CHART / "Chart.yaml").is_file()
+    assert (CHART / "values.yaml").is_file()
+    assert (CHART / "README.md").is_file()
+    templates = sorted(p.name for p in (CHART / "templates").iterdir())
+    assert "deployment-api.yaml" in templates
+    assert "deployment-worker.yaml" in templates
+    assert "deployment-web.yaml" in templates
+    assert "service-api.yaml" in templates
+    assert "service-web.yaml" in templates
+    assert "statefulset-postgres.yaml" in templates
+    assert "service-postgres.yaml" in templates
+    assert "ingress.yaml" in templates
+    assert "configmap.yaml" in templates
+    assert "_helpers.tpl" in templates
+    assert "NOTES.txt" in templates
+
+
+def test_database_image_matches_compose() -> None:
+    found = re.search(r"^\s*image:\s*(postgres:\S+)\s*$", COMPOSE.read_text(), re.MULTILINE)
+    assert found is not None
+    assert values()["postgres"]["image"] == found.group(1)
+
+
+def test_chart_has_no_secret_template_or_credentials() -> None:
+    templates = list((CHART / "templates").iterdir())
+    for template in templates:
+        text = template.read_text()
+        assert not re.search(r"^kind:\s*Secret\s*$", text, re.MULTILINE), template.name
+        assert "stringData:" not in text, template.name
+    text = (CHART / "values.yaml").read_text()
+    assert "password:" not in text.lower()
+    assert values()["existingSecret"] == ""
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_lints() -> None:
+    result = helm("lint", str(CHART))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "0 chart(s) failed" in result.stdout
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_requires_existing_secret() -> None:
+    result = helm("template", "t", str(CHART))
+    assert result.returncode != 0
+    assert "existingSecret" in result.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_requires_an_image_tag_or_digest() -> None:
+    """No appVersion default: the chart passes a password setting that no release reads yet."""
+    untagged = helm(
+        "template",
+        "t",
+        str(CHART),
+        "--set",
+        "existingSecret=sahifa-env",
+        "--set",
+        "web.tag=0.2.0",
+    )
+    assert untagged.returncode != 0
+    assert "api.tag or api.digest" in untagged.stderr
+    no_web = helm(
+        "template",
+        "t",
+        str(CHART),
+        "--set",
+        "existingSecret=sahifa-env",
+        "--set",
+        "api.tag=0.2.0",
+    )
+    assert no_web.returncode != 0
+    assert "web.tag or web.digest" in no_web.stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_renders_the_default_stack() -> None:
+    rendered = docs(render())
+    kinds = sorted(f"{d['kind']}/{d['metadata']['name']}" for d in rendered)
+    assert kinds == [
+        "ConfigMap/t-sahifa-config",
+        "Deployment/t-sahifa-api",
+        "Deployment/t-sahifa-web",
+        "Deployment/t-sahifa-worker",
+        "Service/t-sahifa-api",
+        "Service/t-sahifa-postgres",
+        "Service/t-sahifa-web",
+        "StatefulSet/t-sahifa-postgres",
+    ]
+    api = env_of(rendered, "-api")
+    assert api["SAHIFA_ENV"]["value"] == "prod"
+    assert api["SAHIFA_DATA_DIR"]["value"] == "/data"
+    assert api["SAHIFA_SCAN_EXECUTION"]["value"] == "queue"
+    # The password travels as its own env key and the app percent-encodes it into the URL:
+    # Kubernetes would insert $(VAR) unencoded, so a Secret value with @ would break the URL.
+    assert api["SAHIFA_DATABASE_PASSWORD"]["valueFrom"]["secretKeyRef"] == {
+        "name": "sahifa-env",
+        "key": "POSTGRES_PASSWORD",
+    }
+    assert api["SAHIFA_DATABASE_URL"]["value"] == "postgresql+psycopg://sahifa@t-sahifa-postgres:5432/sahifa"
+    assert "$(" not in api["SAHIFA_DATABASE_URL"]["value"]
+    worker = env_of(rendered, "-worker")
+    assert worker["SAHIFA_ROLE"]["value"] == "worker"
+    assert worker["SAHIFA_ENV"]["value"] == "prod"
+    assert worker["SAHIFA_SCAN_EXECUTION"]["value"] == "queue"
+    assert worker["SAHIFA_DATA_DIR"]["value"] == "/data"
+    assert worker["SAHIFA_DATABASE_PASSWORD"]["valueFrom"]["secretKeyRef"]["key"] == "POSTGRES_PASSWORD"
+    assert worker["SAHIFA_DATABASE_URL"] == api["SAHIFA_DATABASE_URL"]
+    # One source per setting: the ConfigMap carries only the environment name; every other
+    # setting (including SAHIFA_CONN_<NAME>, which cannot be listed by name) arrives through
+    # envFrom of the Secret, so the api and the workers cannot disagree.
+    config = by_name(rendered, "-config", "ConfigMap")
+    assert config["data"] == {"SAHIFA_ENV": "prod"}
+    api_spec = by_name(rendered, "-api")["spec"]["template"]["spec"]
+    worker_spec = by_name(rendered, "-worker")["spec"]["template"]["spec"]
+    assert [list(ref) for ref in api_spec["containers"][0]["envFrom"]] == [["configMapRef"], ["secretRef"]]
+    assert [list(ref) for ref in worker_spec["containers"][0]["envFrom"]] == [["configMapRef"], ["secretRef"]]
+    assert api_spec["containers"][0]["envFrom"][1]["secretRef"]["name"] == "sahifa-env"
+    assert worker_spec["containers"][0]["envFrom"][1]["secretRef"]["name"] == "sahifa-env"
+    # Liveness starts only after the startup window: the entrypoint migrates before uvicorn
+    # answers (deploy/README.md).
+    container = api_spec["containers"][0]
+    assert container["startupProbe"]["httpGet"] == {"path": "/healthz", "port": "http"}
+    assert container["readinessProbe"]["httpGet"] == {"path": "/healthz", "port": "http"}
+    assert container["livenessProbe"]["httpGet"] == {"path": "/healthz", "port": "http"}
+    assert container["ports"] == [{"name": "http", "containerPort": 8000}]
+    assert worker_spec["containers"][0]["livenessProbe"]["exec"]["command"] == ["sahifa-api", "healthcheck"]
+    # Both pods run as the image's user; fsGroup lets them write the mounted volumes.
+    for spec in (api_spec, worker_spec):
+        assert spec["securityContext"]["fsGroup"] == 10001
+    mounts = {m["name"]: m["mountPath"] for m in container["volumeMounts"]}
+    assert mounts == {"uploads": "/data/uploads"}
+    volumes = {v["name"]: v for v in api_spec["volumes"]}
+    assert volumes["uploads"]["emptyDir"]["sizeLimit"] == "10Gi"
+    shared = docs(render("uploads.existingClaim=sahifa-uploads"))
+    for suffix in ("-api", "-worker"):
+        spec = by_name(shared, suffix)["spec"]["template"]["spec"]
+        claim = {v["name"]: v for v in spec["volumes"]}["uploads"]
+        assert claim["persistentVolumeClaim"]["claimName"] == "sahifa-uploads"
+    web = env_of(rendered, "-web")
+    # Caddy proxies /api and /healthz to the api Service (deploy/caddy/Caddyfile).
+    assert web["SAHIFA_API_UPSTREAM"]["value"] == "t-sahifa-api:8000"
+    # Unset web.domain: Caddy serves plain HTTP behind the Ingress; the variable is omitted.
+    assert "SAHIFA_DOMAIN" not in web
+    for key in ("SAHIFA_EDGE_AUTH", "SAHIFA_BASIC_AUTH_USER", "SAHIFA_BASIC_AUTH_HASH"):
+        assert web[key]["valueFrom"]["secretKeyRef"] == {
+            "name": "sahifa-env",
+            "key": key,
+            "optional": True,
+        }
+    web_spec = by_name(rendered, "-web")["spec"]["template"]["spec"]
+    web_container = web_spec["containers"][0]
+    # The web pod never takes the whole Secret: it needs the gate keys only.
+    assert "envFrom" not in web_container
+    assert web_container["readinessProbe"]["tcpSocket"] == {"port": "http"}
+    assert {p["name"]: p["containerPort"] for p in web_container["ports"]} == {"http": 80, "https": 443}
+    assert web_spec["securityContext"]["fsGroup"] == 10001
+    assert {m["name"]: m["mountPath"] for m in web_container["volumeMounts"]} == {"caddy-data": "/data"}
+    domain = env_of(docs(render("web.domain=sahifa.example.org")), "-web")
+    assert domain["SAHIFA_DOMAIN"]["value"] == "sahifa.example.org"
+    api_service = [d for d in rendered if d["kind"] == "Service" and d["metadata"]["name"].endswith("-api")]
+    assert len(api_service) == 1 and api_service[0]["spec"]["ports"][0]["port"] == 8000
+    web_service = [d for d in rendered if d["kind"] == "Service" and d["metadata"]["name"].endswith("-web")]
+    assert {p["name"]: p["port"] for p in web_service[0]["spec"]["ports"]} == {"http": 80, "https": 443}
+    stateful = by_name(rendered, "-postgres", "StatefulSet")
+    postgres = stateful["spec"]["template"]["spec"]["containers"][0]
+    assert postgres["image"] == values()["postgres"]["image"]
+    pg_env = {e["name"]: e for e in postgres["env"]}
+    assert pg_env["POSTGRES_USER"]["value"] == "sahifa"
+    assert pg_env["POSTGRES_DB"]["value"] == "sahifa"
+    assert pg_env["PGDATA"]["value"] == "/var/lib/postgresql/data/pgdata"
+    assert pg_env["POSTGRES_PASSWORD"]["valueFrom"]["secretKeyRef"] == {
+        "name": "sahifa-env",
+        "key": "POSTGRES_PASSWORD",
+    }
+    assert postgres["readinessProbe"]["exec"]["command"][:3] == ["pg_isready", "-h", "127.0.0.1"]
+    assert stateful["spec"]["volumeClaimTemplates"][0]["spec"]["resources"]["requests"]["storage"] == "20Gi"
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_renders_the_worker_only_when_enabled() -> None:
+    rendered = docs(render())
+    assert by_name(rendered, "-worker")["spec"]["replicas"] == 1
+    assert env_of(rendered, "-api")["SAHIFA_SCAN_EXECUTION"]["value"] == "queue"
+    inline = docs(render("worker.enabled=false"))
+    names = [f"{d['kind']}/{d['metadata']['name']}" for d in inline]
+    assert not any(name.endswith("-worker") for name in names), names
+    api = env_of(inline, "-api")
+    # Without a worker the api runs the scans itself in a thread (ADR-0009).
+    assert api["SAHIFA_SCAN_EXECUTION"]["value"] == "inline"
+    assert "SAHIFA_ROLE" not in api
+    assert by_name(docs(render("worker.replicas=3")), "-worker")["spec"]["replicas"] == 3
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_without_the_bundled_database_leaves_the_urls_to_the_secret() -> None:
+    rendered = docs(render("postgres.enabled=false"))
+    names = [f"{d['kind']}/{d['metadata']['name']}" for d in rendered]
+    assert not any(name.startswith("StatefulSet/") for name in names), names
+    assert not any(name.endswith("-postgres") for name in names), names
+    for suffix in ("-api", "-worker"):
+        env = env_of(rendered, suffix)
+        # The Secret carries SAHIFA_DATABASE_URL (deploy/.env.example); nothing is rendered.
+        assert "SAHIFA_DATABASE_URL" not in env
+        assert "SAHIFA_DATABASE_PASSWORD" not in env
+        spec = by_name(rendered, suffix)["spec"]["template"]["spec"]
+        assert spec["containers"][0]["envFrom"][1]["secretRef"]["name"] == "sahifa-env"
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_renders_the_ingress_only_when_enabled() -> None:
+    assert "Ingress" not in [d["kind"] for d in docs(render())]
+    rendered = docs(
+        render("ingress.enabled=true", "ingress.host=sahifa.example.org", "ingress.tlsSecret=sahifa-tls")
+    )
+    ingress = next(d for d in rendered if d["kind"] == "Ingress")
+    assert ingress["spec"]["rules"][0]["host"] == "sahifa.example.org"
+    assert ingress["spec"]["tls"][0]["secretName"] == "sahifa-tls"
+    backend = ingress["spec"]["rules"][0]["http"]["paths"][0]["backend"]["service"]
+    assert backend["name"] == "t-sahifa-web"
+    assert backend["port"]["name"] == "http"
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_digest_wins_over_tag() -> None:
+    rendered = docs(render("api.digest=sha256:" + "d" * 64, "web.tag=0.1.0"))
+    api = by_name(rendered, "-api")["spec"]["template"]["spec"]["containers"][0]
+    assert api["image"] == "ghcr.io/sira-labs/sahifa-api@sha256:" + "d" * 64
+    web = by_name(rendered, "-web")["spec"]["template"]["spec"]["containers"][0]
+    assert web["image"] == "ghcr.io/sira-labs/sahifa-web:0.1.0"

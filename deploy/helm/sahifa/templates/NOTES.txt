@@ -1,0 +1,28 @@
+Sahifa {{ .Chart.AppVersion }} is rendered into namespace {{ .Release.Namespace }}.
+
+  Web service:  {{ include "sahifa.fullname" . }}-web.{{ .Release.Namespace }}.svc:80
+  API health:   http://{{ include "sahifa.fullname" . }}-api.{{ .Release.Namespace }}.svc:8000/healthz
+  {{- if .Values.ingress.enabled }}
+  Ingress:      {{ if .Values.ingress.tlsSecret }}https{{ else }}http{{ end }}://{{ .Values.ingress.host }}/
+  {{- end }}
+
+Seen through the web service or the Ingress, the browser reaches the api behind Caddy; the api
+Service is cluster-internal on purpose (Caddy proxies /api and /healthz to it).
+
+This chart is a draft (spec 048): read deploy/helm/sahifa/README.md before using it.
+The Secret {{ include "sahifa.secretName" . }} holds the environment (deploy/.env.example). Create
+it before the first start: with SAHIFA_PUBLIC_URL, SAHIFA_SESSION_SECRET and the sign-in
+settings{{ if .Values.postgres.enabled }} plus the key POSTGRES_PASSWORD{{ else }}, and without
+the bundled database SAHIFA_DATABASE_URL{{ end }}.
+
+{{- if .Values.postgres.enabled }}
+
+The database runs in this release ({{ include "sahifa.fullname" . }}-postgres, image
+{{ .Values.postgres.image }}); back it up before upgrades.
+{{- end }}
+{{- if and .Values.worker.enabled (not .Values.uploads.existingClaim) }}
+
+Uploaded-file scans need a read the worker can do: without uploads.existingClaim the uploads
+folder is an emptyDir private to each pod, so an upload written by the api is not in the
+worker's volume. Give uploads.existingClaim (ReadWriteMany to reach pods on several nodes).
+{{- end }}
