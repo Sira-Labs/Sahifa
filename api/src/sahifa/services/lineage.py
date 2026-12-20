@@ -18,13 +18,23 @@ from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..db.models import Asset, AssetColumn, Check, Finding, LineageEdge
+from ..db.models import Asset, AssetColumn, Check, Connection, Finding, LineageEdge
 from .checks import label_of
 from .findings import SEVERITIES
 
 # More edges than this are not returned by one GET (a very large warehouse); ordered, so what
-# is shown is stable.
+# is shown is stable. Following a finding upstream reads every edge: the cap is the listing's.
 MAX_EDGES_SHOWN = 20_000
+
+
+async def lock_connection(db: AsyncSession, connection_id: uuid.UUID) -> Connection | None:
+    """The connection with its row locked `FOR UPDATE` until the transaction ends.
+
+    An import holds it from before it reads the workspace for the role check to its commit:
+    a concurrent `move_connection` (which also takes `FOR UPDATE`) waits, so the
+    `sahifa_fill_workspace` trigger of every inserted edge sees the moved workspace, and two
+    imports of one connection run one after the other (spec 044 behaviour 6)."""
+    return await db.scalar(select(Connection).where(Connection.id == connection_id).with_for_update())
 
 
 def _row(
@@ -85,7 +95,10 @@ async def replace_edges(
     downstream: Iterable[tuple[str, str]],
     edges: Sequence[CoreEdge],
 ) -> int:
-    """Replace the `source` edges of each (namespace, asset) downstream and insert `edges`."""
+    """Replace the `source` edges of each (namespace, asset) downstream and insert `edges`.
+
+    The caller holds the connection's row lock (`lock_connection`) so concurrent imports of
+    one connection do not interleave their delete and insert."""
     for namespace, asset in dict.fromkeys(downstream):
         await db.execute(
             delete(LineageEdge).where(
@@ -101,8 +114,10 @@ async def replace_edges(
     return len(rows)
 
 
-async def list_edges(db: AsyncSession, connection_id: uuid.UUID) -> list[LineageEdge]:
-    """The connection's edges, ordered by downstream then upstream; at most `MAX_EDGES_SHOWN`."""
+async def list_edges(
+    db: AsyncSession, connection_id: uuid.UUID, limit: int | None = MAX_EDGES_SHOWN
+) -> list[LineageEdge]:
+    """The connection's edges, ordered by downstream then upstream; at most `limit` when set."""
     rows = await db.scalars(
         select(LineageEdge)
         .where(LineageEdge.connection_id == connection_id)
@@ -115,7 +130,7 @@ async def list_edges(db: AsyncSession, connection_id: uuid.UUID) -> list[Lineage
             LineageEdge.upstream_column,
             LineageEdge.source,
         )
-        .limit(MAX_EDGES_SHOWN)
+        .limit(limit)
     )
     return list(rows)
 

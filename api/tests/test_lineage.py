@@ -262,6 +262,11 @@ async def test_openlineage_import_and_replacement(
     assert r.status_code == 200 and r.json()["edges"] == 0
     assert [e for e in await edges_of(client, cid) if e["source"] == "openlineage"] == ol
 
+    # A facet with no fields clears the dataset's edges: the producer reports none any more.
+    r = await client.post(f"/api/connections/{cid}/lineage/openlineage", json=run_event({}))
+    assert r.status_code == 200 and r.json()["edges"] == 0
+    assert [e for e in await edges_of(client, cid) if e["source"] == "openlineage"] == []
+
 
 async def test_bad_lineage_requests_are_422(
     client: AsyncClient, owner: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

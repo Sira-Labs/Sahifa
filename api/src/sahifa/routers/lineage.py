@@ -6,7 +6,13 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
-from sahifa_core.lineage import LineageError, openlineage_edges, parse_dbt, upstream_of
+from sahifa_core.lineage import (
+    LineageError,
+    openlineage_datasets,
+    openlineage_edges,
+    parse_dbt,
+    upstream_of,
+)
 from sahifa_core.models import ColumnRef
 from sahifa_core.models import LineageEdge as CoreEdge
 from sqlalchemy import select
@@ -54,8 +60,11 @@ def _edge_out(row: LineageEdge) -> LineageEdgeOut:
     )
 
 
-async def _connection(db: AsyncSession, connection_id: uuid.UUID) -> Connection:
-    conn = await db.get(Connection, connection_id)
+async def _connection(db: AsyncSession, connection_id: uuid.UUID, *, lock: bool = False) -> Connection:
+    """The connection; `lock=True` holds its row `FOR UPDATE` until commit (imports)."""
+    conn = (
+        await service.lock_connection(db, connection_id) if lock else await db.get(Connection, connection_id)
+    )
     if conn is None or conn.kind == "upload":
         raise HTTPException(404, "connection not found")
     return conn
@@ -95,7 +104,7 @@ async def import_dbt_lineage(
     caller: Access = Depends(access),
 ) -> LineageIngestOut:
     """Parse dbt model SQL into edges (spec 044 behaviour 4); replaces those models' dbt edges."""
-    conn = await _connection(db, connection_id)
+    conn = await _connection(db, connection_id, lock=True)
     caller.require(conn.workspace_id, "editor", action="lineage.import")
     known = await service.known_columns(db, conn.id)
     models: list[LineageModelOut] = []
@@ -143,13 +152,14 @@ async def import_openlineage(
     caller: Access = Depends(access),
 ) -> LineageIngestOut:
     """Store the columnLineage facets of OpenLineage RunEvents (spec 044 behaviour 5)."""
-    conn = await _connection(db, connection_id)
+    conn = await _connection(db, connection_id, lock=True)
     caller.require(conn.workspace_id, "editor", action="lineage.import")
     try:
         edges = openlineage_edges(body)
+        # Every dataset with the facet is a target, also one whose fields are empty.
+        downstream = openlineage_datasets(body)
     except LineageError as e:
         raise HTTPException(422, str(e)[:300]) from e
-    downstream = list(dict.fromkeys((e.downstream.namespace, e.downstream.asset) for e in edges))
     stored = await service.replace_edges(
         db, connection_id=conn.id, source="openlineage", downstream=downstream, edges=edges
     )
@@ -187,7 +197,7 @@ async def finding_lineage(
     if not columns:
         out.message = "the check is on the whole table, not on a column"
         return caller.stamp(out, finding.workspace_id)
-    edges = service.to_core(await service.list_edges(db, asset.connection_id))
+    edges = service.to_core(await service.list_edges(db, asset.connection_id, limit=None))
     starts = [ColumnRef(namespace=asset.namespace, asset=asset.name, column=c) for c in columns]
     unresolved = await service.unresolved_findings(db, asset.connection_id)
     for up in upstream_of(starts, edges):
