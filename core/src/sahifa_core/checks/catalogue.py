@@ -1224,8 +1224,8 @@ class FunctionalDependency(Check):
 
     def k_query(self, spec: CheckSpec, ctx: Context) -> str:
         det, dep = self.parts(spec)
-        # Every column is projected under an internal alias that no source column can have
-        # as a name: a dependent called `total` or `cnt` must not meet the computed columns.
+        # Every column is projected under an internal alias: a dependent called `total` or `cnt`
+        # must not meet the computed columns.
         det_as = self._aliases(det, ctx)
         det_keys = ", ".join(ctx.d.ident(c) for c in det)
         dep_key = ctx.d.ident(dep)
@@ -1250,7 +1250,7 @@ class FunctionalDependency(Check):
         det_as = self._aliases(det, ctx)
         det_keys = ", ".join(ctx.d.ident(c) for c in det)
         dep_key = ctx.d.ident(dep)
-        det_text = " || ' → ' || ".join(ctx.d.as_text(ctx.q(c)) for c in det)
+        det_text = " || ', ' || ".join(ctx.d.as_text(ctx.q(c)) for c in det)
         value = f"{det_text} || ' → ' || {ctx.d.as_text(ctx.q(dep))}"
         grouped = (
             f"SELECT {det_as}, {dep_key} AS fd_v, {value} AS fd_label, "

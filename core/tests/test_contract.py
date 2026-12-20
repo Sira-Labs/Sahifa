@@ -712,6 +712,26 @@ def test_a_functional_dependency_whose_columns_match_its_parameters_imports() ->
     assert read.specs[0].columns == ["status", "amount"]
 
 
+def test_a_two_column_functional_dependency_imports_and_round_trips() -> None:
+    check = {
+        "type": "sah.functional_dependency",
+        "columns": ["status", "weight", "amount"],
+        "params": {"determinant": ["status", "weight"], "dependent": "amount", "confidence": 0.99},
+    }
+    doc = foreign([{"name": "id"}], [carried(check)])
+    read = import_contract(doc, ORDERS, columns=COLUMNS)
+    assert [s.type for s in read.specs] == ["sah.functional_dependency"]
+    assert read.specs[0].columns == ["status", "weight", "amount"]
+    assert read.specs[0].params == check["params"]
+    again = import_contract(
+        export_contract(ORDERS, COLUMNS, read.specs, contract_id="sahifa-test"),
+        ORDERS,
+        columns=COLUMNS,
+    )
+    assert [s.columns for s in again.specs] == [["status", "weight", "amount"]]
+    assert [s.params for s in again.specs] == [check["params"]]
+
+
 def test_a_rule_on_a_column_the_table_lacks_is_skipped() -> None:
     doc = foreign([{"name": "nope", "required": True}, {"quality": []}, "x", {"name": "", "required": True}])
     read = import_contract(doc, ORDERS, columns=COLUMNS)

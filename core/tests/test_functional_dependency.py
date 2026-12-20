@@ -79,6 +79,26 @@ def test_discover_skips_a_pair_when_one_column_already_determines() -> None:
     assert all(len(det) == 1 for det, _dep in pairs_to_shown), pairs_to_shown
 
 
+def test_discover_finds_a_two_column_determinant_and_ranks_a_one_column_one_first() -> None:
+    """`a → b` and `(x, y) → z` both hold exactly: neither x nor y alone determines z, and on
+    equal confidence a one-column determinant ranks before the pair (behaviour 4)."""
+    rows = []
+    for i in range(90):
+        a, x, y = i % 2, i % 3, (i // 3) % 2
+        rows.append((f"A{a}", f"B{a}", f"X{x}", f"Y{y}", f"Z{x}{y}"))
+    found = functional.discover(["a", "b", "x", "y", "z"], rows)
+    by = {(c.determinant, c.dependent): c for c in found}
+    pair = by[(("x", "y"), "z")]
+    assert (pair.rows, pair.violations, pair.groups) == (90, 0, 6)
+    assert pair.confidence == 1.0
+    assert not any(len(c.determinant) == 1 and c.dependent == "z" for c in found)
+    one = found.index(by[(("a",), "b")])
+    at = found.index(pair)
+    assert one < at
+    # Every one-column determinant of the same confidence comes before the pair.
+    assert all(i < at for i, c in enumerate(found) if c.confidence == 1.0 and len(c.determinant) == 1)
+
+
 def test_discover_counts_only_the_rows_beyond_the_most_frequent_value() -> None:
     """A large group with one odd row breaks by one row, not by the group's size."""
     rows = [("Berlin", "DE")] * 90 + [("Berlin", "FR")] + [("Wien", "AT")] * 58 + [("Wien", "DE")]
@@ -174,6 +194,13 @@ def faulty_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return d
 
 
+@pytest.fixture(scope="module")
+def drift_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    d = tmp_path_factory.mktemp("fd_drift")
+    write_shop(d, rows=5000, drift=True, now=NOW)
+    return d
+
+
 def scan(directory: Path, saved: dict[str, list[CheckSpec]] | None = None) -> ScanReport:
     return run_scan(str(directory), ScanOptions(sample_rows=0, now=NOW), saved=saved)
 
@@ -220,6 +247,15 @@ def test_a_locked_dependency_on_the_clean_shop_has_no_finding(clean_dir: Path) -
     assert all(r.passed for r in fd_results(second))
 
 
+def test_the_clean_dependency_still_holds_on_the_drift_shop(clean_dir: Path, drift_dir: Path) -> None:
+    """The drift twin carries one fault per baseline check, none on `customers.city` or
+    `country`: the dependency locked on the clean twin is not reported there."""
+    first = scan(clean_dir)
+    second = scan(drift_dir, locked(first))
+    assert not any(f.check_type == FD for f in second.findings)
+    assert all(r.passed for r in fd_results(second))
+
+
 def test_a_table_without_eligible_columns_proposes_nothing(tmp_path: Path) -> None:
     """Two unique columns and a constant: nothing to mine."""
     (tmp_path / "codes.csv").write_text(
@@ -230,18 +266,62 @@ def test_a_table_without_eligible_columns_proposes_nothing(tmp_path: Path) -> No
 
 
 def test_a_table_proposes_at_most_five_dependencies(tmp_path: Path) -> None:
-    """Seven columns all determined by `grp`: only the five strongest are proposed."""
-    head = "grp," + ",".join(f"x{i}" for i in range(7))
-    lines = [head]
+    """Seven columns determined by `grp`, one of them less strongly: only the five strongest
+    are proposed, strongest first."""
+    lines = ["grp," + ",".join(f"x{i}" for i in range(1, 7))]
     for i in range(60):
-        grp = i % 5
-        derived = [f"v{(grp + k) % 3}" for k in range(7)]
-        lines.append(f"g{grp}," + ",".join(derived))
+        g = i % 4
+        lines.append(f"g{g}," + ",".join(f"v{v[g]}" for v in _VECTORS))
+    lines.append("g0," + ",".join(f"v{v[0]}" for v in _VECTORS[:5]) + ",v0")  # breaks grp → x6
     (tmp_path / "wide.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
     report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
     found = [r for a in report.assets for r in a.checks if r.spec.type == FD]
     assert len(found) == functional.MAX_PROPOSALS == 5
     assert all(r.spec.status == CheckStatus.PROPOSED for r in found)
+    confidences = [r.spec.params["confidence"] for r in found]
+    assert confidences == sorted(confidences, reverse=True)
+    # The five exact ones are proposed; the weaker x6 (0.9836) is the one dropped.
+    assert [r.spec.params["dependent"] for r in found] == ["x1", "x2", "x3", "x4", "x5"]
+    assert confidences == [1.0] * 5
+
+
+# Six distinct functions of the four `grp` values: no column determines another, pairs of them
+# do. Used to check the proposal cap picks the strongest dependencies.
+_VECTORS = (
+    (0, 0, 1, 1),
+    (0, 1, 0, 1),
+    (0, 0, 0, 1),
+    (0, 1, 0, 0),
+    (0, 0, 1, 0),
+    (1, 0, 0, 0),
+)
+
+
+def test_a_locked_pair_dependency_counts_and_names_the_breaking_rows(tmp_path: Path) -> None:
+    """A two-column determinant: proposed, locked, and evaluated with one arrow in the example."""
+    lines = ["grp1,grp2,val"]
+    for i in range(90):
+        g1, g2 = i % 3, (i // 3) % 3
+        lines.append(f"a{g1},b{g2},v{g1}{g2}")
+    lines.append("a0,b0,vXX")  # one row breaks (a0, b0) → v00
+    (tmp_path / "pairs.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    first = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    pair = next(
+        r
+        for a in first.assets
+        for r in a.checks
+        if r.spec.type == FD and r.spec.params.get("determinant") == ["grp1", "grp2"]
+    )
+    assert pair.spec.columns == ["grp1", "grp2", "val"]
+    assert pair.spec.params["dependent"] == "val"
+    assert pair.spec.status == CheckStatus.PROPOSED
+
+    second = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW), saved=locked(first))
+    finding = next(f for f in second.findings if f.check_type == FD and f.column == "grp1, grp2, val")
+    assert (finding.evaluated, finding.failed) == (91, 1)
+    assert "grp1, grp2 → val" in finding.summary
+    values = [e.value or "" for e in finding.examples]
+    assert values == ["a0, b0 → vXX"], values
 
 
 def test_a_column_named_like_an_internal_alias_is_measured_correctly(tmp_path: Path) -> None:

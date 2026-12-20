@@ -78,9 +78,10 @@ def discover(columns: Sequence[str], rows: Sequence[Sequence[Any]]) -> list[Cand
     Determinants of one column are searched first, then of two columns; a pair is skipped for
     a dependent that one of its columns already determines. Rows with a null in a determinant
     column or in the dependent are outside that candidate. A candidate is kept when at least
-    `MIN_ROWS` rows apply, its determinant repeats (at least half the rows share a key),
-    determinant and dependent both hold at least two distinct values, and at most
-    `MAX_VIOLATION_SHARE` of the rows break it. Sorted strongest first (`_rank`)."""
+    `MIN_ROWS` rows apply, its distinct determinant values are at most half of the rows counted
+    (so the determinant repeats), determinant and dependent both hold at least two distinct
+    values, and at most `MAX_VIOLATION_SHARE` of the rows break it. Sorted strongest first
+    (`_rank`)."""
     if len(columns) < 2 or len(rows) < MIN_ROWS:
         return []
     names = list(columns)

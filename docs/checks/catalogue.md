@@ -251,7 +251,8 @@ subdivisions, NUTS regions, ICD-10).
   columns are the determinant's followed by the dependent. Once locked, every scan reports the
   rows that break it.
 - **Explain:** "{k} of {n} rows of {asset} break city → country ({pct})." Examples are the
-  differing (determinant → dependent) pairs, most frequent first.
+  differing (determinant → dependent) pairs, most frequent first; a two-column determinant
+  joins its values with `", "` (`a0, b0 → cX`).
 
 ### 24. `sah.schema_drift` — Schema changed (baseline, R2, spec 028)
 

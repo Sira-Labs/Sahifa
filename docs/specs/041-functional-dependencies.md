@@ -68,8 +68,9 @@ Nothing outside the existing scan report: check `sah.functional_dependency`, dim
    group's most frequent dependent value (`failed`; a tie keeps the lexicographically first
    value). A locked dependency fails (finding) when any row breaks it (`max_fail_ratio` 0).
 6. **Examples** of a failing check: one per (determinant → dependent) pair breaking the rule,
-   most frequent first, at most five: the determinant's value, an arrow and one of the
-   differing dependent values. Values of a personal column are not proposed at all (step 1),
+   most frequent first, at most five: the determinant's value (its values joined with `", "`
+   when the determinant has two columns), an arrow and one of the differing dependent values.
+   Values of a personal column are not proposed at all (step 1),
    and an example is masked when the result's columns include one the scan considers personal.
 7. Unchanged checks: the accuracy benchmark leaves this check out (`generated = False`, like
    `sah.custom_sql`): mined proposals are ranked against each other and the benchmark's shop
@@ -97,15 +98,20 @@ Nothing outside the existing scan report: check `sah.functional_dependency`, dim
 - [x] A personal column (e.g. `steuer_id`, `email`) is never a determinant or dependent.
 - [x] Null determinant or dependent values are outside the count, not violations.
 - [x] At most five proposals per table, ordered by confidence.
+- [x] A two-column determinant is found, proposed as `["a", "b", "c"]` with `determinant: ["a",
+      "b"]`, locked and evaluated (`evaluated`/`failed`, example `"a0, b0 → cX"`), and imports
+      through a contract.
 
 ## Test cases
 
 Unit (`core/tests/test_functional_dependency.py`): `discover` on small in-memory rows —
 ranking, minimality (a pair whose column alone determines the dependent is skipped),
-2 % violation threshold, null handling, repeat and distinct rules; `dependency_columns` —
-eligibility, ordering, cap. Integration (`core/tests`): scans of `shop_tables` (clean,
-faulty, drift) — proposal order, locking and findings, examples, nothing on a table without
-eligible columns.
+two-column determinants (found, and ranked after a one-column determinant of equal
+confidence), 2 % violation threshold, null handling, repeat and distinct rules;
+`dependency_columns` — eligibility, ordering, cap. Integration (`core/tests`): scans of
+`shop_tables` (clean, faulty, drift) and of tables with a two-column determinant or seven
+dependencies — proposal order and cap, locking and findings, examples, nothing on a table
+without eligible columns; the contract round trip of a two-column dependency.
 
 ## Out of scope
 
