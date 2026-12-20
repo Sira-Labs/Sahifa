@@ -7,6 +7,14 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Duplicate tables are found whatever order their rows were loaded in** (spec 047). The row
+  sample behind `store.duplicate_tables` is the 200 rows with the lowest row hash — taken by
+  the engine itself (DuckDB `hash(…)`, Postgres `hashtextextended(ROW(…)::text, 0)`), ordered
+  in the query. Two tables holding the same rows in another physical order read the same
+  rows and score 100.0 %; a copy with a few extra rows is still reported (>= 95 %); the sample
+  no longer depends on the row count, so differing planner estimates do not hide a duplicate.
+  A table above 2,000,000 rows keeps the plain `LIMIT 200`, and one table that fails its
+  sample query no longer drops every duplicate item (ADR-0020).
 - **Column lineage and a finding's root cause upstream** (spec 044). A scan reads the SQL of
   every view of the source and records, per view column, the upstream columns its value comes
   from (SQLGlot: aliases, expressions, joins, CTEs, subqueries, `UNION`; `*` expands to the

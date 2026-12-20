@@ -89,6 +89,11 @@ class Dialect:
     def median(self, expr: str) -> str:
         raise NotImplementedError
 
+    def row_hash(self, columns: Sequence[str]) -> str:
+        """The engine's 64-bit hash of a row's `columns` (spec 047): an expression that depends
+        only on the values, so ordering by it picks the same rows in any physical order."""
+        raise NotImplementedError
+
     def is_blank(self, expr: str) -> str:
         """True for empty, whitespace-only and placeholder text (`sah.not_blank`)."""
         trimmed = f"trim({expr})"
@@ -118,6 +123,9 @@ class DuckDBDialect(Dialect):
     def median(self, expr: str) -> str:
         return f"median({expr})"
 
+    def row_hash(self, columns: Sequence[str]) -> str:
+        return f"hash({', '.join(columns)})"
+
 
 class PostgresDialect(Dialect):
     name = "postgres"
@@ -138,6 +146,11 @@ class PostgresDialect(Dialect):
 
     def median(self, expr: str) -> str:
         return f"percentile_cont(0.5) WITHIN GROUP (ORDER BY {expr})"
+
+    def row_hash(self, columns: Sequence[str]) -> str:
+        # hashtextextended: Postgres' 64-bit hash of the row's values as text. The text form
+        # of a row comes from the values alone, not from where the row is stored.
+        return f"hashtextextended(ROW({', '.join(columns)})::text, 0)"
 
 
 DIALECTS: dict[str, Dialect] = {"duckdb": DuckDBDialect(), "postgres": PostgresDialect()}

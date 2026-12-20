@@ -27,6 +27,11 @@ log = logging.getLogger("sahifa_core.health")
 UNUSED_DAYS = 90
 #: Rows read from each table for the MinHash estimate of shared rows.
 DUPLICATE_ROWS = 200
+#: A table up to this many rows is ordered by its row hash to pick the duplicate sample (spec
+#: 047; that reads the table once). Above it the plain `LIMIT` stands, so a very large table is
+#: never read in full: 5 million wide rows took about 2 s on Postgres 16, and the session's
+#: `statement_timeout` is 60 s (ADR-0006, ADR-0020).
+DUPLICATE_ORDERED_ROWS = 2_000_000
 #: MinHash permutations; the estimate is the matching positions out of these.
 DUPLICATE_HASHES = 64
 #: Estimated share of shared rows from which two tables are reported.
@@ -343,7 +348,12 @@ def _duplicate_tables(profiles: list[AssetProfile], src: Connector) -> list[Heal
 
     def signature_of(p: AssetProfile) -> tuple[list[int], int]:
         if p.ref.label not in sigs:
-            sigs[p.ref.label] = _minhash(src, p)
+            try:
+                sigs[p.ref.label] = _minhash(src, p)
+            except SourceError as e:
+                # One table that times out or is refused loses its pairs, not the whole group.
+                log.warning("health.duplicate_tables.failed %s: %s", p.ref.label, e)
+                sigs[p.ref.label] = ([], 0)
         return sigs[p.ref.label]
 
     out: list[HealthItem] = []
@@ -376,9 +386,18 @@ def _duplicate_tables(profiles: list[AssetProfile], src: Connector) -> list[Heal
 
 
 def _minhash(src: Connector, p: AssetProfile) -> tuple[list[int], int]:
-    """The MinHash signature of up to `DUPLICATE_ROWS` rows of one table, and how many it read."""
-    cols = ", ".join(src.dialect.ident(c.name) for c in sorted(p.columns, key=lambda c: c.name))
-    rows = src.query(f"SELECT {cols} FROM {src.full_ref(p.ref)} LIMIT {DUPLICATE_ROWS}")
+    """The MinHash signature of a content-ordered sample of at most `DUPLICATE_ROWS` rows of one
+    table, and how many it read (spec 045; the sample by content, spec 047)."""
+    cols = [src.dialect.ident(c.name) for c in sorted(p.columns, key=lambda c: c.name)]
+    table = src.full_ref(p.ref)
+    if p.population <= DUPLICATE_ORDERED_ROWS:
+        # The rows with the lowest row hash: the same rows whatever the order or row count.
+        rows = src.query(
+            f"SELECT {', '.join(cols)} FROM {table} ORDER BY {src.dialect.row_hash(cols)} "
+            f"LIMIT {DUPLICATE_ROWS}"
+        )
+    else:
+        rows = src.query(f"SELECT {', '.join(cols)} FROM {table} LIMIT {DUPLICATE_ROWS}")
     sig: list[int] | None = None
     for row in rows:
         digest = hashlib.blake2b(repr(tuple(row)).encode("utf-8", "surrogatepass"), digest_size=8).digest()
