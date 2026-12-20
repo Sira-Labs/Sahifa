@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, TypeVar
 
-from . import sap, semantics
+from . import health, sap, semantics
 from .checks import BY_TYPE, CATALOGUE, VALUE_CHECKS, Check, Context
 from .checks.base import MAX_GROUPS, pct
 from .checks.lifecycle import KEPT_ORIGINS, keeps_saved, reconcile
@@ -34,9 +34,7 @@ from .models import (
     Dimension,
     Explanation,
     Finding,
-    HealthItem,
     LogicalType,
-    Role,
     ScanOptionsModel,
     ScanReport,
     ScanStats,
@@ -77,6 +75,8 @@ class ScanOptions:
     # The time the scan measures against (dates in the future, freshness) and reports as its
     # start; the clock when unset. Tests pin it, so data written for a fixed day never expires.
     now: datetime | None = None
+    # Spec 045: the shortest statistics window that can call a Postgres table unused.
+    unused_days: int = health.UNUSED_DAYS
 
 
 @dataclass
@@ -170,6 +170,11 @@ def run_scan(
                     extra.append(connect(i))
             pool = _Pool(src, extra)
             access = src.access_report() if options.access else None
+            try:
+                facts = health.collect_facts(src)
+            except SahifaError as e:  # the store items are lost, the scan goes on (spec 045)
+                log.warning("health.facts_failed: %s", e)
+                facts = None
             refs = src.list_assets()
             if options.assets:
                 wanted = set(options.assets)
@@ -266,6 +271,11 @@ def run_scan(
             workers=len(pool.all),
         )
         kind, label = src.kind, src.label
+        items = health.health_items(
+            list(profiles.values()), src, facts, started, unused_days=options.unused_days
+        )
+        # The health queries count too (spec 045): stats.queries is the whole scan's.
+        stats.queries = pool.queries
 
     store_dims = store_dimensions(asset_dims)
     findings = sorted(
@@ -283,7 +293,7 @@ def run_scan(
         score=to_score(store_dims),
         assets=assets,
         findings=findings,
-        health=health_items(list(profiles.values()), kind),
+        health=items,
         proposed=[r for r in results_all if not r.spec.status.scores],
         checks=specs_all,
         stats=stats,
@@ -931,67 +941,3 @@ def store_dimensions(
         if est:
             out[d] = est
     return out
-
-
-def health_items(profiles: list[AssetProfile], kind: str) -> list[Any]:
-    items: list[HealthItem] = []
-    for p in profiles:
-        if p.error:
-            continue
-        if p.population == 0:
-            items.append(
-                HealthItem(type="store.empty_table", asset=p.ref.label, summary=f"{p.ref.label} has no rows.")
-            )
-        if kind == "postgres" and p.ref.kind == "table" and not p.primary_key:
-            items.append(
-                HealthItem(
-                    type="store.no_primary_key",
-                    asset=p.ref.label,
-                    summary=f"{p.ref.label} has no declared primary key.",
-                )
-            )
-        for c in p.columns:
-            if (
-                c.logical_type == LogicalType.TEXT
-                and c.non_null > 0
-                and c.numeric_like == c.non_null
-                and not c.leading_zero_numbers
-                and c.role not in (Role.KEY, Role.FOREIGN_KEY)
-            ):
-                items.append(
-                    HealthItem(
-                        type="store.numbers_as_text",
-                        asset=p.ref.label,
-                        column=c.name,
-                        summary=f"{p.ref.label}.{c.name} stores numbers as text "
-                        f"({pct(c.non_null, c.non_null)} of values are numeric).",
-                    )
-                )
-        if sap.looks_like_sap(p):
-            for c in p.columns:
-                if c.name.upper() not in sap.SAP_DELETION_FLAGS or p.sample_rows == 0:
-                    continue
-                flagged = sum(v.count for v in c.top if v.value is not None and v.value.strip() != "")
-                if c.top_truncated:
-                    # any non-blank value is a flag: what is not blank counts (profile counts blanks).
-                    flagged = max(flagged, c.non_null - (c.blanks or 0))
-                if flagged:
-                    if p.sampled:
-                        text = (
-                            f"{p.ref.label}.{c.name} has {flagged:,} of {c.rows:,} sampled rows "
-                            f"flagged for deletion ({pct(flagged, c.rows)} of the sample)."
-                        )
-                    else:
-                        text = (
-                            f"{p.ref.label}.{c.name} has {flagged:,} of {c.rows:,} rows flagged "
-                            f"for deletion ({pct(flagged, c.rows)})."
-                        )
-                    items.append(
-                        HealthItem(
-                            type="sap.deletion_flag_share",
-                            asset=p.ref.label,
-                            column=c.name,
-                            summary=text,
-                        )
-                    )
-    return items

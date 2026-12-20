@@ -18,6 +18,17 @@ All notable changes to this project are documented here. The format follows
   any open finding on an upstream column — the probable root cause. Edges live per connection
   (`lineage_edges`, migration 0020), are replaced by each scan for views and per model or
   dataset for imports.
+- **Store health with evidence, a next step and the R3 items** (spec 045). Every health item
+  of a scan now says what it was measured from (`evidence`) and what to do (`next_step`) —
+  in the report JSON, in `sahifa scan --pretty` and in the console's "Store health" section —
+  and a scan reports four more items: `store.unused_table` (Postgres tables with no reads in
+  a statistics window of at least 90 days, read before the scan touches anything so its own
+  reads do not count), `store.missing_index` (a Postgres foreign key without an index, with
+  the `CREATE INDEX` statement as the next step), `store.duplicate_tables` (tables with the
+  same columns whose sampled rows overlap — an estimated Jaccard of 0.5 or more by MinHash,
+  no value kept or shown) and `store.small_files` (an Iceberg partition holding more than
+  four data files). Delta tables are not read yet (spec 032). A health query that fails is
+  logged and left out; the rest of the report stands.
 - **A precision target for rule proposals** (spec 043). `make eval-proposals` judges a
   model's proposals on a fixed evaluation set, the synthetic shop in a clean and a faulty
   twin: a proposal Sahifa would store is correct when no clean row fails it. The target is a
