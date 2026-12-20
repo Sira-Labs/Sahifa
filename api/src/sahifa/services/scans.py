@@ -27,6 +27,7 @@ from .checks import Saved, load_saved, persist_checks
 from .connections import resolve
 from .findings import record_findings
 from .history import score_records
+from .lineage import record_view_lineage
 from .measures import measure_rows, record_measures, scan_history, trim_measures
 
 if TYPE_CHECKING:
@@ -188,6 +189,11 @@ async def _succeed(
             ),
         )
         trimmed = await trim_measures(db, scan.connection_id)
+        # Spec 044: the lineage the scan read from the views of the source, replacing the
+        # connection's view edges (the view SQL may have changed).
+        lineage_edges = await record_view_lineage(
+            db, scan_id=scan_id, connection_id=scan.connection_id, report=report
+        )
         # Spec 035: one alert per change (finding opened or reopened, score drop beyond the
         # interval), written with the scan and delivered by the periodic job.
         previous = await db.scalar(
@@ -236,6 +242,7 @@ async def _succeed(
         unlinked=linked.unlinked,
     )
     log.info("scan.alerts_queued", scan_id=str(scan_id), queued=queued)
+    log.info("scan.lineage_stored", scan_id=str(scan_id), edges=lineage_edges)
 
 
 def _execute(

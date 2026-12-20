@@ -22,7 +22,9 @@ from .custom_sql import TYPE as CUSTOM_SQL
 from .custom_sql import PersonalColumnError
 from .errors import SahifaError, UnsafeValueError, UsageError
 from .explain import Cluster, Segment, clearest, cluster
+from .lineage import LineageError, parse_view
 from .models import (
+    AssetLineage,
     AssetProfile,
     AssetRef,
     AssetReport,
@@ -247,6 +249,8 @@ def run_scan(
                 return _Evaluated(report, dims, evaluation.results, evaluation.specs)
 
             evaluated = pool.map(evaluate_one, list(profiles))
+            # Spec 044: the SQL of every view, read on the first connection before it closes.
+            lineage = view_lineage(src, [p.ref for p in profiles.values()], profiles)
         finally:
             for con in extra:
                 con.close()
@@ -294,7 +298,40 @@ def run_scan(
         checks=specs_all,
         stats=stats,
         source_access=access,
+        lineage=lineage,
     )
+
+
+def view_lineage(
+    src: Connector, refs: list[AssetRef], profiles: Mapping[str, AssetProfile]
+) -> list[AssetLineage]:
+    """Column lineage of every view of the scan (spec 044).
+
+    A view whose definition cannot be read or parsed is recorded with `error` and no edges;
+    nothing here fails the scan. Tables the scan profiled are `known`, so `*` expands to
+    their columns."""
+    known = {
+        label: [c.name for c in profile.columns] for label, profile in profiles.items() if not profile.error
+    }
+    out: list[AssetLineage] = []
+    for ref in refs:
+        if ref.kind != "view":
+            continue
+        try:
+            sql = src.view_definition(ref)
+        except SahifaError as e:
+            out.append(AssetLineage(asset=ref, source="view", error=str(e)[:300]))
+            continue
+        if not sql:
+            out.append(AssetLineage(asset=ref, source="view", error="the source gave no view definition"))
+            continue
+        profile = profiles.get(ref.label)
+        columns = [c.name for c in profile.columns] if profile is not None and not profile.error else None
+        try:
+            out.append(parse_view(ref, sql, dialect=src.dialect.sqlglot_name, columns=columns, known=known))
+        except LineageError as e:
+            out.append(AssetLineage(asset=ref, source="view", error=str(e)[:300]))
+    return out
 
 
 SEVERITY_ORDER = ("critical", "high", "medium", "low")

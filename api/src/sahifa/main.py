@@ -35,6 +35,7 @@ from .routers import (
     health,
     history,
     invitations,
+    lineage,
     llm,
     measures,
     proposals,
@@ -253,6 +254,7 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
     app.include_router(contracts.router, dependencies=protected)
     app.include_router(custom_checks.router, dependencies=protected)
     app.include_router(findings.router, dependencies=protected)
+    app.include_router(lineage.router, dependencies=protected)
     app.include_router(history.router, dependencies=protected)
     app.include_router(measures.router, dependencies=protected)
     app.include_router(workspaces.router, dependencies=protected)

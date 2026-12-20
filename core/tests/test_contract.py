@@ -661,6 +661,33 @@ def carried(check: dict[str, Any], *, library: bool = False) -> dict[str, Any]:
             "parent table is not in this source",
         ),
         ("sah.not_null", "id", "is not a mapping"),
+        (
+            {
+                "type": "sah.functional_dependency",
+                "columns": ["status", "amount"],
+                "params": {"determinant": ["status"], "dependent": "email", "confidence": 0.99},
+            },
+            None,
+            "not the determinant columns followed by the dependent",
+        ),
+        (
+            {
+                "type": "sah.functional_dependency",
+                "columns": ["status", "email"],
+                "params": {"determinant": ["status"], "dependent": "email", "confidence": 0.99},
+            },
+            None,
+            "personal column",
+        ),
+        (
+            {
+                "type": "sah.functional_dependency",
+                "columns": ["status", "amount"],
+                "params": {"determinant": ["status", "amount"], "dependent": "amount", "confidence": 0.99},
+            },
+            None,
+            "determinant columns followed by the dependent",
+        ),
     ],
 )
 def test_a_wrong_sahifa_rule_is_never_imported(check: Any, on: str | None, reason: str) -> None:
@@ -671,6 +698,38 @@ def test_a_wrong_sahifa_rule_is_never_imported(check: Any, on: str | None, reaso
     read = import_contract(doc, ORDERS, columns=COLUMNS, assets={"orders": NAMES, "customers": ["id"]})
     assert read.specs == []
     assert reason in read.skipped[0].reason
+
+
+def test_a_functional_dependency_whose_columns_match_its_parameters_imports() -> None:
+    check = {
+        "type": "sah.functional_dependency",
+        "columns": ["status", "amount"],
+        "params": {"determinant": ["status"], "dependent": "amount", "confidence": 0.99},
+    }
+    doc = foreign([{"name": "id"}], [carried(check)])
+    read = import_contract(doc, ORDERS, columns=COLUMNS)
+    assert [s.type for s in read.specs] == ["sah.functional_dependency"]
+    assert read.specs[0].columns == ["status", "amount"]
+
+
+def test_a_two_column_functional_dependency_imports_and_round_trips() -> None:
+    check = {
+        "type": "sah.functional_dependency",
+        "columns": ["status", "weight", "amount"],
+        "params": {"determinant": ["status", "weight"], "dependent": "amount", "confidence": 0.99},
+    }
+    doc = foreign([{"name": "id"}], [carried(check)])
+    read = import_contract(doc, ORDERS, columns=COLUMNS)
+    assert [s.type for s in read.specs] == ["sah.functional_dependency"]
+    assert read.specs[0].columns == ["status", "weight", "amount"]
+    assert read.specs[0].params == check["params"]
+    again = import_contract(
+        export_contract(ORDERS, COLUMNS, read.specs, contract_id="sahifa-test"),
+        ORDERS,
+        columns=COLUMNS,
+    )
+    assert [s.columns for s in again.specs] == [["status", "weight", "amount"]]
+    assert [s.params for s in again.specs] == [check["params"]]
 
 
 def test_a_rule_on_a_column_the_table_lacks_is_skipped() -> None:

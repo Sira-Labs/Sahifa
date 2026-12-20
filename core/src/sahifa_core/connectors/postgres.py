@@ -124,6 +124,30 @@ class PostgresConnector(Connector):
         )
         return [AssetRef(namespace=s, name=n, kind="view" if k == "v" else "table") for s, n, k in rows]
 
+    def view_definition(self, ref: AssetRef) -> str | None:
+        """A view's SQL from `pg_get_viewdef` (spec 044).
+
+        Deparsed in a transaction with `search_path = pg_catalog`, so every relation comes
+        back qualified with its schema: a view in `analytics` reading `public.orders` is not
+        an unqualified `orders` that would read as `analytics.orders`. `SET LOCAL` ends with
+        the transaction; the session's own search path is untouched."""
+        if ref.kind != "view":
+            return None
+        try:
+            with self.con.transaction(), self.con.cursor() as cur:
+                cur.execute("SET LOCAL search_path = pg_catalog")
+                self.queries += 1
+                cur.execute(
+                    b"SELECT pg_get_viewdef(c.oid, true) FROM pg_class c "
+                    b"JOIN pg_namespace n ON n.oid = c.relnamespace "
+                    b"WHERE n.nspname = %s AND c.relname = %s AND c.relkind = 'v'",
+                    [ref.namespace or "public", ref.name],
+                )
+                row = cur.fetchone()
+        except psycopg.Error as e:
+            raise SourceError(redact(str(e), self._url)) from e
+        return str(row[0]) if row and row[0] else None
+
     def access_report(self) -> SourceAccess:
         """What this login may do in the scanned schemas (spec 021), from the catalog only."""
         try:

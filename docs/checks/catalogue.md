@@ -37,7 +37,7 @@ timestamp type), **measure** (other numbers), **description** (text with mean le
 | 19 | `sah.column_order` | consistency | asset | rule | high | sql | R1 |
 | 20 | `sah.casing_variants` | consistency | column | rule | low | python | R1 |
 | 21 | `sah.mixed_types` | consistency | column | rule | medium | sql | R2 |
-| 22 | `sah.functional_dependency` | consistency | asset | baseline | medium | sql | R3 |
+| 22 | `sah.functional_dependency` | consistency | asset | baseline | medium | sql | R3 ✅ |
 | 23 | `sah.aggregate_balance` | consistency | asset | manual | high | sql | R2 |
 | 24 | `sah.schema_drift` | consistency | asset | baseline | high | profile | R2 ✅ |
 | 25 | `sah.unique` | uniqueness | column | rule | critical | sql | R1 |
@@ -48,8 +48,8 @@ timestamp type), **measure** (other numbers), **description** (text with mean le
 | 30 | `sah.custom_sql` | any | asset | manual | as set | sql | R2 ✅ |
 
 R1 ships 20 checks (1–10, 12–15, 18–20, 25, 26, 28). Of R2, checks 16 (spec 026), 17 (spec 027),
-24 (spec 028), 29 (spec 029) and 30 (spec 034) exist; checks 11, 21, 22 and 23 are open. Check 27
-exists as R3's record linkage (spec 042).
+24 (spec 028), 29 (spec 029) and 30 (spec 034) exist; checks 11, 21 and 23 are open. Of R3,
+check 22 exists (spec 041) and check 27 as R3's record linkage (spec 042).
 The rule packs of R2 (`sap.`, spec 036; `eu.`, spec 037) are listed below the thirty.
 
 ## Completeness
@@ -232,12 +232,27 @@ subdivisions, NUTS regions, ICD-10).
   different value (`Berlin`, `berlin `, `BERLIN`).
 - **Evaluation:** Python over `(value, count)` groups.
 
-### 21–23 (R2/R3)
+### 21, 23 (R2)
 
-`sah.mixed_types` (a text column with a mix of numbers and words between 30 % and 90 %),
-`sah.functional_dependency` (approximate dependencies mined with a HyFD-style algorithm,
-always proposed and ranked, because mined constraints are mostly false: research 03),
-`sah.aggregate_balance` (a child sum equals a parent total).
+`sah.mixed_types` (a text column with a mix of numbers and words between 30 % and 90 %) and
+`sah.aggregate_balance` (a child sum equals a parent total) are open.
+
+### 22. `sah.functional_dependency` — One column determines another (baseline, R3, spec 041)
+
+- **Applies to:** every table with at least two eligible columns: not personal (by name or
+  inferred semantic type), 2 to 500 distinct values, at least 30 non-null rows, not unique.
+  At most the 8 coarsest are searched, on a sample of up to 1,000 rows.
+- **Proposes:** determinants of one or two columns, mined HyFD-style and ranked by confidence
+  (1 − rows breaking them / rows they apply to; at most 2 % breaking rows); at most five
+  proposals per table, strongest first. A row breaks a dependency when its dependent value is
+  not the most frequent one of its determinant group (G1 error). Mined constraints are mostly
+  false, so they are always proposed, never active on their own (research 03).
+- **Baseline:** the column names and the confidence are recorded in the parameters; the
+  columns are the determinant's followed by the dependent. Once locked, every scan reports the
+  rows that break it.
+- **Explain:** "{k} of {n} rows of {asset} break city → country ({pct})." Examples are the
+  differing (determinant → dependent) pairs, most frequent first; a two-column determinant
+  joins its values with `", "` (`a0, b0 → cX`).
 
 ### 24. `sah.schema_drift` — Schema changed (baseline, R2, spec 028)
 

@@ -335,6 +335,21 @@ class DuckDBConnector(Connector):
     def full_ref(self, ref: AssetRef) -> str:
         return self._from(ref)
 
+    def view_definition(self, ref: AssetRef) -> str | None:
+        """The view's SQL from `duckdb_views()`; a file's generated view is not a view of the source."""
+        if self._database is None or ref.kind != "view":
+            return None
+        schema = ref.namespace or "main"
+        try:
+            rows = self.query(
+                "SELECT sql FROM duckdb_views() WHERE NOT internal AND NOT temporary "
+                f"AND schema_name = {self.dialect.literal(schema)} "
+                f"AND view_name = {self.dialect.literal(ref.name)}"
+            )
+        except duckdb.Error as e:
+            raise SourceError(f"cannot read the definition of {ref.label}: {_clean(str(e))}") from e
+        return str(rows[0][0]) if rows and rows[0][0] else None
+
     def _from(self, ref: AssetRef) -> str:
         if ref.namespace:
             return self.dialect.table(ref)

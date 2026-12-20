@@ -1,5 +1,5 @@
-"""The checks of docs/checks/catalogue.md that exist: the 20 of R1 and checks 16, 17, 24, 27, 29
-and 30 of R2 and R3."""
+"""The checks of docs/checks/catalogue.md that exist: the 20 of R1, checks 16, 17, 24, 29 and
+30 of R2, and checks 22 and 27 of R3 (specs 041 and 042)."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from typing import Any, ClassVar
 
-from .. import anomaly, custom_sql, drift, entity, europe, semantics
+from .. import anomaly, custom_sql, drift, entity, europe, functional, semantics
 from ..models import CheckSpec, ColumnProfile, Dimension, LogicalType, Role, Severity
 from ..profile import pattern_regex
 from ..sql import DATE_LIKE, LEADING_ZERO_NUMBER, NON_PRINTING_CLASS, NUMERIC_LIKE
@@ -1228,6 +1228,135 @@ class VolumeTrend(Check):
         )
 
 
+class FunctionalDependency(Check):
+    """Check 22 (spec 041): approximate functional dependencies mined from a sample of the
+    table and proposed, strongest first; a locked dependency reports the rows that break it.
+
+    Not proposed column by column and left out of the accuracy benchmark (`generated=False`,
+    like `sah.custom_sql`): mined proposals are ranked against each other, and the benchmark's
+    shop has no single fault of this type to plant — `test_functional_dependency.py` holds the
+    planted-dependency tests."""
+
+    type = "sah.functional_dependency"
+    title = "Functional dependency broken"
+    dimension = Dimension.CONSISTENCY
+    level = "asset"
+    kind = "baseline"
+    severity = Severity.MEDIUM
+    evaluation = "sql"
+    release = "R3"
+    own_query = True
+    generated = False
+    next_step = (
+        "Read the rows of one determinant value that disagree; if the dependency is a rule of "
+        "the data, find what writes the other value, otherwise retire the proposal."
+    )
+
+    @staticmethod
+    def parts(spec: CheckSpec) -> tuple[list[str], str]:
+        det = [str(c) for c in spec.params.get("determinant", [])]
+        return det, str(spec.params.get("dependent", ""))
+
+    @staticmethod
+    def arrow(spec: CheckSpec) -> str:
+        det, dep = FunctionalDependency.parts(spec)
+        return f"{', '.join(det)} → {dep}"
+
+    def generate(self, ctx: Context) -> list[CheckSpec]:
+        columns = functional.dependency_columns(ctx.asset.columns)
+        if len(columns) < 2:
+            return []
+        names = [c.name for c in columns]
+        cols = ", ".join(ctx.d.ident(n) for n in names)
+        rows = ctx.src.query(
+            ctx.rel.query(f"SELECT {cols} FROM {ctx.rel.ref} AS s LIMIT {functional.SAMPLE_ROWS}")
+        )
+        out: list[CheckSpec] = []
+        for cand in functional.discover(names, rows)[: functional.MAX_PROPOSALS]:
+            det = list(cand.determinant)
+            out.append(
+                self.spec(
+                    ctx,
+                    columns=[*det, cand.dependent],
+                    params={
+                        "determinant": det,
+                        "dependent": cand.dependent,
+                        "confidence": round(cand.confidence, 4),
+                    },
+                )
+            )
+        return out
+
+    def domain(self, spec: CheckSpec, ctx: Context) -> str:
+        det, dep = self.parts(spec)
+        cols = [*det, dep]
+        return " AND ".join(f"{ctx.q(c)} IS NOT NULL" for c in cols if c) or "TRUE"
+
+    def fail(self, spec: CheckSpec, ctx: Context) -> str:
+        raise NotImplementedError("counted in a query of its own (own_query)")
+
+    def k_query(self, spec: CheckSpec, ctx: Context) -> str:
+        det, dep = self.parts(spec)
+        # Every column is projected under an internal alias: a dependent called `total` or `cnt`
+        # must not meet the computed columns.
+        det_as = self._aliases(det, ctx)
+        det_keys = ", ".join(ctx.d.ident(c) for c in det)
+        dep_key = ctx.d.ident(dep)
+        grouped = (
+            f"SELECT {det_as}, {dep_key} AS fd_v, count(*) AS fd_cnt, "
+            f"sum(count(*)) OVER (PARTITION BY {det_keys}) AS fd_total "
+            f"FROM {ctx.rel.ref} AS s WHERE ({self.domain(spec, ctx)}) "
+            f"GROUP BY {det_keys}, {dep_key}"
+        )
+        ranked = (
+            f"SELECT fd_total, fd_cnt, row_number() OVER "
+            f"(PARTITION BY {self._det_aliases(len(det))} ORDER BY fd_cnt DESC, "
+            f"{ctx.d.as_text('fd_v')} ASC) AS rn "
+            f"FROM ({grouped}) AS a"
+        )
+        return ctx.rel.query(f"SELECT coalesce(sum(fd_total - fd_cnt), 0) FROM ({ranked}) AS b WHERE rn = 1")
+
+    def examples_sql(self, spec: CheckSpec, ctx: Context) -> str | None:
+        det, dep = self.parts(spec)
+        if not det or not dep:
+            return None
+        det_as = self._aliases(det, ctx)
+        det_keys = ", ".join(ctx.d.ident(c) for c in det)
+        dep_key = ctx.d.ident(dep)
+        det_text = " || ', ' || ".join(ctx.d.as_text(ctx.q(c)) for c in det)
+        value = f"{det_text} || ' → ' || {ctx.d.as_text(ctx.q(dep))}"
+        grouped = (
+            f"SELECT {det_as}, {dep_key} AS fd_v, {value} AS fd_label, "
+            f"{ctx.d.as_text(ctx.q(dep))} AS fd_vt, count(*) AS fd_cnt "
+            f"FROM {ctx.rel.ref} AS s WHERE ({self.domain(spec, ctx)}) "
+            f"GROUP BY {det_keys}, {dep_key}"
+        )
+        ranked = (
+            f"SELECT fd_label, fd_cnt, row_number() OVER "
+            f"(PARTITION BY {self._det_aliases(len(det))} ORDER BY fd_cnt DESC, fd_vt ASC) AS rn "
+            f"FROM ({grouped}) AS a"
+        )
+        return ctx.rel.query(
+            f"SELECT fd_label AS v, fd_cnt AS cnt FROM ({ranked}) AS b WHERE rn > 1 "
+            f"ORDER BY fd_cnt DESC, fd_label LIMIT 5"
+        )
+
+    @staticmethod
+    def _aliases(det: list[str], ctx: Context) -> str:
+        """The determinant columns projected under `fd_d0`, `fd_d1`, ... (comma-separated)."""
+        return ", ".join(f"{ctx.d.ident(c)} AS fd_d{i}" for i, c in enumerate(det))
+
+    @staticmethod
+    def _det_aliases(n: int) -> str:
+        return ", ".join(f"fd_d{i}" for i in range(n))
+
+    def summary(self, spec: CheckSpec, n: int, k: int) -> str:
+        arrow = self.arrow(spec)
+        if not k:
+            return f"Every row of {spec.asset.label} carrying {arrow} follows it ({n:,} rows)."
+        return f"{k:,} of {n:,} rows of {spec.asset.label} break {arrow} ({pct(k, n)})."
+
+
 class CustomSql(Check):
     """A rule a person wrote: a condition that is true for a failing row (spec 034, ADR-0018).
     Never generated. The stored text is checked and rendered again at every scan
@@ -1291,6 +1420,7 @@ CATALOGUE: tuple[Check, ...] = (
     MetricAnomaly(),
     SchemaDrift(),
     VolumeTrend(),
+    FunctionalDependency(),
     CustomSql(),
     *SAP_CHECKS,
     *EU_CHECKS,

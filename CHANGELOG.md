@@ -7,6 +7,17 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Column lineage and a finding's root cause upstream** (spec 044). A scan reads the SQL of
+  every view of the source and records, per view column, the upstream columns its value comes
+  from (SQLGlot: aliases, expressions, joins, CTEs, subqueries, `UNION`; `*` expands to the
+  columns the scan profiled). dbt model SQL (`POST /api/connections/{id}/lineage/dbt`, with
+  `ref`, `source` and `this`) and OpenLineage `columnLineage` events
+  (`POST …/lineage/openlineage`) add edges for models a source cannot show;
+  `GET /api/connections/{id}/lineage` lists them. `GET /api/findings/{id}/lineage` answers
+  which base-table columns a finding on a view comes from, as a path to each root, and names
+  any open finding on an upstream column — the probable root cause. Edges live per connection
+  (`lineage_edges`, migration 0020), are replaced by each scan for views and per model or
+  dataset for imports.
 - **Store health with evidence, a next step and the R3 items** (spec 045). Every health item
   of a scan now says what it was measured from (`evidence`) and what to do (`next_step`) —
   in the report JSON, in `sahifa scan --pretty` and in the console's "Store health" section —
@@ -24,6 +35,15 @@ All notable changes to this project are documented here. The format follows
   precision of 0.8; CI measures it on recorded answers. `make eval-proposals ARGS="--live"`
   asks the gateway you configured (`SAHIFA_LLM_*`) and tells you how your model does before
   editors use it.
+- **Approximate functional dependencies** (spec 041, check 22). A scan mines the dependencies
+  the table's rows carry (`city → country`) from a sample of up to 1,000 rows — determinants of
+  one or two columns, HyFD-style, ranked by the share of rows that break them — and proposes
+  the strongest five per table as baselines (`sah.functional_dependency`). A proposal does not
+  score; once locked, every scan reports the rows that do not carry their determinant group's
+  most frequent dependent value, with the differing pairs as examples. Personal columns are
+  never searched. A contract imports a dependency only when its `columns` are exactly the
+  determinant columns followed by the dependent; ties keep the lexicographically first
+  dependent value in text order. The shop's customers carry a planted `city → country` dependency.
 - **Probable duplicate records** (spec 042, check 27). A scan links a table's records with
   Splink's Fellegi–Sunter model on its identifying text columns — the five with the most
   distinct values, up to 2,000 sampled rows, Jaro-Winkler comparisons on the lower-cased

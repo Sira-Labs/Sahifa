@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 from sahifa_core.models import CheckStatus, Dimension, ScanReport
 from sahifa_core.scan import ScanOptions, run_scan
 
@@ -51,3 +53,66 @@ def test_scan_measures_against_the_given_time(
     later = run_scan(str(shop), ScanOptions(sample_rows=0, now=shop_now + timedelta(days=60)))
     assert later.started_at == shop_now + timedelta(days=60)
     assert not any(f.check_type == "sah.future_dates" for f in later.findings)
+
+
+def shop_database(path: Path) -> Path:
+    """A DuckDB database with two tables and a view over both."""
+    import duckdb
+
+    con = duckdb.connect(str(path))
+    con.execute("CREATE TABLE customers (id integer, email varchar)")
+    con.execute("CREATE TABLE orders (id integer, customer_id integer, total double)")
+    con.execute("INSERT INTO customers VALUES (1, 'a@example.org'), (2, NULL)")
+    con.execute("INSERT INTO orders VALUES (1, 1, 10.0), (2, 1, 5.0)")
+    con.execute(
+        "CREATE VIEW v_orders AS SELECT o.id AS order_id, lower(c.email) AS email, o.total "
+        "FROM orders o JOIN customers c ON c.id = o.customer_id"
+    )
+    con.close()
+    return path
+
+
+def test_scan_reports_view_lineage(tmp_path: Path) -> None:
+    """The scan reads a view's SQL and records which upstream column each column comes from (spec 044)."""
+    report = run_scan(str(shop_database(tmp_path / "shop.duckdb")), ScanOptions(sample_rows=0))
+    views = {entry.asset.label: entry for entry in report.lineage}
+    assert set(views) == {"v_orders"}
+    view = views["v_orders"]
+    assert view.error is None and view.source == "view"
+    assert {(e.downstream.column, e.upstream.label) for e in view.edges} == {
+        ("order_id", "orders.id"),
+        ("email", "customers.email"),
+        ("total", "orders.total"),
+    }
+    assert [r.label for r in view.references] == ["customers", "orders"]
+
+
+def test_scan_records_a_view_it_cannot_parse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Broken view SQL is recorded on the lineage entry; the scan still succeeds (spec 044)."""
+    from sahifa_core.connectors.duckdb import DuckDBConnector
+
+    monkeypatch.setattr(DuckDBConnector, "view_definition", lambda self, ref: "SELECT FROM WHERE (")
+    report = run_scan(str(shop_database(tmp_path / "broken.duckdb")), ScanOptions(sample_rows=0))
+    assert len(report.lineage) == 1
+    entry = report.lineage[0]
+    assert entry.error is not None and "cannot parse" in entry.error
+    assert entry.edges == []
+    assert {a.ref.name for a in report.assets} == {"customers", "orders", "v_orders"}
+
+
+def test_tables_have_no_lineage(tmp_path: Path) -> None:
+    """Files and tables are not views: their own columns start the chain."""
+    report = run_scan(str(shop_database(tmp_path / "tables.duckdb")), ScanOptions(sample_rows=0))
+    assert all(entry.asset.kind == "view" for entry in report.lineage)
+
+
+def test_scan_records_a_view_without_a_definition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A view whose SQL the source no longer gives is an entry with an error (spec 044)."""
+    from sahifa_core.connectors.duckdb import DuckDBConnector
+
+    monkeypatch.setattr(DuckDBConnector, "view_definition", lambda self, ref: None)
+    report = run_scan(str(shop_database(tmp_path / "nodef.duckdb")), ScanOptions(sample_rows=0))
+    assert len(report.lineage) == 1
+    entry = report.lineage[0]
+    assert entry.error is not None and "no view definition" in entry.error
+    assert entry.edges == []
