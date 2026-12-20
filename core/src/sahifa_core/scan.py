@@ -774,7 +774,12 @@ def result_of(
     personal_columns: set[str] | frozenset[str] = frozenset(),
 ) -> CheckResult:
     population = n
-    if c.level == "column" or s.columns or c.row_level:
+    if c.evaluation == "records":
+        # A records check compares a subsample of the asset's rows (every `step`-th row, at
+        # most MATCH_ROWS): the ratio still estimates the whole table, so the population for
+        # the 95 % interval is the table's row count, not the rows read.
+        population = max(n, ctx.asset.population)
+    elif c.level == "column" or s.columns or c.row_level:
         # Row-level checks: scale the evaluated count to the asset's population.
         rows = max(ctx.asset.sample_rows, 1)
         population = max(n, round(n * ctx.asset.population / rows)) if ctx.asset.sampled else n

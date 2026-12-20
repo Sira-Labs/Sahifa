@@ -719,7 +719,8 @@ class NearDuplicates(Check):
         if not k:
             return f"No row of {spec.asset.label} is a probable duplicate of another ({n:,} rows compared)."
         return (
-            f"{k:,} of {n:,} rows in {spec.asset.label} are probable duplicates of another row ({pct(k, n)})."
+            f"{k:,} of the {n:,} rows compared in {spec.asset.label} are probable duplicates of "
+            f"another row ({pct(k, n)})."
         )
 
 

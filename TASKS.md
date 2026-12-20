@@ -883,6 +883,12 @@ databases and files, and get in by invitation link; staging serves demos.
         of `test_accuracy.py` lists `sah.near_duplicates`.
       - Note: the catalogue's R2 shape (a column-level check on name-like columns, evaluation
         `python`) was not built; the row now reads level `asset`, evaluation `records`, R3 ✅.
+      - Review fix (PR #103): a records check reads every `step`-th row, and its population is
+        the table's own row count (not the rows read, not `n * population / sample_rows`), so
+        `test_a_table_above_the_read_limit_is_counted_against_the_table` (10,000-row shop,
+        1,010 of 2,020 compared) and `test_a_sampled_table_scales_the_population_the_read_stands_for`
+        (50,000 rows, sample 10,000) both show a 95 % interval with width; the summary says
+        "k of the n rows compared in <table>".
 
 ## Sprint 11 — lineage root cause, store health (R3)
 

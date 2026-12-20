@@ -11,6 +11,8 @@ import pytest
 from sahifa_core import entity
 from sahifa_core.checks import BY_TYPE
 from sahifa_core.models import CheckStatus, ColumnProfile, LogicalType, ScanReport
+from sahifa_core.scan import ScanOptions, run_scan
+from sahifa_core.synth import write_shop
 
 NOW = datetime(2026, 10, 2, 6, 0, tzinfo=UTC)
 CHECK = "sah.near_duplicates"
@@ -156,7 +158,10 @@ def test_the_faulty_shop_reports_the_planted_duplicate_customers(shop_report: Sc
     assert result.spec.column is None and result.spec.params == {}
     # 1,000 customers and the 10 written twice (spec 042).
     assert (result.evaluated, result.failed) == (1010, 10)
-    assert result.summary == "10 of 1,010 rows in customers are probable duplicates of another row (0.99 %)."
+    assert (
+        result.summary
+        == "10 of the 1,010 rows compared in customers are probable duplicates of another row (0.99 %)."
+    )
     # Every compared column that identifies a customer is personal: the examples are masked.
     assert result.examples and all(e.masked for e in result.examples)
     finding = next(f for f in shop_report.findings if f.check_id == result.spec.id)
@@ -167,3 +172,32 @@ def test_the_faulty_shop_reports_the_planted_duplicate_customers(shop_report: Sc
 def test_the_clean_shop_has_no_near_duplicate_check(clean_report: ScanReport) -> None:
     assert near_duplicates(clean_report) == []
     assert not [f for f in clean_report.findings if f.check_type == CHECK]
+
+
+def test_a_table_above_the_read_limit_is_counted_against_the_table(tmp_path: Any) -> None:
+    """2,020 customers: one every `step`-th row is read (step 2, 1,010 rows), but the ratio
+    still estimates the table, so `population` is the table's 2,020 rows and the 95 % interval
+    has width (ADR-0004) instead of collapsing to the rows read."""
+    write_shop(tmp_path, rows=10_000, now=NOW)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
+    customers = next(a for a in report.assets if a.ref.label == "customers")
+    assert (customers.population, customers.sampled) == (2020, False)
+    result = near_duplicates(report)[0]
+    assert result.evaluated == 1010 and result.failed > 0
+    assert result.population == 2020
+    assert result.low < result.ratio < result.high
+    assert result.summary.startswith(f"{result.failed:,} of the 1,010 rows compared in customers")
+
+
+def test_a_sampled_table_scales_the_population_the_read_stands_for(tmp_path: Any) -> None:
+    """A sample of 10,000 rows of a 10,100-row table thins the read to every fifth row; the
+    population is the table's rows, not `n * population / sample_rows` (which is too small by
+    the step)."""
+    write_shop(tmp_path, rows=50_000, now=NOW)
+    report = run_scan(str(tmp_path), ScanOptions(sample_rows=10_000, now=NOW))
+    customers = next(a for a in report.assets if a.ref.label == "customers")
+    assert customers.sampled and customers.population > 2_000 and customers.sample_rows == 10_000
+    result = near_duplicates(report)[0]
+    assert result.evaluated == 2_000 and result.failed > 0
+    assert result.population == customers.population
+    assert result.low < result.ratio < result.high

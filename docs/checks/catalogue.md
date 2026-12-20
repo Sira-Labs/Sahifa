@@ -283,7 +283,7 @@ always proposed and ranked, because mined constraints are mostly false: research
   An example names two such rows (each its compared values, cut at 40 characters) and the
   match weight of the link that joined them; it is masked when a compared column is a
   personal type, as every example of such a check.
-- **Summary:** "10 of 1,010 rows in customers are probable duplicates of another row (0.99 %)."
+- **Summary:** "10 of the 1,010 rows compared in customers are probable duplicates of another row (0.99 %)." The 95 % interval uses the table's row count as the population, also when the read is thinned to every `step`-th row.
 - **Not in the accuracy benchmark:** mined from the rows as records (`generated = False`),
   like `sah.custom_sql`; `test_entity_resolution.py` holds the planted-duplicate tests.
   The shop's faulty twin writes `max(2, customers // 100)` customers twice (doubled spaces

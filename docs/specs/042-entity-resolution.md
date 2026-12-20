@@ -28,7 +28,7 @@ merge them or find the import that wrote them twice.
   it like `sah.duplicate_rows`: `SHAPE` "columns", `COLUMNS_NEEDED` `n >= 2`; the
   personal-column gate of spec 037 does not apply (the linkage compares the columns, it does
   not count their values).
-- Summary: "10 of 1,010 rows in customers are probable duplicates of another row (0.99 %)."
+- Summary: "10 of the 1,010 rows compared in customers are probable duplicates of another row (0.99 %)."
   Examples: "Anna  Schmidt | ANNA.SCHMIDT1@EXAMPLE.ORG | +49 30 1000001 ≈ … (match weight
   13.0)" — the two linked rows' compared values (each cut at 40 characters) and the weight,
   masked as a whole when a compared column is a personal type (`semantics.mask`, ADR-0006).
@@ -77,8 +77,10 @@ merge them or find the import that wrote them twice.
 6. **Clusters and failing rows**: the linked pairs joined (connected components); a cluster
    of m rows is one entity written m times. `failed` = every row of a cluster but the first
    (its smallest id): for the faulty shop's customers 10 of 1,010 rows. `evaluated` = rows
-   read. A row-level check: the count is scaled to the asset's population when sampled, and
-   tolerance is 0 (a rule): one probable duplicate pair is a finding.
+   read. A row-level check: the population for the 95 % interval is the table's own row count
+   (a read thinned to every `step`-th row still estimates the whole table; not the rows read
+   and not `n * population / sample_rows`), and tolerance is 0 (a rule): one probable duplicate
+   pair is a finding.
 7. **Examples**: the strongest link of each of at most five clusters, strongest first, as the
    two rows' compared values and `(match weight w)`; the example's count is the cluster's
    number of rows. Because the compared columns of the shop include e-mail, IBAN and phone,
