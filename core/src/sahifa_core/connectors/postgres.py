@@ -124,6 +124,18 @@ class PostgresConnector(Connector):
         )
         return [AssetRef(namespace=s, name=n, kind="view" if k == "v" else "table") for s, n, k in rows]
 
+    def view_definition(self, ref: AssetRef) -> str | None:
+        """A view's SQL from `pg_get_viewdef` (spec 044)."""
+        if ref.kind != "view":
+            return None
+        rows = self._params(
+            "SELECT pg_get_viewdef(c.oid, true) FROM pg_class c "
+            "JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = %s AND c.relname = %s AND c.relkind = 'v'",
+            [ref.namespace or "public", ref.name],
+        )
+        return str(rows[0][0]) if rows and rows[0][0] else None
+
     def access_report(self) -> SourceAccess:
         """What this login may do in the scanned schemas (spec 021), from the catalog only."""
         try:

@@ -63,6 +63,10 @@ class Connector(ABC):
         """What follows FROM to read every row of `ref`."""
         return self.dialect.table(ref)
 
+    def view_definition(self, ref: AssetRef) -> str | None:
+        """The SQL of a view, for column lineage (spec 044); None when the source cannot tell."""
+        return None
+
     @abstractmethod
     def _execute(self, sql: str) -> list[tuple[Any, ...]]: ...
 

@@ -13,7 +13,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 # 2: `ScanReport.checks` and `AssetReport.unevaluated` (spec 007); version 1 reports still load.
-REPORT_VERSION = 2
+# 3: `ScanReport.lineage` (spec 044); older reports load with no lineage.
+REPORT_VERSION = 3
 
 
 class LogicalType(StrEnum):
@@ -371,6 +372,58 @@ class SourceInfo(BaseModel):
     label: str
 
 
+class ColumnRef(BaseModel):
+    """One column of one asset: the namespace and name of the asset, and the column's name (spec 044)."""
+
+    namespace: str = ""
+    asset: str
+    column: str
+
+    @property
+    def label(self) -> str:
+        return f"{label_of(self.namespace, self.asset)}.{self.column}"
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        """Identity for lookups: names compare without case, as SQL engines do."""
+        return (self.namespace.lower(), self.asset.lower(), self.column.lower())
+
+
+class LineageEdge(BaseModel):
+    """One column's value coming from another (`source`: view SQL, dbt model or OpenLineage)."""
+
+    upstream: ColumnRef
+    downstream: ColumnRef
+    # The projection that computes the downstream column; None when it is a plain copy.
+    expression: str | None = None
+    source: Literal["view", "dbt", "openlineage"] = "view"
+
+    @property
+    def key(self) -> tuple[str, str, str, str, str, str]:
+        return (*self.upstream.key, *self.downstream.key)
+
+
+class AssetLineage(BaseModel):
+    """The lineage of one asset: the edges of its columns and the assets they read."""
+
+    asset: AssetRef
+    edges: list[LineageEdge] = Field(default_factory=list)
+    references: list[AssetRef] = Field(default_factory=list)
+    source: Literal["view", "dbt"] = "view"
+    error: str | None = None
+
+
+class UpstreamColumn(BaseModel):
+    """A column an asset's column derives from, `depth` edges upstream of the start (spec 044)."""
+
+    column: ColumnRef
+    depth: int
+    # Column labels from the start (first) to this column (last).
+    path: list[str]
+    # True when no edge leaves this column: a base column where the chain ends.
+    root: bool
+
+
 AccessVerdict = Literal["read_only", "can_write", "unknown"]
 # Names listed in `SourceAccess.writable`; `writable_count` holds the full number.
 ACCESS_NAMES_SHOWN = 20
@@ -430,6 +483,8 @@ class ScanReport(BaseModel):
     stats: ScanStats = Field(default_factory=ScanStats)
     # What the source's login may do (spec 021); None for uploads and older reports.
     source_access: SourceAccess | None = None
+    # The views' column lineage (spec 044); empty for sources without views and older reports.
+    lineage: list[AssetLineage] = Field(default_factory=list)
     iso_25012: dict[Dimension, str] = Field(default_factory=lambda: dict(ISO_25012))
 
     def finding_counts(self) -> dict[str, int]:
