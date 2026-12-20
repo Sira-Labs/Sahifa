@@ -1,0 +1,57 @@
+{{- if .Values.worker.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sahifa.fullname" . }}-worker
+  labels:
+    {{- include "sahifa.labels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  selector:
+    matchLabels:
+      {{- include "sahifa.selectorLabels" (dict "root" . "component" "worker") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "sahifa.labels" . | nindent 8 }}
+        app.kubernetes.io/component: worker
+    spec:
+      securityContext:
+        fsGroup: 10001
+      containers:
+        - name: worker
+          image: {{ include "sahifa.apiImage" . }}
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - configMapRef:
+                name: {{ include "sahifa.fullname" . }}-config
+            - secretRef:
+                name: {{ include "sahifa.secretName" . }}
+          env:
+            - name: SAHIFA_ENV
+              value: prod
+            - name: SAHIFA_ROLE
+              value: worker
+            - name: SAHIFA_DATA_DIR
+              value: /data
+            - name: SAHIFA_SCAN_EXECUTION
+              value: queue
+            {{- with (include "sahifa.databaseEnv" .) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          # The worker serves no HTTP; the image's own healthcheck checks its process.
+          livenessProbe:
+            exec:
+              command:
+                - sahifa-api
+                - healthcheck
+            periodSeconds: 20
+            failureThreshold: 3
+          volumeMounts:
+            {{- include "sahifa.uploadsMount" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+      volumes:
+        {{- include "sahifa.uploadsVolume" . | nindent 8 }}
+{{- end }}

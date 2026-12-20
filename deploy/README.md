@@ -53,6 +53,15 @@ load balancer. Caddy runs as the unprivileged user 10001. On every start, the on
 `web-volume` service gives the certificate volume (`caddy_data`) to that user, so a volume
 from an older release, which a root Caddy created, keeps working.
 
+## Run on Kubernetes (draft chart)
+
+`deploy/helm/sahifa` is a draft Helm chart (spec 048): the api, one or more workers and the
+Caddy web edge, optionally PostgreSQL 17 and an Ingress, from the same images as the compose
+bundle. Name an existing Secret holding the environment of `deploy/.env.example` and an image
+tag or digest — see [helm/sahifa/README.md](helm/sahifa/README.md). The chart has been linted
+and rendered by the tests and not yet installed on a cluster; uploads on S3 instead of a
+shared claim are a later story.
+
 ## Sign-in, or an access gate
 
 An install can read every source it is connected to, so with `SAHIFA_ENV=prod` the api

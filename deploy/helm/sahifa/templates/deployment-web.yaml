@@ -1,0 +1,64 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sahifa.fullname" . }}-web
+  labels:
+    {{- include "sahifa.labels" . | nindent 4 }}
+    app.kubernetes.io/component: web
+spec:
+  replicas: {{ .Values.web.replicas }}
+  selector:
+    matchLabels:
+      {{- include "sahifa.selectorLabels" (dict "root" . "component" "web") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "sahifa.labels" . | nindent 8 }}
+        app.kubernetes.io/component: web
+    spec:
+      securityContext:
+        fsGroup: 10001
+      containers:
+        - name: web
+          image: {{ include "sahifa.webImage" . }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 80
+            - name: https
+              containerPort: 443
+          # The web pod never takes the whole Secret: it needs the password-gate keys only
+          # (spec 021), each optional so an install without the gate still starts.
+          env:
+            - name: SAHIFA_API_UPSTREAM
+              value: {{ printf "%s-api:8000" (include "sahifa.fullname" .) | quote }}
+            {{- if .Values.web.domain }}
+            - name: SAHIFA_DOMAIN
+              value: {{ .Values.web.domain | quote }}
+            {{- end }}
+            {{- range $key := list "SAHIFA_EDGE_AUTH" "SAHIFA_BASIC_AUTH_USER" "SAHIFA_BASIC_AUTH_HASH" }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sahifa.secretName" $ }}
+                  key: {{ $key }}
+                  optional: true
+            {{- end }}
+          # `/` answers 401 behind the gate, so the probe checks the port only.
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 20
+            failureThreshold: 3
+          volumeMounts:
+            - name: caddy-data
+              mountPath: /data
+          resources:
+            {{- toYaml .Values.web.resources | nindent 12 }}
+      volumes:
+        - name: caddy-data
+          emptyDir: {}

@@ -1178,6 +1178,37 @@ databases and files, and get in by invitation link; staging serves demos.
         say that a `/api/badges/*` exemption at a basic-auth edge lets badges through only —
         bearer requests to other paths still need `oidc` mode.
       - No web page: the routes are the surface, as with the LLM gateway (spec 039).
+- [x] **S12-2 Helm chart draft** — `docs/specs/048-helm-chart.md` (20 Dec)
+      - `deploy/helm/sahifa` (apiVersion v2): api Deployment (startup/readiness/liveness on
+        `GET /healthz`, `SAHIFA_ENV=prod`, `SAHIFA_DATA_DIR=/data`,
+        `SAHIFA_SCAN_EXECUTION=queue` — `inline` with `worker.enabled=false`), worker
+        Deployment (api image with `SAHIFA_ROLE=worker`, liveness `sahifa-api healthcheck`),
+        web Deployment (Caddy, `SAHIFA_API_UPSTREAM=<fullname>-api:8000`, `SAHIFA_DOMAIN`
+        only when `web.domain` is set, the three password-gate keys as optional
+        `secretKeyRef` entries, TCP readiness probe), the api (8000, cluster-internal) and
+        web (80/443) Services, an optional PostgreSQL 17 StatefulSet + Service (the image of
+        `deploy/compose.yaml`), a ConfigMap with `SAHIFA_ENV=prod` only, and an optional
+        Ingress (`/` → web Service port `http`). `NOTES.txt` prints the next steps.
+      - The chart creates no Secret and holds no password: `existingSecret` is required (fails
+        naming the key), is read through `envFrom` with the ConfigMap (so `SAHIFA_CONN_<NAME>`
+        sources reach every pod), and with `postgres.enabled` the api and worker get
+        `SAHIFA_DATABASE_URL=postgresql+psycopg://sahifa@<fullname>-postgres:5432/sahifa` (no
+        password, no `$(VAR)`) plus `SAHIFA_DATABASE_PASSWORD` from the Secret's
+        `POSTGRES_PASSWORD`; without the bundled database both are left to the Secret.
+        `api.tag`/`web.tag` (or a digest, which wins) are required: there is no `appVersion`
+        default because the chart passes a setting published images up to v0.1.0 do not read.
+      - Uploads: `/data/uploads` on the api and workers, from `uploads.existingClaim`
+        (ReadWriteMany to reach pods on several nodes) or an `emptyDir` of `uploads.sizeLimit`;
+        `NOTES.txt` warns when a worker runs without a claim. Pods use `fsGroup: 10001`.
+      - New setting `SAHIFA_DATABASE_PASSWORD` (`Settings.database_password`, `SecretStr`,
+        blank = unset): replaces the password of `SAHIFA_DATABASE_URL` at load through
+        SQLAlchemy's URL builder, so `@`, `/`, `%` and `#` are percent-encoded; `migration_url`
+        carries it and the prod placeholder check judges the replaced password.
+      - Tests: `api/tests/test_helm_chart.py` (11 tests; the helm lint/render ones skip when
+        `helm` is not on the runner, the three file tests always run) and three cases in
+        `api/tests/test_settings.py`. `deploy/README.md` links the chart; the chart README
+        documents the Secret and install. Not installed on a cluster; uploads on S3 and the
+        two-node story follow in the next spec of S12-2.
 - [ ] **S12-1b Scheduled email or PDF reports** (the rest of S12-1): a report delivered on a
       schedule needs SMTP configured on the install (`SAHIFA_SMTP_*`) or a PDF renderer; not
       started. Owner: an SMTP account (or transactional mail service) for Sahifa's outgoing

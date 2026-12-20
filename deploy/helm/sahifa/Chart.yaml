@@ -1,0 +1,20 @@
+apiVersion: v2
+name: sahifa
+description: Sahifa - self-hosted data-quality assessment for whole data stores (draft chart)
+type: application
+# The chart's own version. appVersion is the last published release and informational only:
+# the images are named by api.tag/digest and web.tag/digest (a required value), because the
+# chart passes the database password as SAHIFA_DATABASE_PASSWORD, a setting published images
+# up to v0.1.0 do not read (spec 048).
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://siralabs.org
+sources:
+  - https://github.com/Sira-Labs/Sahifa
+keywords:
+  - data-quality
+  - profiling
+  - duckdb
+  - postgresql
+maintainers:
+  - name: Sira Labs

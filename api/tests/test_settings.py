@@ -179,3 +179,50 @@ def test_scan_workers_reach_the_core(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     assert Settings().scan_workers == 2
     with pytest.raises(ValueError):
         Settings(scan_workers=0)
+
+
+def test_database_password_is_encoded_into_the_url() -> None:
+    """Spec 048: SAHIFA_DATABASE_PASSWORD replaces the password of SAHIFA_DATABASE_URL, and
+    SQLAlchemy percent-encodes it, so a Helm Secret value with @ or / still parses."""
+    from sqlalchemy.engine import make_url
+
+    password = "k7x2q@9w/4m%8n1#v3"
+    settings = Settings(
+        database_url="postgresql+psycopg://sahifa@db:5432/sahifa",
+        database_password=password,
+    )
+    url = make_url(settings.database_url)
+    assert url.password == password
+    assert url.username == "sahifa"
+    assert url.host == "db"
+    assert url.database == "sahifa"
+    assert password not in settings.database_url
+    assert make_url(settings.migration_url).password == password
+
+
+def test_blank_database_password_is_unset() -> None:
+    from sqlalchemy.engine import make_url
+
+    settings = Settings(
+        database_url="postgresql+psycopg://sahifa@db:5432/sahifa",
+        database_password="   ",
+    )
+    assert settings.database_password is None
+    assert make_url(settings.database_url).password is None
+
+
+def test_prod_judges_the_database_password_it_puts_into_the_url() -> None:
+    ok = Settings(
+        env="prod",
+        database_url="postgresql+psycopg://sahifa:***@db:5432/sahifa",
+        database_password="k7x2q9w4m8n1v3p6",
+        access_gate="basic-auth-at-proxy",
+    )
+    assert prod_problems(ok) == []
+    weak = Settings(
+        env="prod",
+        database_url="postgresql+psycopg://sahifa@db:5432/sahifa",
+        database_password="short",
+        access_gate="basic-auth-at-proxy",
+    )
+    assert any("SAHIFA_DATABASE_URL" in p for p in prod_problems(weak))

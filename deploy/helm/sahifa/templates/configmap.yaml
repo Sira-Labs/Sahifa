@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "sahifa.fullname" . }}-config
+  labels:
+    {{- include "sahifa.labels" . | nindent 4 }}
+data:
+  # The non-secret environment only: everything else, including the source connections
+  # SAHIFA_CONN_<NAME> (which cannot be listed by name), arrives from the Secret (spec 048).
+  SAHIFA_ENV: prod
