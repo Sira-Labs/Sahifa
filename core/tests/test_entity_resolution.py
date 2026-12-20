@@ -3,9 +3,10 @@ columns it compares, and the planted duplicate customers of the shop."""
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -13,6 +14,7 @@ from sahifa_core import entity
 from sahifa_core.checks import BY_TYPE
 from sahifa_core.models import CheckStatus, ColumnProfile, LogicalType, ScanReport
 from sahifa_core.scan import ScanOptions, run_scan
+from sahifa_core.sql import DuckDBDialect
 from sahifa_core.synth import write_shop
 
 NOW = datetime(2026, 10, 2, 6, 0, tzinfo=UTC)
@@ -545,3 +547,81 @@ def test_a_sampled_table_scales_the_duplicate_count_to_the_table() -> None:
         scan_time=NOW,
     )
     assert NearDuplicates._scaled(3, 50, full) == 3
+
+
+class _Conn:
+    """A DuckDB connection as the connector `NearDuplicates._rows` queries through."""
+
+    dialect = DuckDBDialect()
+
+    def __init__(self, con: Any) -> None:
+        self.con = con
+
+    def query(self, sql: str) -> list[tuple[Any, ...]]:
+        rows: list[tuple[Any, ...]] = self.con.execute(sql).fetchall()
+        return rows
+
+
+def _read_context(con: Any, sample_rows: int, population: int) -> Any:
+    from sahifa_core.checks.base import Context
+    from sahifa_core.connectors.base import Relation
+    from sahifa_core.models import AssetProfile, AssetRef
+
+    ref = AssetRef(name="customers")
+    return Context(
+        asset=AssetProfile(ref=ref, population=population, sample_rows=sample_rows, sampled=False),
+        assets={},
+        src=cast(Any, _Conn(con)),
+        rel=Relation(asset=ref, ref="customers", full="customers"),
+        scan_time=NOW,
+    )
+
+
+def test_a_no_break_space_meets_a_space_in_a_sampled_table() -> None:
+    """The read's whitespace class is `entity.normalise`'s — Unicode whitespace, not RE2's
+    ASCII `\\s`: a pair that differs only in a no-break space shares its record bucket above
+    `MATCH_ROWS` and is read together (CodeRabbit review of #103)."""
+    import duckdb
+
+    from sahifa_core.checks.catalogue import NearDuplicates
+
+    con = duckdb.connect()
+    con.execute("CREATE TABLE customers (name VARCHAR, email VARCHAR)")
+    # step = ceil(6000 / 1800) = 4: take a record whose normalised key falls in a read bucket.
+    for k in range(10_000):
+        name, email = f"Anna {k} Schmidt", f"a{k}@example.org"
+        key = f"anna {k} schmidt\x1fa{k}@example.org"
+        if int(hashlib.md5(key.encode()).hexdigest()[:15], 16) % 4 == 0:
+            break
+    con.execute("INSERT INTO customers VALUES (?, ?)", [name, email])
+    con.execute("INSERT INTO customers VALUES (?, ?)", [name.replace(" ", "\u00a0", 1), email.upper()])
+    rows = NearDuplicates._rows(_read_context(con, 6000, 6000), ("name", "email"))
+    found = entity.exact_duplicates(("name", "email"), rows)
+    assert len(rows) == 2
+    assert [cluster.ids for cluster in found.clusters] == [(1, 2)]
+
+
+def test_the_read_never_holds_a_record_group_cut_by_the_limit() -> None:
+    """A record repeated more often than `MATCH_ROWS` would let the `LIMIT` cut its group: the
+    read takes one row more, sees the cut and drops the group, so no count or rate comes from a
+    prefix of a group (CodeRabbit review of #103)."""
+    import duckdb
+
+    from sahifa_core.checks.catalogue import NearDuplicates
+
+    con = duckdb.connect()
+    con.execute("CREATE TABLE customers (name VARCHAR, email VARCHAR)")
+    for k in range(10_000):
+        name, email = f"Bulk {k}", f"b{k}@example.org"
+        key = f"bulk {k}\x1fb{k}@example.org"
+        if int(hashlib.md5(key.encode()).hexdigest()[:15], 16) % 3 == 0:
+            break
+    con.executemany("INSERT INTO customers VALUES (?, ?)", [[name, email]] * 3000)
+    con.executemany(
+        "INSERT INTO customers VALUES (?, ?)",
+        [[f"Person {i}", f"p{i}@example.org"] for i in range(2000)],
+    )
+    rows = NearDuplicates._rows(_read_context(con, 5000, 5000), ("name", "email"))
+    assert len(rows) <= entity.MATCH_ROWS
+    assert not [row for row in rows if row[1] == name]
+    assert entity.exact_duplicates(("name", "email"), rows).duplicates == 0

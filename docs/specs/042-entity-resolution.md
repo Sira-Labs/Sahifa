@@ -55,7 +55,16 @@ merge them or find the import that wrote them twice.
    DuckDB and Postgres). Identical records have the same hash and are therefore read
    together: a copy written right after its original (a doubled import) is never skipped,
    which a stride over row numbers missed for every pair; the tenth of `MATCH_ROWS` left
-   free keeps the sampling noise under the `LIMIT`. The rows are numbered by
+   free keeps the sampling noise under the `LIMIT`. The whitespace class is
+   `sql.WHITESPACE_CLASS` — Python's `str.split` whitespace, the no-break space included
+   (RE2's `\s` is ASCII-only and would not collapse it) — so two spellings that
+   `entity.normalise` treats as equal share their bucket; the hash cast
+   `('x' || 15 hex digits) AS BIT(60)` needs DuckDB 2.0 (`duckdb>=2.0`). `_rows` reads
+   `MATCH_ROWS + 1` rows and the `LIMIT` never splits a group: when the extra row carries the
+   same normalised record as the row at the limit, the rows of that record before the limit
+   are dropped — every group read is whole, so a record repeated more often than the limit is
+   never counted from a prefix of it (and a record whose group alone exceeds `MATCH_ROWS` is
+   left out of the read). The rows are numbered by
    `row_number() OVER (ORDER BY <hash>, <columns>)` as their id (`sahifa_uid`, or a name no
    source column has — the comparison is case-insensitive, as SQL identifiers are), so the
    ids follow the records' values rather than the engine's scan order (rows identical in the
@@ -84,11 +93,14 @@ merge them or find the import that wrote them twice.
    - blocking rules: `block_on` the prefix column of each blocking key;
    - u: `estimate_u_using_random_sampling(max_pairs=min(999_999, n·(n−1)/2), seed=1)` — the
      fixed seed makes the same sample give the same model;
-   - m: one `estimate_parameters_using_expectation_maximisation(block_on(<key>))` pass on the
-     blocking key with the most distinct prefixes (the finest blocks). A rule whose prefix is
+   - m: one `estimate_parameters_using_expectation_maximisation(block_on(<key>))` pass on a
+     blocking key, tried in turn from the key with the most distinct prefixes (the finest
+     blocks), each in a fresh linker that already has the u estimate. A rule whose prefix is
      almost constant ("+49" for a phone column, "DE…" for an IBAN) pairs rows that share no
      other evidence, and its pass can drive a level's m below what a double holds
-     (`ValueError: m_probability … below the minimum allowed value of 1e-300`);
+     (`ValueError: m_probability … below the minimum allowed value of 1e-300`); the next rule
+     is then tried, and when every pass fails the comparison levels keep Splink's default m
+     values with the estimated u (`near_duplicates.em_fallback` in the log);
    - predictions: the pairs with a match probability of at least `THRESHOLD` (0.9), each
      with its `match_weight`.
    A model that raises costs that check only: `generate` logs `near_duplicates.failed` and
@@ -156,6 +168,12 @@ merge them or find the import that wrote them twice.
       typo duplicates gets no check, and a table with both reports the summary "identical
       duplicates of another row after normalisation … not probable duplicates". `entity.exact_duplicates`
       groups rows equal after normalisation and ignores a row of only NULL/empty values.
+- [x] In a sampled table (above `MATCH_ROWS`) a pair that differs only in a no-break space is
+      read together and counted — the read's whitespace class is `entity.normalise`'s; and a
+      record repeated more often than `MATCH_ROWS` is never counted from the prefix the
+      `LIMIT` cuts: the cut group is dropped from the read, so every group read is whole
+      (`test_a_no_break_space_meets_a_space_in_a_sampled_table`,
+      `test_the_read_never_holds_a_record_group_cut_by_the_limit`).
 - [x] A `records` finding's `sql` is wrapped in the relation's prefix (the sample CTE on
       Postgres); a sampled table's duplicate count is scaled by `population/sample_rows` and
       never exceeds the rows read.

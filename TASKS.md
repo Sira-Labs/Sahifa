@@ -983,6 +983,22 @@ databases and files, and get in by invitation link; staging serves demos.
         spec 042 and the catalogue); the DuckDB 1.x `BIT(60)` cast (`duckdb>=2.0` in
         `pyproject.toml` is 2.0.1 in the lock) and the source-read failure of `generate` as
         `cannot_run` (CodeRabbit minors) are follow-ups.
+      - Fifth review round (CodeRabbit on `3a4cae1`: 1 Major, 2 Minors on the read, plus three
+        older minor threads): the record hash of the content sample now collapses the
+        whitespace class of `entity.normalise` (`sql.WHITESPACE_CLASS`: Unicode whitespace,
+        the no-break space included — RE2's `\s` is ASCII-only), so a pair that differs only
+        in a no-break space shares its bucket
+        (`test_a_no_break_space_meets_a_space_in_a_sampled_table`); the read takes
+        `MATCH_ROWS + 1` rows and drops a record group the `LIMIT` cuts, so no count or rate
+        comes from a prefix of a group
+        (`test_the_read_never_holds_a_record_group_cut_by_the_limit`), and a record repeated
+        more often than the limit is left out of the read; `duckdb>=2.0` in
+        `core/pyproject.toml` (the `BIT(60)` cast) with both locks re-locked. Both new tests
+        were red before the change. Not changed: an all-NULL compared column (CodeRabbit
+        minor) did not raise on DuckDB 2.0.1 and Splink 5 in a probe; a failed sample read in
+        `generate` proposing no check stays the spec's decision (§5); the Major on
+        duplicate-aware estimates is answered by `exact_duplicates` and `_scaled` of round 4.
+        Spec 042 (behaviour 2 and 5, a criterion, test cases) and the catalogue row updated.
 
 ## Sprint 11 — lineage root cause, store health (R3)
 

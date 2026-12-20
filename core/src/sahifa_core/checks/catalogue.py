@@ -12,7 +12,13 @@ from typing import Any, ClassVar
 from .. import anomaly, custom_sql, drift, entity, europe, functional, semantics
 from ..models import CheckSpec, ColumnProfile, Dimension, LogicalType, Role, Severity
 from ..profile import pattern_regex
-from ..sql import DATE_LIKE, LEADING_ZERO_NUMBER, NON_PRINTING_CLASS, NUMERIC_LIKE
+from ..sql import (
+    DATE_LIKE,
+    LEADING_ZERO_NUMBER,
+    NON_PRINTING_CLASS,
+    NUMERIC_LIKE,
+    WHITESPACE_CLASS,
+)
 from .base import Check, Context, pct, where
 from .eu_pack import EU_CHECKS
 from .sap_pack import SAP_CHECKS
@@ -654,6 +660,12 @@ class DuplicateRows(Check):
         return f"{k:,} rows in {spec.asset.label} are exact copies of another row ({pct(k, n)})."
 
 
+def _record_key(row: Sequence[Any], columns: int) -> tuple[str | None, ...]:
+    """A row's normalised record as `entity.normalise` has it: the compared values, the
+    uid the read numbered the row with left out."""
+    return tuple(entity.normalise(row[i + 1]) for i in range(columns))
+
+
 class NearDuplicates(Check):
     """Check 27 (spec 042): probable duplicate records, linked by Splink on the table's own
     rows.
@@ -739,25 +751,29 @@ class NearDuplicates(Check):
         return cache[key]
 
     @staticmethod
-    def _read_sql(ctx: Context, columns: Sequence[str]) -> str:
-        """The one query that reads the rows the check compares (spec 042). Up to
-        `MATCH_ROWS` rows: all of them when the sample is that small, else a consistent sample
-        by the content of the compared columns — every row whose normalised record (lower
-        case, runs of whitespace as one space, as `entity.normalise` has it) falls into one
-        hash bucket of `step`, `step` = ceil(sample rows / `SAMPLE_SHARE` × `MATCH_ROWS`).
+    def _read_sql(ctx: Context, columns: Sequence[str], limit: int = entity.MATCH_ROWS) -> str:
+        """The one query that reads the rows the check compares (spec 042). Up to `limit`
+        rows: all of them when the sample is that small, else a consistent sample by the
+        content of the compared columns — every row whose normalised record (lower case, runs
+        of whitespace as one space, as `entity.normalise` has it) falls into one hash bucket
+        of `step`, `step` = ceil(sample rows / `SAMPLE_SHARE` × `MATCH_ROWS`).
         The hash is the md5 of the record's values, so identical records land in the same
         bucket and are read together: adjacent duplicates are not skipped (a stride over row
         numbers missed every one of them), and both rows of a pair identical after
-        normalisation are in the sample or neither. The row-number alias is named so that no
-        source column can be called the same, and the numbering is ordered by the hash and the
-        columns, so the ids follow the records' values rather than the engine's scan order
-        (rows identical in the compared columns tie and may swap ids)."""
+        normalisation are in the sample or neither. The whitespace class is
+        `sql.WHITESPACE_CLASS` — Python's `str.split` whitespace, not RE2's ASCII `\\s`: a
+        no-break space collapses as `entity.normalise` collapses it, so the two spellings of
+        a record share their bucket. The row-number alias is named so that no source column
+        can be called the same, and the numbering is ordered by the hash and the columns, so
+        the ids follow the records' values rather than the engine's scan order (rows
+        identical in the compared columns tie and may swap ids)."""
         uid = entity.header_names(columns)[0]
         quoted_uid = ctx.d.ident(uid)
         cols = ", ".join(ctx.d.ident(c) for c in columns)
+        whitespace = ctx.d.literal(WHITESPACE_CLASS + "+")
         record = " || chr(31) || ".join(
             f"CASE WHEN {ctx.d.ident(c)} IS NULL THEN '' ELSE "
-            f"lower(trim(regexp_replace(CAST({ctx.d.ident(c)} AS VARCHAR), '\\s+', ' ', 'g'))) END"
+            f"lower(trim(regexp_replace(CAST({ctx.d.ident(c)} AS VARCHAR), {whitespace}, ' ', 'g'))) END"
             for c in columns
         )
         bucket = f"CAST(('x' || substr(md5({record}), 1, 15)) AS BIT(60))::BIGINT"
@@ -768,14 +784,25 @@ class NearDuplicates(Check):
             where = f" WHERE {bucket} % {math.ceil(rows / target)} = 0"
         return (
             f"SELECT row_number() OVER (ORDER BY {bucket}, {cols}) AS {quoted_uid}, {cols} "
-            f"FROM {ctx.rel.ref} AS s{where} LIMIT {entity.MATCH_ROWS}"
+            f"FROM {ctx.rel.ref} AS s{where} LIMIT {limit}"
         )
 
     @staticmethod
     def _rows(ctx: Context, columns: Sequence[str]) -> list[tuple[Any, ...]]:
-        """The rows the check reads (`_read_sql`)."""
-        sql = NearDuplicates._read_sql(ctx, columns)
-        return [tuple(row) for row in ctx.src.query(ctx.rel.query(sql))]
+        """The rows the check reads (`_read_sql`), never a record group cut by the `LIMIT`.
+
+        The rows of one normalised record share their hash bucket and are ordered together,
+        so one extra row tells whether the `LIMIT` falls inside a group: when it does, the
+        rows of that record before the limit are dropped. Every group in the read is then
+        whole and the duplicate count is the count of whole groups, not a prefix of one
+        (CodeRabbit review of #103). A record whose group alone exceeds `MATCH_ROWS` is left
+        out of the read, and the read never holds more than `MATCH_ROWS` rows."""
+        sql = NearDuplicates._read_sql(ctx, columns, limit=entity.MATCH_ROWS + 1)
+        rows = [tuple(row) for row in ctx.src.query(ctx.rel.query(sql))]
+        if len(rows) <= entity.MATCH_ROWS:
+            return rows
+        cut = _record_key(rows[entity.MATCH_ROWS], len(columns))
+        return [row for row in rows[: entity.MATCH_ROWS] if _record_key(row, len(columns)) != cut]
 
     def summary_for(self, spec: CheckSpec, n: int, k: int, ctx: Context) -> str:
         if not self._exact(ctx):
