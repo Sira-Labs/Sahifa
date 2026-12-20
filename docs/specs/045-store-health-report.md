@@ -139,7 +139,12 @@ unused (default 90).
    partition.
 6. Every item from a scan has `evidence` and `next_step` set; a report stored before this
    spec (no such fields) loads and renders as before.
-7. Health items never change a score, a finding or a check.
+7. Health items never change a score, a finding or a check; the queries health runs are
+   counted in `scan.stats.queries`.
+8. A manifest entry with `status = 'DELETED'` and a `DELETE` file (`content = 'DELETE'`) are
+   not live data files and are not counted by `store.small_files`.
+9. The duplicate sample is an unordered `LIMIT`: two tables with the same rows stored in a
+   different physical order can give different samples (TASKS.md follow-up).
 
 ## Acceptance criteria
 
@@ -186,4 +191,7 @@ a test renders an item of an older report without them.
 - Index advice beyond a missing foreign-key index (Dexter, HypoPG): a later spec.
 - Schema normal-form advice: the `next_step` of each item carries Sahifa's advice (e.g. for
   `store.numbers_as_text`).
+- An order-independent sample for `store.duplicate_tables` (a deterministic hash sample): the
+  rows read are an unordered `LIMIT`; two tables whose rows lie in a different physical
+  order can give a lower estimate (TASKS.md follow-up).
 - The console view of the scan's lineage (S11-1) and any new console page.

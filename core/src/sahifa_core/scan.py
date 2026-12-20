@@ -270,6 +270,8 @@ def run_scan(
         items = health.health_items(
             list(profiles.values()), src, facts, started, unused_days=options.unused_days
         )
+        # The health queries count too (spec 045): stats.queries is the whole scan's.
+        stats.queries = pool.queries
 
     store_dims = store_dimensions(asset_dims)
     findings = sorted(

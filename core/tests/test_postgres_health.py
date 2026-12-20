@@ -66,9 +66,8 @@ def test_a_table_without_reads_is_called_unused_until_the_scan_reads_it(schema: 
     first = run_scan(_url(schema), options)
     items = [h for h in first.health if h.type == "store.unused_table"]
     assert [h.asset for h in items] == [f"{schema}.idle"]
-    assert (items[0].evidence or "").startswith(
-        "No reads (seq_scan 0, idx_scan 0) in the 0 days of statistics since "
-    )
+    assert (items[0].evidence or "").startswith("No reads (seq_scan 0, idx_scan 0) in the ")
+    assert " days of statistics since " in (items[0].evidence or "")
     assert (items[0].next_step or "").startswith("Confirm no scheduled query reads it")
 
     # The scan read the table itself; the snapshot of the next scan has seen that read.

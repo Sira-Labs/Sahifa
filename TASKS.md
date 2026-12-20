@@ -895,11 +895,22 @@ databases and files, and get in by invitation link; staging serves demos.
         `ord <= indnkeyatts`. System schemas are left out of both catalog queries.
       - A failing health query is logged (`health.failed`) and its group left out; the scan
         and the rest of the report stand.
-      - Tests: `core/tests/test_store_health.py` (14), `core/tests/test_postgres_health.py`
+      - Review of #106 (CodeRabbit): system schemas are filtered with `left(nspname, 3) <> 'pg_'`
+        (in `LIKE`, `pg_%` also matched `pgshop`); an expression position in an index is `None`
+        from `array_agg(a.attname)` and covers no column name, not even a column called
+        `(expression)`; MinHash signatures are cached by table label before the pair loop
+        (no query per pair) and carry the number of rows the query actually read; a manifest
+        entry with `status = 'DELETED'` is not counted as a live file; `stats.queries` is
+        refreshed after health ran.
+      - Follow-up (open, below): an order-independent sample for `store.duplicate_tables` —
+        the rows read are an unordered `LIMIT`, so two tables with the same rows in a
+        different physical order can give a lower estimate.
+      - Tests: `core/tests/test_store_health.py` (15), `core/tests/test_postgres_health.py`
         (3, Postgres 16/pgserver), `web/src/__tests__/Report.test.tsx`.
 - [ ] Follow-up of S11-2: `store.small_files` for Delta tables — blocked on a Delta reader
-      (spec 032 reads Iceberg only); also open: unused tables for DuckDB or from query logs,
-      index advice beyond the foreign key (Dexter, HypoPG).
+      (spec 032 reads Iceberg only); also open: an order-independent sample for
+      `store.duplicate_tables`, unused tables for DuckDB or from query logs, index advice
+      beyond the foreign key (Dexter, HypoPG).
 
 ## Maintenance (nightly runs)
 

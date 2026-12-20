@@ -175,8 +175,11 @@ def test_missing_index_is_covered_by_an_index_on_its_columns() -> None:
     composite = [("public", "orders", "fk_two", ["customer_id", "day"], "public", "customers")]
     assert _missing([("public", "orders", ["day", "customer_id", "id"])], composite) == []
     assert _missing([("public", "orders", ["customer_id"])], composite) != []
-    # an expression index has no column name at the leading position
-    assert _missing([("public", "orders", ["(expression)", "customer_id"])], fks) != []
+    # an expression index has no column name at the leading position — not even for a
+    # column that happens to be called `(expression)`
+    assert _missing([("public", "orders", [None, "customer_id"])], fks) != []
+    odd_name = [("public", "orders", "fk_expression", ["(expression)"], "public", "customers")]
+    assert _missing([("public", "orders", [None])], odd_name) != []
     # a foreign key of a table the scan did not see is not reported
     other = [("elsewhere", "child", "fk_elsewhere", ["parent_id"], "elsewhere", "parent")]
     assert health._missing_indexes([_profile("orders")], _FakeSource("postgres", [[], other])) == []
@@ -270,6 +273,16 @@ def test_a_partitioned_table_reports_each_partition(tmp_path: Path) -> None:
     three = _iceberg_table(tmp_path / "part3", appends=3, partitioned=True)
     report3 = run_scan(f"iceberg:{three}", ScanOptions(sample_rows=0, now=NOW))
     assert not [h for h in report3.health if h.type == "store.small_files"]
+
+
+def test_a_deleted_manifest_entry_is_not_a_live_file() -> None:
+    rows = [
+        ("s3://lake/orders/data/city=Berlin/a.parquet", "DATA", "ADDED", 10),
+        ("s3://lake/orders/data/city=Berlin/b.parquet", "DATA", "EXISTING", 10),
+        ("s3://lake/orders/data/city=Berlin/c.parquet", "DATA", "DELETED", 10),
+        ("s3://lake/orders/data/city=Berlin/d.parquet", "DELETE", "ADDED", 4),
+    ]
+    assert health._partitions(rows) == {"city=Berlin": (2, 20)}
 
 
 def test_a_failing_health_query_loses_only_its_group(monkeypatch: pytest.MonkeyPatch) -> None:

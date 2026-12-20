@@ -251,13 +251,13 @@ JOIN pg_namespace n ON n.oid = c.relnamespace
 JOIN pg_class fc ON fc.oid = con.confrelid
 JOIN pg_namespace fn ON fn.oid = fc.relnamespace
 WHERE con.contype = 'f'
-  AND n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+  AND left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema'
 ORDER BY 1, 2, 3
 """
 
 INDEXES_SQL = """
 SELECT n.nspname, c.relname,
-       (SELECT array_agg(COALESCE(a.attname, '(expression)') ORDER BY k.ord)
+       (SELECT array_agg(a.attname ORDER BY k.ord)
           FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
           LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum AND k.attnum > 0
          WHERE k.ord <= i.indnkeyatts)
@@ -265,7 +265,7 @@ FROM pg_index i
 JOIN pg_class c ON c.oid = i.indrelid
 JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE i.indisvalid AND i.indpred IS NULL
-  AND n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+  AND left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema'
 ORDER BY 1, 2
 """
 
@@ -274,10 +274,10 @@ def _missing_indexes(profiles: list[AssetProfile], src: Connector) -> list[Healt
     known = {p.ref.label for p in profiles if not p.error and p.ref.kind == "table"}
     if not known:
         return []
-    indexes: dict[tuple[str, str], list[list[str]]] = {}
+    indexes: dict[tuple[str, str], list[list[str | None]]] = {}
     for schema, table, cols in src.query(INDEXES_SQL):
-        if cols:
-            indexes.setdefault((str(schema), str(table)), []).append([str(c) for c in cols])
+        if cols is not None:
+            indexes.setdefault((str(schema), str(table)), []).append(list(cols))
     out: list[HealthItem] = []
     for schema, table, conname, cols, ref_schema, ref_table in src.query(FOREIGN_KEYS_SQL):
         schema, table, conname = str(schema), str(table), str(conname)
@@ -303,10 +303,19 @@ def _missing_indexes(profiles: list[AssetProfile], src: Connector) -> list[Healt
     return _sorted(out)
 
 
-def _covered(indexes: list[list[str]], fk_cols: list[str]) -> bool:
-    """Whether one index's leading columns are the foreign key's columns (in any order)."""
+def _covered(indexes: list[list[str | None]], fk_cols: list[str]) -> bool:
+    """Whether one index's leading columns are the foreign key's columns (in any order).
+
+    An expression position is None in the index's list and covers no column name, not even a
+    column that happens to be called `(expression)`."""
     wanted = sorted(fk_cols)
-    return any(len(cols) >= len(wanted) and sorted(cols[: len(wanted)]) == wanted for cols in indexes)
+    for cols in indexes:
+        prefix = cols[: len(wanted)]
+        if len(prefix) < len(wanted) or any(c is None for c in prefix):
+            continue
+        if sorted(str(c) for c in prefix) == wanted:
+            return True
+    return False
 
 
 # -- store.duplicate_tables (any source, spec 045) ----------------------------------------------
@@ -321,14 +330,20 @@ def _duplicate_tables(profiles: list[AssetProfile], src: Connector) -> list[Heal
         (p for p in profiles if not p.error and p.ref.kind == "table" and p.population > 0 and p.columns),
         key=lambda p: p.ref.label,
     )
-    sigs: dict[str, list[int]] = {}
+    sigs: dict[str, tuple[list[int], int]] = {}
+
+    def signature_of(p: AssetProfile) -> tuple[list[int], int]:
+        if p.ref.label not in sigs:
+            sigs[p.ref.label] = _minhash(src, p)
+        return sigs[p.ref.label]
+
     out: list[HealthItem] = []
     for i, a in enumerate(tables):
         for b in tables[i + 1 :]:
             if _signature(a) != _signature(b):
                 continue
-            sig_a = sigs.setdefault(a.ref.label, _minhash(src, a))
-            sig_b = sigs.setdefault(b.ref.label, _minhash(src, b))
+            sig_a, rows_a = signature_of(a)
+            sig_b, rows_b = signature_of(b)
             if not sig_a or not sig_b:
                 continue
             matches = sum(1 for x, y in zip(sig_a, sig_b, strict=True) if x == y)
@@ -342,9 +357,8 @@ def _duplicate_tables(profiles: list[AssetProfile], src: Connector) -> list[Heal
                     asset=a_label,
                     summary=f"{a_label} and {b_label} overlap: an estimated "
                     f"{pct(matches, DUPLICATE_HASHES)} of their rows are shared.",
-                    evidence=f"MinHash over {min(a.sample_rows, DUPLICATE_ROWS):,} rows read from "
-                    f"{a_label} and {min(b.sample_rows, DUPLICATE_ROWS):,} from {b_label}: "
-                    f"{matches} of {DUPLICATE_HASHES} signature positions agree.",
+                    evidence=f"MinHash over {rows_a:,} rows read from {a_label} and {rows_b:,} "
+                    f"from {b_label}: {matches} of {DUPLICATE_HASHES} signature positions agree.",
                     next_step=f"Keep one of {a_label} and {b_label} — drop the other, or tell them "
                     f"apart by what loads them.",
                 )
@@ -352,8 +366,8 @@ def _duplicate_tables(profiles: list[AssetProfile], src: Connector) -> list[Heal
     return _sorted(out)
 
 
-def _minhash(src: Connector, p: AssetProfile) -> list[int]:
-    """The MinHash signature of up to `DUPLICATE_ROWS` rows of one table (spec 045)."""
+def _minhash(src: Connector, p: AssetProfile) -> tuple[list[int], int]:
+    """The MinHash signature of up to `DUPLICATE_ROWS` rows of one table, and how many it read."""
     cols = ", ".join(src.dialect.ident(c.name) for c in sorted(p.columns, key=lambda c: c.name))
     rows = src.query(f"SELECT {cols} FROM {src.full_ref(p.ref)} LIMIT {DUPLICATE_ROWS}")
     sig: list[int] | None = None
@@ -362,7 +376,7 @@ def _minhash(src: Connector, p: AssetProfile) -> list[int]:
         h = int.from_bytes(digest, "big")
         values = [(a * h + b) % _PRIME for a, b in _PERMS]
         sig = values if sig is None else [min(x, y) for x, y in zip(sig, values, strict=True)]
-    return sig or []
+    return sig or [], len(rows)
 
 
 # -- store.small_files (Iceberg, spec 045) ------------------------------------------------------
@@ -380,7 +394,7 @@ def _small_files(profiles: list[AssetProfile], src: Connector) -> list[HealthIte
         if metadata is None:
             continue
         literal = src.dialect.literal(metadata)
-        rows = src.query(f"SELECT file_path, content, record_count FROM iceberg_metadata({literal})")
+        rows = src.query(f"SELECT file_path, content, status, record_count FROM iceberg_metadata({literal})")
         parts = _partitions(rows)
         for partition, (files, records) in sorted(parts.items()):
             if files <= SMALL_FILES_LIMIT:
@@ -401,10 +415,13 @@ def _small_files(profiles: list[AssetProfile], src: Connector) -> list[HealthIte
 
 
 def _partitions(rows: list[tuple[Any, ...]]) -> dict[str, tuple[int, int]]:
-    """Data files and records per partition: the path between `/data/` and the file's name."""
+    """Data files and records per partition: the path between `/data/` and the file's name.
+
+    A manifest entry the snapshot deleted (`status = 'DELETED'`) is not a live file: after a
+    compaction the old files are still listed there and must not be counted."""
     out: dict[str, tuple[int, int]] = {}
-    for path, content, records in rows:
-        if str(content or "").upper() != "DATA":
+    for path, content, status, records in rows:
+        if str(content or "").upper() != "DATA" or str(status or "").upper() == "DELETED":
             continue
         partition = _partition_of(str(path))
         files, have = out.get(partition, (0, 0))
