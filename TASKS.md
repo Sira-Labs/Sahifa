@@ -909,6 +909,17 @@ databases and files, and get in by invitation link; staging serves demos.
         a root is a column with no edge leaving it, independent of edge order; a scanned view
         without a definition is an error entry. Not changed: identifiers that differ only by
         case (quoted `"Code"` and `"code"`) fold together — out of scope in spec 044.
+      - Review of #105 (Hermes, Fable + GLM): the dbt Jinja pass is one linear scan (`str.find`
+        for each closer) instead of lazy regexes that ran quadratically on an unterminated
+        opener (135 s for 200,000 characters of `{{`); the SQL is parsed in a worker thread
+        (`anyio.to_thread.run_sync`) after the connection's row lock is released and re-taken
+        only for the replace, so a slow parse neither blocks the event loop nor holds the
+        connection row; a scalar subquery in a projection resolves its own `FROM` (and falls
+        back to the outer sources for a correlated name) instead of taking the outer table's
+        columns; a table function in `FROM` gives no empty-named asset; `{{ this }}` is in the
+        model's namespace and the self-reference check folds case; `RecursionError` becomes a
+        `LineageError`; `{% else %}`/`{% elif %}`/`{% for %}` blocks and `{{- … -}}` are
+        handled (error / accepted).
 
 ## Maintenance (nightly runs)
 

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from typing import Any
 
+import anyio
 from fastapi import APIRouter, Body, Depends, HTTPException
 from sahifa_core.lineage import (
     LineageError,
@@ -96,17 +98,11 @@ async def get_lineage(
     )
 
 
-@router.post("/api/connections/{connection_id}/lineage/dbt", response_model=LineageIngestOut)
-async def import_dbt_lineage(
-    connection_id: uuid.UUID,
-    body: DbtLineageIn,
-    db: AsyncSession = Depends(session),
-    caller: Access = Depends(access),
-) -> LineageIngestOut:
-    """Parse dbt model SQL into edges (spec 044 behaviour 4); replaces those models' dbt edges."""
-    conn = await _connection(db, connection_id, lock=True)
-    caller.require(conn.workspace_id, "editor", action="lineage.import")
-    known = await service.known_columns(db, conn.id)
+def _parse_models(
+    body: DbtLineageIn, known: Mapping[str, list[str]]
+) -> tuple[list[LineageModelOut], list[CoreEdge], list[tuple[str, str]]]:
+    """Parse every dbt model of an import (CPU-bound, run in a thread); a model that cannot be
+    read is listed with its error and stores nothing."""
     models: list[LineageModelOut] = []
     edges: list[CoreEdge] = []
     downstream: list[tuple[str, str]] = []
@@ -121,6 +117,28 @@ async def import_dbt_lineage(
         models.append(LineageModelOut(model=model.name, edges=len(entry.edges)))
         edges.extend(entry.edges)
         downstream.append((body.namespace, model.name))
+    return models, edges, downstream
+
+
+@router.post("/api/connections/{connection_id}/lineage/dbt", response_model=LineageIngestOut)
+async def import_dbt_lineage(
+    connection_id: uuid.UUID,
+    body: DbtLineageIn,
+    db: AsyncSession = Depends(session),
+    caller: Access = Depends(access),
+) -> LineageIngestOut:
+    """Parse dbt model SQL into edges (spec 044 behaviour 4); replaces those models' dbt edges."""
+    # Access and the known columns are read first; then the connection is released and the SQL
+    # is parsed in a worker thread without the row lock. Parsing is CPU-bound (a request may
+    # carry a megabyte of SQL) and must not block the event loop or hold the connection row.
+    conn = await _connection(db, connection_id)
+    caller.require(conn.workspace_id, "editor", action="lineage.import")
+    known = await service.known_columns(db, conn.id)
+    await db.rollback()
+    models, edges, downstream = await anyio.to_thread.run_sync(_parse_models, body, known)
+    conn = await _connection(db, connection_id, lock=True)
+    # Re-checked under the lock: a concurrent move may have put the connection elsewhere.
+    caller.require(conn.workspace_id, "editor", action="lineage.import")
     stored = await service.replace_edges(
         db, connection_id=conn.id, source="dbt", downstream=downstream, edges=edges
     )

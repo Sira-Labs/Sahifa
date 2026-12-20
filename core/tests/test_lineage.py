@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from sahifa_core.lineage import (
@@ -58,6 +60,59 @@ def test_projection_aliases_and_expressions() -> None:
 def test_coalesce_reads_every_column() -> None:
     result = parse_view(AssetRef(name="v"), "SELECT COALESCE(a, b, 'x') AS c FROM t", dialect="postgres")
     assert pairs(result) == {"v.c<-t.a", "v.c<-t.b"}
+
+
+def test_scalar_subquery_reads_its_own_tables_not_the_outer_ones() -> None:
+    known = {"public.orders": ["id", "amount"], "public.payments": ["id", "order_id", "amount"]}
+    result = parse_view(
+        VIEW,
+        "SELECT id, (SELECT max(amount) FROM public.payments) AS paid FROM public.orders",
+        dialect="postgres",
+        known=known,
+    )
+    assert pairs(result) == {
+        "public.v_orders.id<-public.orders.id",
+        "public.v_orders.paid<-public.payments.amount",
+    }
+
+
+def test_correlated_scalar_subquery_reads_its_own_table() -> None:
+    known = {"public.orders": ["id", "amount"], "public.payments": ["id", "order_id", "amount"]}
+    result = parse_view(
+        VIEW,
+        "SELECT o.id, (SELECT max(amount) FROM public.payments p WHERE p.order_id = o.id) AS paid"
+        " FROM public.orders o",
+        dialect="postgres",
+        known=known,
+    )
+    assert pairs(result) == {
+        "public.v_orders.id<-public.orders.id",
+        "public.v_orders.paid<-public.payments.amount",
+    }
+
+
+def test_scalar_subquery_without_a_from_reads_the_outer_column() -> None:
+    known = {"public.orders": ["id", "amount"]}
+    result = parse_view(
+        VIEW,
+        "SELECT o.id, (SELECT o.amount) AS copied FROM public.orders o",
+        dialect="postgres",
+        known=known,
+    )
+    assert pairs(result) == {
+        "public.v_orders.id<-public.orders.id",
+        "public.v_orders.copied<-public.orders.amount",
+    }
+
+
+def test_table_function_in_from_adds_no_source() -> None:
+    assert pairs(parse_view(VIEW, "SELECT g FROM generate_series(1, 3) g", dialect="postgres")) == set()
+    assert pairs(parse_view(VIEW, "SELECT a FROM read_csv('x.csv')", dialect="duckdb")) == set()
+
+
+def test_self_reference_is_dropped_regardless_of_case() -> None:
+    result = parse_view(AssetRef(namespace="public", name="v"), "SELECT id FROM PUBLIC.V", dialect="postgres")
+    assert pairs(result) == set()
 
 
 def test_star_expands_known_columns() -> None:
@@ -288,6 +343,42 @@ def test_dbt_dynamic_arguments_are_an_error() -> None:
         parse_dbt("m", "select x from {{ ref(var('target_model')) }}", dialect="postgres")
     with pytest.raises(LineageError):
         parse_dbt("m", "select x from {{ source('raw', var('target_table')) }}", dialect="postgres")
+
+
+def test_dbt_this_is_the_model_in_its_namespace() -> None:
+    result = parse_dbt("m", "select a from {{ this }}", namespace="mart", dialect="postgres")
+    assert pairs(result) == set()
+    assert result.references == []
+
+
+def test_dbt_whitespace_control_is_accepted() -> None:
+    result = parse_dbt("m", "select x from {{- ref('t') -}}", dialect="postgres")
+    assert pairs(result) == {"m.x<-t.x"}
+
+
+def test_dbt_branching_blocks_are_an_error() -> None:
+    """`if/else` would keep both branches in the SQL, `for` its body: neither is an edge."""
+    with pytest.raises(LineageError, match="Jinja block"):
+        parse_dbt("m", "select {% if var('x') %} a {% else %} b {% endif %} from t", dialect="postgres")
+    with pytest.raises(LineageError, match="Jinja block"):
+        parse_dbt(
+            "m", "select a from t {% for c in cols %} join {{ ref(c) }} {% endfor %}", dialect="postgres"
+        )
+
+
+def test_dbt_unterminated_jinja_fails_fast() -> None:
+    """An opener without its closer is an error at once, in linear time (spec 044 behaviour 4)."""
+    for opener in ("{{", "{%", "{#"):
+        start = time.monotonic()
+        with pytest.raises(LineageError):
+            parse_dbt("m", opener * 50_000, dialect="postgres")
+        assert time.monotonic() - start < 1.0
+
+
+def test_deeply_nested_sql_is_a_lineage_error_not_a_crash() -> None:
+    sql = " UNION ALL ".join(["SELECT 1 AS a"] * 1_000)
+    with pytest.raises(LineageError):
+        parse_view(VIEW, sql, dialect="postgres")
 
 
 def run_event(**fields: object) -> dict[str, object]:

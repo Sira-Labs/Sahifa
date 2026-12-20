@@ -30,10 +30,11 @@ MAX_EDGES_SHOWN = 20_000
 async def lock_connection(db: AsyncSession, connection_id: uuid.UUID) -> Connection | None:
     """The connection with its row locked `FOR UPDATE` until the transaction ends.
 
-    An import holds it from before it reads the workspace for the role check to its commit:
-    a concurrent `move_connection` (which also takes `FOR UPDATE`) waits, so the
+    An import takes it again before its role re-check, then holds it through its delete, insert
+    and commit: a concurrent `move_connection` (which also takes `FOR UPDATE`) waits, so the
     `sahifa_fill_workspace` trigger of every inserted edge sees the moved workspace, and two
-    imports of one connection run one after the other (spec 044 behaviour 6)."""
+    imports of one connection run one after the other (spec 044 behaviour 6). The SQL itself is
+    parsed before the lock is taken (routers/lineage.py)."""
     return await db.scalar(select(Connection).where(Connection.id == connection_id).with_for_update())
 
 

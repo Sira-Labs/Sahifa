@@ -109,7 +109,9 @@ of the edge (the prefix serves lookups by downstream column); indexed on `worksp
    the scan does not know gives one `*` upstream for every column the view's catalog knows
    (or a `*` ← `*` edge when the view's columns are unknown too). A view whose definition
    the source cannot give or whose SQL cannot be parsed is recorded with `error` and no
-   edges; the rest of the scan is unaffected. References to the view itself are dropped.
+   edges; the rest of the scan is unaffected. SQL that nests too deeply to walk is recorded
+   as that error too (`RecursionError` never leaves the parser). References to the view
+   itself are dropped, regardless of case.
 2. **Projections.** Each output column maps to every source column its expression reads:
    a plain column to that column, `lower(email)` or `coalesce(a, b)` to `email` or `a` and `b`,
    with the expression text kept. CTEs, subqueries in `FROM`, joins, aliases and `UNION`
@@ -123,13 +125,22 @@ of the edge (the prefix serves lookups by downstream column); indexed on `worksp
    A name two tables could provide resolves to the first source that has the column, else to
    every source (no guess is silently dropped); a table-qualified name matches the visible
    alias (`FROM backup orders` makes `orders.id` the backup's, not a table called `orders`).
+   A scalar subquery in a projection resolves against its own `FROM`, and a correlated name
+   its own sources do not have falls back to the enclosing query's sources (`paid` ←
+   `payments.amount`, not `orders.amount`). A table function in `FROM` (`generate_series`,
+   `read_csv`, `unnest`) has no asset behind it and contributes no source, so it gives no
+   edge.
 3. **Table names.** A table without a namespace resolves to the view's own namespace when
    that table is a known asset, else to `""`. `main` in DuckDB is `""`, as the assets are,
    and an explicit `main.orders` is the empty namespace's table, not the view's schema. A
    three-part name (`db.schema.table`) becomes namespace `db.schema`.
 4. **dbt models.** `ref('m')` becomes `"m"` in the model's namespace (a dbt project's models
-   share their schema), `source('s', 't')` becomes `"s"."t"`, `this` the model itself,
-   `config(...)` and control blocks disappear. The
+   share their schema), `source('s', 't')` becomes `"s"."t"`, `this` the model itself in its
+   namespace, `config(...)`, comments and `{% if %}`/`{% endif %}` control blocks disappear.
+   The Jinja pass is one left-to-right scan over the SQL (linear in its length); an opener
+   with no closer is a `LineageError` at once. A block that branches or loops (`{% else %}`,
+   `{% elif %}`, `{% for %}`) is a `LineageError` too: both branches would otherwise stay in
+   the SQL and give a guessed edge. The
    model is the downstream asset (`namespace` of the request, `name`); the answer lists its
    edges or its error; a model with an error stores nothing and its earlier `dbt` edges stay.
 5. **OpenLineage.** For every output dataset with a `columnLineage` facet and every field

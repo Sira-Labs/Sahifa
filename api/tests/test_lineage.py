@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -281,6 +282,26 @@ async def test_bad_lineage_requests_are_422(
     assert (
         await client.post(models, json={"dialect": "mysql", "models": [{"name": "m", "sql": "select 1"}]})
     ).status_code == 422
+
+
+async def test_a_max_size_unterminated_jinja_model_is_an_error_not_a_hang(
+    client: AsyncClient, owner: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Spec 044 behaviour 4: a model the parser cannot read is reported by name and stores
+    nothing; 200,000 characters of unterminated Jinja do not stall the request."""
+    cid = await connect_database(client, monkeypatch, shop_db(tmp_path / "shop.duckdb"))
+    start = time.monotonic()
+    r = await client.post(
+        f"/api/connections/{cid}/lineage/dbt",
+        json={"models": [{"name": "m_bad", "sql": "{{" * 100_000}]},
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["edges"] == 0
+    assert body["models"][0]["model"] == "m_bad" and body["models"][0]["edges"] == 0
+    assert "Jinja" in body["models"][0]["error"]
+    assert time.monotonic() - start < 5.0
+    assert await edges_of(client, cid) == []
 
 
 async def test_asset_level_check_and_missing_lineage_say_so(client: AsyncClient, owner: Engine) -> None:

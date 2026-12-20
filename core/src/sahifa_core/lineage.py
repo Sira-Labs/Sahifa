@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from collections import deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -196,21 +196,25 @@ class _Parser:
     # -- queries ---------------------------------------------------------------------------
 
     def query(
-        self, node: exp.Expression, ctes: dict[str, _Source], given: Sequence[str] | None = None
+        self,
+        node: exp.Expression,
+        ctes: dict[str, _Source],
+        given: Sequence[str] | None = None,
+        outer: Sequence[tuple[str | None, _Source]] = (),
     ) -> _Query:
         if isinstance(node, exp.Subquery):
-            return self.query(node.this, ctes, given)
+            return self.query(node.this, ctes, given, outer)
         if isinstance(node, exp.Union):
-            return self._union(node, ctes, given)
+            return self._union(node, ctes, given, outer)
         if isinstance(node, exp.Paren):
-            return self.query(node.this, ctes, given)
+            return self.query(node.this, ctes, given, outer)
         if not isinstance(node, exp.Select):
             raise LineageError(f"not a SELECT: {node.key}")
         local = self._with(node, ctes)
         sources = self._sources_of(node, local)
         outputs: list[_Out] = []
         for projection in node.expressions:
-            outputs.extend(self._projection(projection, sources))
+            outputs.extend(self._projection(projection, sources, local, outer))
         return _Query(_named(outputs, given))
 
     def _with(self, node: exp.Select | exp.Union, ctes: dict[str, _Source]) -> dict[str, _Source]:
@@ -229,11 +233,17 @@ class _Parser:
             local[name.lower()] = _Source(outputs=_origin_map(outputs), names=[o.name for o in outputs])
         return local
 
-    def _union(self, node: exp.Union, ctes: dict[str, _Source], given: Sequence[str] | None) -> _Query:
+    def _union(
+        self,
+        node: exp.Union,
+        ctes: dict[str, _Source],
+        given: Sequence[str] | None,
+        outer: Sequence[tuple[str | None, _Source]] = (),
+    ) -> _Query:
         """A UNION's columns are its branches' columns by position; a branch of unknown width
         (`SELECT *` over a table the scan does not know) applies to every position."""
         local = self._with(node, ctes)
-        results = [self.query(branch, local) for branch in _branches(node)]
+        results = [self.query(branch, local, outer=outer) for branch in _branches(node)]
 
         def unknown_width(result: _Query) -> bool:
             return len(result.outputs) == 1 and result.outputs[0].name == STAR
@@ -285,6 +295,10 @@ class _Parser:
                 return [(alias, _Source(outputs=_origin_map(outputs), names=[o.name for o in outputs]))]
             return self._from_item(inner, ctes)
         if isinstance(item, exp.Table):
+            if not isinstance(item.this, exp.Identifier):
+                # A table function (`generate_series`, `read_csv`, `unnest`): there is no asset
+                # behind it, so it adds no source — and no edge to an asset with an empty name.
+                return []
             name = item.name
             if not item.db and not item.catalog and name.lower() in ctes:
                 source = ctes[name.lower()]
@@ -299,7 +313,11 @@ class _Parser:
     # -- projections -----------------------------------------------------------------------
 
     def _projection(
-        self, projection: exp.Expression, sources: list[tuple[str | None, _Source]]
+        self,
+        projection: exp.Expression,
+        sources: list[tuple[str | None, _Source]],
+        ctes: dict[str, _Source],
+        outer: Sequence[tuple[str | None, _Source]] = (),
     ) -> list[_Out]:
         if isinstance(projection, exp.Star):
             out: list[_Out] = []
@@ -313,17 +331,53 @@ class _Parser:
                     return [_Out(name, origins) for name, origins in source.star()]
             return [_Out(STAR, [])]
         if isinstance(projection, exp.Column):
-            return [_Out(projection.name, self._column(projection, sources))]
+            return [_Out(projection.name, self._column(projection, sources, outer))]
         if isinstance(projection, exp.Alias) and isinstance(projection.this, exp.Column):
-            return [_Out(projection.alias, self._column(projection.this, sources))]
+            return [_Out(projection.alias, self._column(projection.this, sources, outer))]
         origins: list[ColumnRef] = []
-        for column in projection.find_all(exp.Column):
-            origins.extend(self._column(column, sources))
+        columns, nested = self._projection_parts(projection)
+        for column in columns:
+            origins.extend(self._column(column, sources, outer))
+        for subquery in nested:
+            # A scalar subquery's columns belong to its own FROM, not to the outer sources.
+            resolved = self.query(subquery, ctes, outer=sources)
+            for output in resolved.outputs:
+                origins.extend(output.origins)
         inner = projection.this if isinstance(projection, exp.Alias) else projection
         name = projection.alias if isinstance(projection, exp.Alias) else ""
         return [_Out(name, _unique(origins), _short(inner.sql(dialect=self.dialect or None)))]
 
-    def _column(self, column: exp.Column, sources: list[tuple[str | None, _Source]]) -> list[ColumnRef]:
+    def _projection_parts(self, projection: exp.Expression) -> tuple[list[exp.Column], list[exp.Expression]]:
+        """The columns of a projection in this query's scope, and the nested queries in it."""
+        columns: list[exp.Column] = []
+        nested: list[exp.Expression] = []
+        stack: list[exp.Expression] = [projection]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, exp.Column):
+                columns.append(node)
+                continue
+            if isinstance(node, exp.Subquery | exp.Select | exp.Union):
+                nested.append(node)
+                continue
+            stack.extend(node.iter_expressions())
+        columns.reverse()
+        nested.reverse()
+        return columns, nested
+
+    def _column(
+        self,
+        column: exp.Column,
+        sources: list[tuple[str | None, _Source]],
+        outer: Sequence[tuple[str | None, _Source]] = (),
+    ) -> list[ColumnRef]:
+        found = self._lookup(column, sources)
+        if found or not outer:
+            return found
+        # A correlated reference: the name the inner query does not provide comes from outside.
+        return self._lookup(column, outer)
+
+    def _lookup(self, column: exp.Column, sources: Sequence[tuple[str | None, _Source]]) -> list[ColumnRef]:
         if column.table:
             key = column.table.lower()
             for alias, source in sources:
@@ -373,18 +427,26 @@ def _parse(
         tree = sqlglot.parse_one(sql, read=_read(dialect))
     except SqlglotError as e:
         raise LineageError(f"cannot parse the SQL of {asset.label}: {str(e)[:200]}") from e
+    except RecursionError as e:
+        raise LineageError(f"the SQL of {asset.label} nests too deeply to parse") from e
     node = tree
     if isinstance(node, exp.Create):
         node = node.expression
     if node is None or not isinstance(node, exp.Select | exp.Union | exp.Subquery):
         raise LineageError(f"the SQL of {asset.label} is not a SELECT")
-    result = parser.query(node, {}, given=parser.columns)
+    try:
+        result = parser.query(node, {}, given=parser.columns)
+    except RecursionError as e:
+        raise LineageError(f"the SQL of {asset.label} nests too deeply to parse") from e
     edges: list[LineageEdge] = []
     seen: set[tuple[str, str, str, str, str, str]] = set()
     references: dict[tuple[str, str], AssetRef] = {}
     for out in result.outputs:
         for upstream in out.origins:
-            if upstream.namespace == asset.namespace and upstream.asset == asset.name:
+            if (
+                upstream.namespace.lower() == asset.namespace.lower()
+                and upstream.asset.lower() == asset.name.lower()
+            ):
                 continue  # the view itself, through a CTE or `{{ this }}`
             downstream = ColumnRef(namespace=asset.namespace, asset=asset.name, column=out.name)
             edge = LineageEdge(
@@ -424,13 +486,13 @@ def parse_view(
 
 # -- dbt model SQL -------------------------------------------------------------------------------
 
-_JINJA_COMMENT = re.compile(r"\{#.*?#\}", re.DOTALL)
-_JINJA_CONFIG = re.compile(r"\{\{\s*config\s*\(.*?\)\s*\}\}", re.DOTALL)
-_JINJA_BLOCK = re.compile(r"\{%.*?%\}", re.DOTALL)
-_JINJA_REF = re.compile(r"\{\{\s*ref\s*\((.*?)\)\s*\}\}", re.DOTALL)
-_JINJA_SOURCE = re.compile(r"\{\{\s*source\s*\((.*?)\)\s*\}\}", re.DOTALL)
-_JINJA_THIS = re.compile(r"\{\{\s*this\s*\}\}")
-_JINJA_ANY = re.compile(r"\{\{.*?\}\}", re.DOTALL)
+_JINJA_OPEN = re.compile(r"\{\{|\{%|\{#")
+_JINJA_CLOSER = {"{{": "}}", "{%": "%}", "{#": "#}"}
+_JINJA_THIS = re.compile(r"this\s*$")
+_JINJA_REF = re.compile(r"ref\s*\((.*)\)\s*$", re.DOTALL)
+_JINJA_SOURCE = re.compile(r"source\s*\((.*)\)\s*$", re.DOTALL)
+_JINJA_CONFIG = re.compile(r"config\s*\(.*\)\s*$", re.DOTALL)
+_JINJA_BRANCH = re.compile(r"(else|elif|for|endfor)\b")
 _STRING_LITERAL = re.compile(r"'([^']*)'|\"([^\"]*)\"")
 
 
@@ -443,6 +505,8 @@ def _literal_args(inner: str, call: str) -> list[str]:
 
     `ref(var('x'))` or any other expression is a LineageError: the string inside it is not a
     table name, and an edge guessed from it would be wrong."""
+    if not inner.strip():
+        return []
     args: list[str] = []
     for raw in inner.split(","):
         part = raw.strip()
@@ -453,42 +517,69 @@ def _literal_args(inner: str, call: str) -> list[str]:
     return args
 
 
+def _jinja_expression(inner: str, model: str, table: Callable[[str], str]) -> str:
+    """One `{{ … }}` expression as SQL; anything unknown is a LineageError."""
+    if _JINJA_THIS.match(inner):
+        return table(model)
+    ref = _JINJA_REF.match(inner)
+    if ref is not None:
+        args = _literal_args(ref.group(1), "ref")
+        if not args:
+            raise LineageError("ref() needs a model name")
+        return table(args[-1])  # ref('package', 'model')
+    source = _JINJA_SOURCE.match(inner)
+    if source is not None:
+        args = _literal_args(source.group(1), "source")
+        if len(args) < 2:
+            raise LineageError("source() needs a source name and a table")
+        return f"{_quoted(args[0])}.{_quoted(args[1])}"
+    if _JINJA_CONFIG.match(inner):
+        return ""
+    raise LineageError(f"unsupported Jinja expression: {_short(inner)[:60]}")
+
+
 def dbt_sql(sql: str, model: str, namespace: str = "") -> str:
     """A dbt model's SQL with its Jinja turned into SQL.
 
     `ref('m')` is `"m"` in the model's own namespace (a project's models share their schema),
     `source('s', 't')` is `"s"."t"`, `this` is the model, `config(...)`, comments and `{% … %}`
     control blocks are removed. Any other `{{ … }}` is a LineageError: guessing what it means
-    would guess an edge."""
+    would guess an edge. One left-to-right pass over the text: the cost is linear in the input,
+    and an opener that is never closed fails at once instead of rescanning to the end."""
 
     def table(target: str) -> str:
         if namespace and "." not in target:
             return f"{_quoted(namespace)}.{_quoted(target)}"
         return _quoted(target)
 
-    out = _JINJA_COMMENT.sub("", sql)
-    out = _JINJA_CONFIG.sub("", out)
-    out = _JINJA_BLOCK.sub("", out)
-
-    def ref(match: re.Match[str]) -> str:
-        args = _literal_args(match.group(1), "ref")
-        if not args:
-            raise LineageError("ref() needs a model name")
-        return table(args[-1])  # ref('package', 'model')
-
-    def source(match: re.Match[str]) -> str:
-        args = _literal_args(match.group(1), "source")
-        if len(args) < 2:
-            raise LineageError("source() needs a source name and a table")
-        return f"{_quoted(args[0])}.{_quoted(args[1])}"
-
-    out = _JINJA_REF.sub(ref, out)
-    out = _JINJA_SOURCE.sub(source, out)
-    out = _JINJA_THIS.sub(_quoted(model), out)
-    leftover = _JINJA_ANY.search(out)
-    if leftover is not None:
-        raise LineageError(f"unsupported Jinja expression: {_short(leftover.group(0))[:60]}")
-    return out
+    pieces: list[str] = []
+    pos = 0
+    while True:
+        opener = _JINJA_OPEN.search(sql, pos)
+        if opener is None:
+            pieces.append(sql[pos:])
+            break
+        pieces.append(sql[pos : opener.start()])
+        start = opener.group(0)
+        end = sql.find(_JINJA_CLOSER[start], opener.end())
+        if end < 0:
+            raise LineageError(f"unterminated Jinja {start} expression: {_short(sql[opener.start() :])[:60]}")
+        inner = sql[opener.end() : end].strip()
+        if inner.startswith("-"):  # whitespace control: `{{-` / `-}}`
+            inner = inner[1:].lstrip()
+        if inner.endswith("-"):
+            inner = inner[:-1].rstrip()
+        if start == "{#":
+            pass  # a comment
+        elif start == "{%":
+            if _JINJA_BRANCH.match(inner):
+                # Both branches of `if/else` or the body of `for` would stay in the SQL; a
+                # compiled-in guess at which one is taken is a wrong edge.
+                raise LineageError(f"unsupported Jinja block: {_short(inner)[:60]}")
+        else:
+            pieces.append(_jinja_expression(inner, model, table))
+        pos = end + len(_JINJA_CLOSER[start])
+    return "".join(pieces)
 
 
 def parse_dbt(
