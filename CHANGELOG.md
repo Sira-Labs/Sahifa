@@ -7,6 +7,12 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Duplicate tables are found whatever order their rows were loaded in** (spec 047). The row
+  sample behind `store.duplicate_tables` is a content-hash bucket: a table keeps the rows
+  whose row hash — taken by the engine itself (DuckDB `hash(…)`, Postgres
+  `hashtextextended(ROW(…)::text, 0)`) — is a multiple of a step taken from its row count,
+  at most 200 rows as before. Two tables holding the same rows in another physical order
+  read the same rows and score 100.0 %; the unordered `LIMIT` could miss them.
 - **Column lineage and a finding's root cause upstream** (spec 044). A scan reads the SQL of
   every view of the source and records, per view column, the upstream columns its value comes
   from (SQLGlot: aliases, expressions, joins, CTEs, subqueries, `UNION`; `*` expands to the
