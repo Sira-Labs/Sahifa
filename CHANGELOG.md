@@ -7,6 +7,17 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Column lineage and a finding's root cause upstream** (spec 044). A scan reads the SQL of
+  every view of the source and records, per view column, the upstream columns its value comes
+  from (SQLGlot: aliases, expressions, joins, CTEs, subqueries, `UNION`; `*` expands to the
+  columns the scan profiled). dbt model SQL (`POST /api/connections/{id}/lineage/dbt`, with
+  `ref`, `source` and `this`) and OpenLineage `columnLineage` events
+  (`POST …/lineage/openlineage`) add edges for models a source cannot show;
+  `GET /api/connections/{id}/lineage` lists them. `GET /api/findings/{id}/lineage` answers
+  which base-table columns a finding on a view comes from, as a path to each root, and names
+  any open finding on an upstream column — the probable root cause. Edges live per connection
+  (`lineage_edges`, migration 0020), are replaced by each scan for views and per model or
+  dataset for imports.
 - **A precision target for rule proposals** (spec 043). `make eval-proposals` judges a
   model's proposals on a fixed evaluation set, the synthetic shop in a clean and a faulty
   twin: a proposal Sahifa would store is correct when no clean row fails it. The target is a
