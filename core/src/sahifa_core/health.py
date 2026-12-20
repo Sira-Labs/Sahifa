@@ -1,0 +1,423 @@
+"""Store health items of a scan (spec 003, 036, 045): what they rest on and the step to take.
+
+The profile-based items of spec 003/036 come first, then the R3 items of spec 045: unused
+tables and missing indexes on Postgres, tables that hold the same rows on any source, and
+small files of an Iceberg partition. No item changes a score.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+
+from . import sap
+from .checks.base import pct
+from .connectors import Connector
+from .errors import SourceError
+from .models import AssetProfile, AssetRef, HealthItem, LogicalType, Role, label_of
+
+log = logging.getLogger("sahifa_core.health")
+
+#: A Postgres table's statistics must cover at least this many days before it can be called
+#: unused (spec 045; `ScanOptions.unused_days`).
+UNUSED_DAYS = 90
+#: Rows read from each table for the MinHash estimate of shared rows.
+DUPLICATE_ROWS = 200
+#: MinHash permutations; the estimate is the matching positions out of these.
+DUPLICATE_HASHES = 64
+#: Estimated share of shared rows from which two tables are reported.
+DUPLICATE_SHARE = 0.5
+#: A partition may hold this many data files before `store.small_files` reports it.
+SMALL_FILES_LIMIT = 4
+#: The partition label of an Iceberg table without a partition spec.
+WHOLE_TABLE = "(whole table)"
+
+_PRIME = (1 << 61) - 1
+
+
+def _permutations() -> list[tuple[int, int]]:
+    """Fixed (a, b) pairs for MinHash, derived from the hash function rather than a PRNG."""
+    out: list[tuple[int, int]] = []
+    for i in range(DUPLICATE_HASHES):
+        digest = hashlib.blake2b(f"sahifa.minhash.{i}".encode(), digest_size=16).digest()
+        a = int.from_bytes(digest[:8], "big") % (_PRIME - 1) + 1
+        b = int.from_bytes(digest[8:], "big") % _PRIME
+        out.append((a, b))
+    return out
+
+
+_PERMS = _permutations()
+
+
+@dataclass
+class StoreFacts:
+    """What a Postgres source's statistics said when the scan started (spec 045)."""
+
+    #: The time the statistics window starts: `pg_stat_database.stats_reset`, else the server's start.
+    window_start: datetime
+    #: True when the statistics were reset then; False when the window is the server's uptime.
+    reset: bool
+    #: Reads per (schema, table) when the scan started: `seq_scan + idx_scan`.
+    reads: dict[tuple[str, str], int] = field(default_factory=dict)
+
+
+def collect_facts(src: Connector) -> StoreFacts | None:
+    """Snapshot what the source's statistics say now, before the scan reads any table
+    (spec 045). None for a source without such statistics."""
+    if src.kind != "postgres":
+        return None
+    rows = src.query(
+        "SELECT (SELECT stats_reset FROM pg_stat_database WHERE datname = current_database()), "
+        "pg_postmaster_start_time()"
+    )
+    reset_at, started_at = rows[0] if rows else (None, None)
+    window_start = reset_at or started_at
+    if window_start is None:
+        return None
+    reads: dict[tuple[str, str], int] = {}
+    for schema, table, n in src.query(
+        "SELECT schemaname, relname, coalesce(seq_scan, 0) + coalesce(idx_scan, 0) FROM pg_stat_user_tables"
+    ):
+        reads[(str(schema), str(table))] = int(n or 0)
+    return StoreFacts(window_start=window_start, reset=reset_at is not None, reads=reads)
+
+
+def health_items(
+    profiles: list[AssetProfile],
+    src: Connector,
+    facts: StoreFacts | None = None,
+    now: datetime | None = None,
+    *,
+    unused_days: int = UNUSED_DAYS,
+) -> list[HealthItem]:
+    """Every store health item of one scan: the profile-based ones first, then the R3 items."""
+    items = _profile_items(profiles, src.kind)
+    if src.kind == "postgres":
+        items += _safe(_unused_tables, profiles, src, facts, now, unused_days)
+        items += _safe(_missing_indexes, profiles, src)
+    items += _safe(_duplicate_tables, profiles, src)
+    items += _safe(_small_files, profiles, src)
+    return items
+
+
+def _safe(fn: Callable[..., list[HealthItem]], *args: Any) -> list[HealthItem]:
+    """Run one detector; a source that refuses the query leaves that group out (spec 045)."""
+    try:
+        return fn(*args)
+    except SourceError as e:
+        log.warning("health.failed %s: %s", getattr(fn, "__name__", fn), e)
+        return []
+
+
+# -- the profile-based items (spec 003, 036) ----------------------------------------------------
+
+
+def _profile_items(profiles: list[AssetProfile], kind: str) -> list[HealthItem]:
+    items: list[HealthItem] = []
+    for p in profiles:
+        if p.error:
+            continue
+        if p.population == 0:
+            items.append(
+                HealthItem(
+                    type="store.empty_table",
+                    asset=p.ref.label,
+                    summary=f"{p.ref.label} has no rows.",
+                    evidence=f"A full count of {p.ref.label} returned 0 rows.",
+                    next_step="Drop the table, or find the load that stopped filling it.",
+                )
+            )
+        if kind == "postgres" and p.ref.kind == "table" and not p.primary_key:
+            items.append(
+                HealthItem(
+                    type="store.no_primary_key",
+                    asset=p.ref.label,
+                    summary=f"{p.ref.label} has no declared primary key.",
+                    evidence=f"The catalog declares no primary key on {p.ref.label}.",
+                    next_step=(
+                        "Declare a primary key on the columns that identify a row, "
+                        "or keep the table as staging."
+                    ),
+                )
+            )
+        for c in p.columns:
+            if (
+                c.logical_type == LogicalType.TEXT
+                and c.non_null > 0
+                and c.numeric_like == c.non_null
+                and not c.leading_zero_numbers
+                and c.role not in (Role.KEY, Role.FOREIGN_KEY)
+            ):
+                items.append(
+                    HealthItem(
+                        type="store.numbers_as_text",
+                        asset=p.ref.label,
+                        column=c.name,
+                        summary=f"{p.ref.label}.{c.name} stores numbers as text "
+                        f"({pct(c.non_null, c.non_null)} of values are numeric).",
+                        evidence=f"{c.non_null:,} of {c.non_null:,} non-null values are numbers "
+                        f"without a leading zero.",
+                        next_step="Store the column as a number (ALTER TABLE … ALTER COLUMN … "
+                        "TYPE numeric), and keep text only where leading zeros matter.",
+                    )
+                )
+        if sap.looks_like_sap(p):
+            for c in p.columns:
+                if c.name.upper() not in sap.SAP_DELETION_FLAGS or p.sample_rows == 0:
+                    continue
+                flagged = sum(v.count for v in c.top if v.value is not None and v.value.strip() != "")
+                if c.top_truncated:
+                    # any non-blank value is a flag: what is not blank counts (profile counts blanks).
+                    flagged = max(flagged, c.non_null - (c.blanks or 0))
+                if flagged:
+                    if p.sampled:
+                        text = (
+                            f"{p.ref.label}.{c.name} has {flagged:,} of {c.rows:,} sampled rows "
+                            f"flagged for deletion ({pct(flagged, c.rows)} of the sample)."
+                        )
+                    else:
+                        text = (
+                            f"{p.ref.label}.{c.name} has {flagged:,} of {c.rows:,} rows flagged "
+                            f"for deletion ({pct(flagged, c.rows)})."
+                        )
+                    items.append(
+                        HealthItem(
+                            type="sap.deletion_flag_share",
+                            asset=p.ref.label,
+                            column=c.name,
+                            summary=text,
+                            evidence=text,
+                            next_step="Archive or delete the flagged rows, and stop the load "
+                            "marking rows for deletion.",
+                        )
+                    )
+    return items
+
+
+# -- store.unused_table (Postgres, spec 045) ---------------------------------------------------
+
+
+def _unused_tables(
+    profiles: list[AssetProfile],
+    src: Connector,
+    facts: StoreFacts | None,
+    now: datetime | None,
+    unused_days: int,
+) -> list[HealthItem]:
+    if facts is None or now is None:
+        return []
+    days = (now - facts.window_start).days
+    if days < max(unused_days, 0):
+        return []
+    since = f"the statistics were reset on {facts.window_start.date().isoformat()}"
+    if not facts.reset:
+        since = f"the server started on {facts.window_start.date().isoformat()}"
+    out: list[HealthItem] = []
+    for p in profiles:
+        if p.error or p.ref.kind != "table":
+            continue
+        reads = facts.reads.get((p.ref.namespace, p.ref.name))
+        if reads is None or reads > 0:
+            continue
+        out.append(
+            HealthItem(
+                type="store.unused_table",
+                asset=p.ref.label,
+                summary=f"{p.ref.label} had no reads in the {days:,} days of the server's statistics.",
+                evidence=f"No reads (seq_scan 0, idx_scan 0) in the {days:,} days of statistics "
+                f"since {since}.",
+                next_step="Confirm no scheduled query reads it, then drop the table or move it to "
+                "an archive.",
+            )
+        )
+    return _sorted(out)
+
+
+# -- store.missing_index (Postgres, spec 045) --------------------------------------------------
+
+FOREIGN_KEYS_SQL = """
+SELECT n.nspname, c.relname, con.conname,
+       (SELECT array_agg(a.attname ORDER BY k.ord)
+          FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
+          JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum),
+       fn.nspname, fc.relname
+FROM pg_constraint con
+JOIN pg_class c ON c.oid = con.conrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_class fc ON fc.oid = con.confrelid
+JOIN pg_namespace fn ON fn.oid = fc.relnamespace
+WHERE con.contype = 'f'
+  AND n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+ORDER BY 1, 2, 3
+"""
+
+INDEXES_SQL = """
+SELECT n.nspname, c.relname,
+       (SELECT array_agg(COALESCE(a.attname, '(expression)') ORDER BY k.ord)
+          FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+          LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum AND k.attnum > 0
+         WHERE k.ord <= i.indnkeyatts)
+FROM pg_index i
+JOIN pg_class c ON c.oid = i.indrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE i.indisvalid AND i.indpred IS NULL
+  AND n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+ORDER BY 1, 2
+"""
+
+
+def _missing_indexes(profiles: list[AssetProfile], src: Connector) -> list[HealthItem]:
+    known = {p.ref.label for p in profiles if not p.error and p.ref.kind == "table"}
+    if not known:
+        return []
+    indexes: dict[tuple[str, str], list[list[str]]] = {}
+    for schema, table, cols in src.query(INDEXES_SQL):
+        if cols:
+            indexes.setdefault((str(schema), str(table)), []).append([str(c) for c in cols])
+    out: list[HealthItem] = []
+    for schema, table, conname, cols, ref_schema, ref_table in src.query(FOREIGN_KEYS_SQL):
+        schema, table, conname = str(schema), str(table), str(conname)
+        ref = AssetRef(namespace=schema, name=table, kind="table")
+        if ref.label not in known:
+            continue
+        fk_cols = [str(c) for c in (cols or [])]
+        if not fk_cols or _covered(indexes.get((schema, table), []), fk_cols):
+            continue
+        columns = ", ".join(fk_cols)
+        target = src.dialect.table(ref)
+        out.append(
+            HealthItem(
+                type="store.missing_index",
+                asset=ref.label,
+                summary=f"{ref.label} has a foreign key without an index: {conname} ({columns}).",
+                evidence=f"Foreign key {conname} on ({columns}) references "
+                f"{label_of(str(ref_schema or ''), str(ref_table or ''))}: no index on {ref.label} "
+                f"starts with these columns.",
+                next_step=f"CREATE INDEX ON {target} ({', '.join(src.dialect.ident(c) for c in fk_cols)});",
+            )
+        )
+    return _sorted(out)
+
+
+def _covered(indexes: list[list[str]], fk_cols: list[str]) -> bool:
+    """Whether one index's leading columns are the foreign key's columns (in any order)."""
+    wanted = sorted(fk_cols)
+    return any(len(cols) >= len(wanted) and sorted(cols[: len(wanted)]) == wanted for cols in indexes)
+
+
+# -- store.duplicate_tables (any source, spec 045) ----------------------------------------------
+
+
+def _signature(p: AssetProfile) -> tuple[tuple[str, str], ...]:
+    return tuple(sorted((c.name, str(c.logical_type)) for c in p.columns))
+
+
+def _duplicate_tables(profiles: list[AssetProfile], src: Connector) -> list[HealthItem]:
+    tables = sorted(
+        (p for p in profiles if not p.error and p.ref.kind == "table" and p.population > 0 and p.columns),
+        key=lambda p: p.ref.label,
+    )
+    sigs: dict[str, list[int]] = {}
+    out: list[HealthItem] = []
+    for i, a in enumerate(tables):
+        for b in tables[i + 1 :]:
+            if _signature(a) != _signature(b):
+                continue
+            sig_a = sigs.setdefault(a.ref.label, _minhash(src, a))
+            sig_b = sigs.setdefault(b.ref.label, _minhash(src, b))
+            if not sig_a or not sig_b:
+                continue
+            matches = sum(1 for x, y in zip(sig_a, sig_b, strict=True) if x == y)
+            share = matches / DUPLICATE_HASHES
+            if share < DUPLICATE_SHARE:
+                continue
+            a_label, b_label = a.ref.label, b.ref.label
+            out.append(
+                HealthItem(
+                    type="store.duplicate_tables",
+                    asset=a_label,
+                    summary=f"{a_label} and {b_label} overlap: an estimated "
+                    f"{pct(matches, DUPLICATE_HASHES)} of their rows are shared.",
+                    evidence=f"MinHash over {min(a.sample_rows, DUPLICATE_ROWS):,} rows read from "
+                    f"{a_label} and {min(b.sample_rows, DUPLICATE_ROWS):,} from {b_label}: "
+                    f"{matches} of {DUPLICATE_HASHES} signature positions agree.",
+                    next_step=f"Keep one of {a_label} and {b_label} — drop the other, or tell them "
+                    f"apart by what loads them.",
+                )
+            )
+    return _sorted(out)
+
+
+def _minhash(src: Connector, p: AssetProfile) -> list[int]:
+    """The MinHash signature of up to `DUPLICATE_ROWS` rows of one table (spec 045)."""
+    cols = ", ".join(src.dialect.ident(c.name) for c in sorted(p.columns, key=lambda c: c.name))
+    rows = src.query(f"SELECT {cols} FROM {src.full_ref(p.ref)} LIMIT {DUPLICATE_ROWS}")
+    sig: list[int] | None = None
+    for row in rows:
+        digest = hashlib.blake2b(repr(tuple(row)).encode("utf-8", "surrogatepass"), digest_size=8).digest()
+        h = int.from_bytes(digest, "big")
+        values = [(a * h + b) % _PRIME for a, b in _PERMS]
+        sig = values if sig is None else [min(x, y) for x, y in zip(sig, values, strict=True)]
+    return sig or []
+
+
+# -- store.small_files (Iceberg, spec 045) ------------------------------------------------------
+
+
+def _small_files(profiles: list[AssetProfile], src: Connector) -> list[HealthItem]:
+    get_file = getattr(src, "iceberg_metadata_file", None)
+    if get_file is None:
+        return []
+    out: list[HealthItem] = []
+    for p in sorted(profiles, key=lambda x: x.ref.label):
+        if p.error:
+            continue
+        metadata = get_file(p.ref)
+        if metadata is None:
+            continue
+        literal = src.dialect.literal(metadata)
+        rows = src.query(f"SELECT file_path, content, record_count FROM iceberg_metadata({literal})")
+        parts = _partitions(rows)
+        for partition, (files, records) in sorted(parts.items()):
+            if files <= SMALL_FILES_LIMIT:
+                continue
+            where = f"in partition {partition}" if partition != WHOLE_TABLE else "in the whole table"
+            out.append(
+                HealthItem(
+                    type="store.small_files",
+                    asset=p.ref.label,
+                    summary=f"Iceberg table {p.ref.label} has {files} data files {where}.",
+                    evidence=f"{files} data files {where} of the newest version, "
+                    f"{records:,} records in them.",
+                    next_step="Compact the partition into at most four files, and have the writer "
+                    "produce fewer, larger files.",
+                )
+            )
+    return _sorted(out)
+
+
+def _partitions(rows: list[tuple[Any, ...]]) -> dict[str, tuple[int, int]]:
+    """Data files and records per partition: the path between `/data/` and the file's name."""
+    out: dict[str, tuple[int, int]] = {}
+    for path, content, records in rows:
+        if str(content or "").upper() != "DATA":
+            continue
+        partition = _partition_of(str(path))
+        files, have = out.get(partition, (0, 0))
+        out[partition] = (files + 1, have + int(records or 0))
+    return out
+
+
+def _partition_of(path: str) -> str:
+    # The last `/data/` is the table's own: a location like `/opt/data/...` is not its data folder.
+    rest = path.rsplit("/data/", 1)[1] if "/data/" in path else path
+    folder = rest.rsplit("/", 1)[0] if "/" in rest else ""
+    return folder or WHOLE_TABLE
+
+
+def _sorted(items: list[HealthItem]) -> list[HealthItem]:
+    return sorted(items, key=lambda h: (h.asset, h.column or "", h.type))

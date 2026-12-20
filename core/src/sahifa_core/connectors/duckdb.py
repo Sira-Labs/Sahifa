@@ -148,6 +148,8 @@ class DuckDBConnector(Connector):
         self._remote = list(remote or [])
         self._used: set[str] = set()  # folded as DuckDB compares names, see `_fold`
         self._scopes: list[tuple[str, S3Access]] = []
+        # The metadata file each Iceberg view is read at (spec 045, `store.small_files`).
+        self._iceberg: dict[str, str] = {}
         if files:
             self._register_files(files, names or {})
         for number, source in enumerate(self._remote):
@@ -246,8 +248,10 @@ class DuckDBConnector(Connector):
             self._reach(source, source.access, number)
         if source.iceberg:
             self._extension("iceberg")
-            scan = f"iceberg_scan({self.dialect.literal(self._metadata_file(source.location))})"
-            self._view(table_name(source.location), scan, "table", source.location)
+            name = table_name(source.location)
+            metadata = self._metadata_file(source.location)
+            self._view(name, f"iceberg_scan({self.dialect.literal(metadata)})", "table", source.location)
+            self._iceberg[name] = metadata
             return
         for location in self._objects(source.location):
             leaf = location.rsplit("/", 1)[-1]
@@ -274,6 +278,9 @@ class DuckDBConnector(Connector):
                 f"metadata file: iceberg:<table>/metadata/<file>.metadata.json"
             )
         return newest
+
+    def iceberg_metadata_file(self, ref: AssetRef) -> str | None:
+        return self._iceberg.get(ref.name)
 
     def _objects(self, location: str) -> list[str]:
         """The objects a location names: itself, a glob's matches, or what lies directly under
