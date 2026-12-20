@@ -1,0 +1,68 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sahifa.fullname" . }}-api
+  labels:
+    {{- include "sahifa.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  replicas: {{ .Values.api.replicas }}
+  selector:
+    matchLabels:
+      {{- include "sahifa.selectorLabels" (dict "root" . "component" "api") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "sahifa.labels" . | nindent 8 }}
+        app.kubernetes.io/component: api
+    spec:
+      # The images run as uid 10001; fsGroup lets that user write the mounted volumes.
+      securityContext:
+        fsGroup: 10001
+      containers:
+        - name: api
+          image: {{ include "sahifa.apiImage" . }}
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: {{ include "sahifa.fullname" . }}-config
+            - secretRef:
+                name: {{ include "sahifa.secretName" . }}
+          env:
+            - name: SAHIFA_ENV
+              value: prod
+            - name: SAHIFA_DATA_DIR
+              value: /data
+            - name: SAHIFA_SCAN_EXECUTION
+              value: {{ if .Values.worker.enabled }}queue{{ else }}inline{{ end }}
+            {{- with (include "sahifa.databaseEnv" .) }}
+            {{- . | nindent 12 }}
+            {{- end }}
+          # The entrypoint migrates the schema before uvicorn answers, so liveness starts
+          # only after its own startup window.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 20
+            failureThreshold: 3
+          volumeMounts:
+            {{- include "sahifa.uploadsMount" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
+      volumes:
+        {{- include "sahifa.uploadsVolume" . | nindent 8 }}

@@ -1,0 +1,60 @@
+# Values of the Sahifa chart (draft, spec 048).
+#
+# The chart creates no Secret: name an existing Secret that holds the environment of
+# deploy/.env.example (SAHIFA_PUBLIC_URL, SAHIFA_SESSION_SECRET, the OIDC settings,
+# SAHIFA_CONN_<NAME> sources, ...) and, with postgres.enabled, the key POSTGRES_PASSWORD.
+# Without the bundled database the Secret must also hold SAHIFA_DATABASE_URL.
+
+# Required: name of the Secret with the environment (helm template fails without it).
+existingSecret: ""
+
+api:
+  repository: ghcr.io/sira-labs/sahifa-api
+  # Required: a tag, or a digest (sha256:...) as in the compose bundle (a digest wins over the
+  # tag); helm template fails without one. There is no appVersion default: the chart passes
+  # the database password as SAHIFA_DATABASE_PASSWORD, which published images up to v0.1.0 do
+  # not read (spec 048) — name a release that does.
+  tag: ""
+  digest: ""
+  replicas: 1
+  resources: {}
+
+web:
+  repository: ghcr.io/sira-labs/sahifa-web
+  # Required: tag or digest of the same release as the api image.
+  tag: ""
+  digest: ""
+  replicas: 1
+  # The domain Caddy serves with automatic TLS (needs a reachable host; the web Service
+  # publishes 80 and 443); empty behind an Ingress that ends TLS itself.
+  domain: ""
+  resources: {}
+
+worker:
+  # Without the worker the api runs scans inline, in a thread of its own process (ADR-0009).
+  enabled: true
+  replicas: 1
+  resources: {}
+
+uploads:
+  # /data/uploads: the api writes an upload there and the worker reads it. The two are
+  # separate pods, so without a shared claim the worker cannot see an uploaded file. Name a
+  # PersistentVolumeClaim (ReadWriteMany to reach pods on several nodes; ReadWriteOnce works
+  # while both pods run on one node) — or leave empty for an emptyDir of sizeLimit, private
+  # per pod.
+  existingClaim: ""
+  sizeLimit: 10Gi
+
+postgres:
+  enabled: true
+  # The same image as deploy/compose.yaml (a test keeps the two equal).
+  image: postgres:17
+  storage: 20Gi
+  storageClassName: ""
+  resources: {}
+
+ingress:
+  enabled: false
+  className: ""
+  host: sahifa.example.com
+  tlsSecret: ""

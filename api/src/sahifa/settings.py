@@ -15,8 +15,9 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import parse_qsl, urlsplit
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy.engine import make_url
 
 PLACEHOLDER_PASSWORDS = frozenset(
     {"sahifa", "changeme", "change-me", "password", "postgres", "secret", "example", "admin", "test"}
@@ -38,6 +39,10 @@ class Settings(BaseSettings):
     role: Literal["api", "worker"] = "api"
     database_url: str = "postgresql+psycopg://sahifa:sahifa@localhost:5432/sahifa"
     migration_database_url: str | None = None
+    # Spec 048 (Helm chart): when set, replaces the password of `database_url` and is
+    # percent-encoded into the URL by SQLAlchemy's URL builder, so a Secret value with `@`
+    # or `/` still parses (Kubernetes would expand `$(VAR)` verbatim).
+    database_password: SecretStr | None = None
     data_dir: Path = Path("./data")
     public_url: str | None = None
     access_gate: str | None = None
@@ -106,6 +111,7 @@ class Settings(BaseSettings):
     session_absolute: timedelta = timedelta(days=30)
 
     @field_validator(
+        "database_password",
         "auth_mode",
         "oidc_issuer",
         "oidc_client_secret",
@@ -168,6 +174,18 @@ class Settings(BaseSettings):
             raise ValueError(f"sign_in_methods must name some of {', '.join(SIGN_IN_METHODS)}; got {value!r}")
         return ",".join(dict.fromkeys(methods))
 
+    @model_validator(mode="after")
+    def _database_password_override(self) -> Settings:
+        """Put `SAHIFA_DATABASE_PASSWORD` into `database_url`, percent-encoded (spec 048).
+
+        A Helm Secret value can hold any character; the chart cannot encode it at render time
+        (Kubernetes expands `$(VAR)` verbatim), so the URL is assembled here where SQLAlchemy
+        quotes the password. `migration_url` falls back to `database_url` and carries it too.
+        """
+        if self.database_password is not None:
+            self.database_url = _with_password(self.database_url, self.database_password.get_secret_value())
+        return self
+
     @property
     def resolved_auth_mode(self) -> AuthMode:
         """The auth mode in force: the setting; unset, `oidc` in prod (or `proxy` when the
@@ -227,6 +245,11 @@ class Settings(BaseSettings):
 def connection_env() -> dict[str, str]:
     """Every `SAHIFA_CONN_<NAME>` variable, keyed by the variable name, empty ones skipped."""
     return {k: v for k, v in os.environ.items() if k.startswith(CONNECTION_PREFIX) and v.strip()}
+
+
+def _with_password(url: str, password: str) -> str:
+    """The URL with `password` as its password; SQLAlchemy percent-encodes it when rendering."""
+    return make_url(url).set(password=password).render_as_string(hide_password=False)
 
 
 def _placeholder_password(url: str) -> bool:

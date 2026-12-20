@@ -7,6 +7,17 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **A Helm chart draft for Kubernetes** (spec 048). `deploy/helm/sahifa` renders the api, the
+  worker (off with `worker.enabled=false`, the api then scans inline), the Caddy web edge,
+  optionally PostgreSQL 17 (the image of `deploy/compose.yaml`) and an Ingress, from the same
+  images as the compose bundle. The chart creates no Secret: `existingSecret` names one that
+  holds the environment of `deploy/.env.example`, and with the bundled database the key
+  `POSTGRES_PASSWORD`; the containers get `SAHIFA_DATABASE_PASSWORD` from it and the new
+  setting percent-encodes the value into `SAHIFA_DATABASE_URL` (a password with `@` or `/`
+  works). `api.tag`/`web.tag` (or a digest) are required — there is no `appVersion` default.
+  Uploads mount `/data/uploads` from a claim (`uploads.existingClaim`, ReadWriteMany for
+  workers on several nodes) or an `emptyDir` of `sizeLimit`. Linted and rendered by the tests;
+  not installed on a cluster yet. Uploads on S3 and the multi-node story follow.
 - **Duplicate tables are found whatever order their rows were loaded in** (spec 047). The row
   sample behind `store.duplicate_tables` is the 200 rows with the lowest row hash — taken by
   the engine itself (DuckDB `hash(…)`, Postgres `hashtextextended(ROW(…)::text, 0)`), ordered
