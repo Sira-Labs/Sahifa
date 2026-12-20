@@ -889,8 +889,26 @@ databases and files, and get in by invitation link; staging serves demos.
         stands for every column of that view.
       - No web view: the routes are the surface until a console story.
       - Tests: `core/tests/test_lineage.py`, `test_scan.py` (a `.duckdb` view, a view the parser
-        rejects), `test_postgres.py` (`pg_get_viewdef` against a live schema), `api/tests/test_lineage.py`,
-        and the route in `api/tests/test_matrix.py`.
+        rejects, a view without a definition), `test_postgres.py` (`pg_get_viewdef` against a
+        live schema, relations are schema-qualified), `api/tests/test_lineage.py`, and the route
+        in `api/tests/test_matrix.py`.
+      - Review of #105 (CodeRabbit): `pg_get_viewdef` is deparsed under
+        `SET LOCAL search_path = pg_catalog`, so relations come back schema-qualified (a view in
+        `analytics` reading `public.orders` is not `analytics.orders`); a `ref`/`source` argument
+        that is not a string literal (`ref(var('x'))`) is an error; a qualified projection
+        matches the visible alias (`FROM backup orders`); CTE and subquery alias column lists
+        rename outputs by position; a `UNION` keeps each branch's expression per edge and an
+        unknown-width branch applies to every column; `WITH RECURSIVE r` gets an empty binding of
+        itself while it is defined, so a CTE named like the table it reads keeps the edge; an
+        explicit DuckDB `main.x` is the empty namespace and an unknown unqualified table falls
+        back to `""`; `SELECT *` over an unknown table gives one `*` upstream per known view
+        column; `{"outputs": null}` is 422; an OpenLineage facet with no fields clears the
+        dataset's edges (`openlineage_datasets`); imports hold the connection's row locked
+        `FOR UPDATE` from the role check to commit (against a concurrent move and concurrent
+        imports); finding lineage reads every edge of the connection, not the listing's 20,000;
+        a root is a column with no edge leaving it, independent of edge order; a scanned view
+        without a definition is an error entry. Not changed: identifiers that differ only by
+        case (quoted `"Code"` and `"code"`) fold together — out of scope in spec 044.
 
 ## Maintenance (nightly runs)
 
