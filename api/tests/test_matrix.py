@@ -558,6 +558,59 @@ OPS: tuple[Op, ...] = (
         200,
         lambda w: (f"/api/findings/{w.fresh()['finding']}/acknowledge", {"json": {"version": 1}}),
     ),
+    # Column lineage (spec 044): reading is for members, importing for editors.
+    Op(
+        "GET",
+        "/api/connections/{connection_id}/lineage",
+        "viewer",
+        "object",
+        200,
+        lambda w: (f"/api/connections/{w.tree['connection']}/lineage", {}),
+    ),
+    Op(
+        "POST",
+        "/api/connections/{connection_id}/lineage/dbt",
+        "editor",
+        "object",
+        200,
+        lambda w: (
+            f"/api/connections/{w.fresh()['connection']}/lineage/dbt",
+            {"json": {"namespace": "mart", "models": [{"name": "m", "sql": "select a from t"}]}},
+        ),
+    ),
+    Op(
+        "POST",
+        "/api/connections/{connection_id}/lineage/openlineage",
+        "editor",
+        "object",
+        200,
+        lambda w: (
+            f"/api/connections/{w.fresh()['connection']}/lineage/openlineage",
+            {
+                "json": {
+                    "eventType": "COMPLETE",
+                    "outputs": [
+                        {
+                            "name": "db.public.v",
+                            "facets": {
+                                "columnLineage": {
+                                    "fields": {"c": {"inputFields": [{"name": "db.public.t", "field": "c"}]}}
+                                }
+                            },
+                        }
+                    ],
+                }
+            },
+        ),
+    ),
+    Op(
+        "GET",
+        "/api/findings/{finding_id}/lineage",
+        "viewer",
+        "object",
+        200,
+        lambda w: (f"/api/findings/{w.tree['finding']}/lineage", {}),
+    ),
     # Workspaces, members and people
     Op(
         "GET",

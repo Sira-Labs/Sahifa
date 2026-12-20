@@ -694,3 +694,78 @@ class ApiTokenCreated(ApiTokenOut):
     """The answer to creating one: the only time the token is shown."""
 
     token: str
+
+
+class LineageColumnOut(BaseModel):
+    """One end of a lineage edge: the asset's namespace and name, and the column (spec 044)."""
+
+    namespace: str
+    asset: str
+    column: str
+    label: str
+
+
+class LineageEdgeOut(InWorkspace):
+    source: str
+    upstream: LineageColumnOut
+    downstream: LineageColumnOut
+    expression: str | None = None
+    scan_id: uuid.UUID | None = None
+
+
+class LineageOut(InWorkspace):
+    """`GET /api/connections/{id}/lineage`: the connection's stored edges, downstream first."""
+
+    connection_id: uuid.UUID
+    edges: list[LineageEdgeOut]
+
+
+class DbtModelIn(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    sql: str = Field(min_length=1, max_length=200_000)
+
+
+class DbtLineageIn(BaseModel):
+    """`POST …/lineage/dbt`: dbt models as written, with their Jinja."""
+
+    namespace: str = Field(default="", max_length=200)
+    dialect: Literal["postgres", "duckdb"] = "postgres"
+    models: list[DbtModelIn] = Field(min_length=1, max_length=200)
+
+
+class LineageModelOut(BaseModel):
+    """One model of an import: its edges, or why its SQL could not be read."""
+
+    model: str
+    edges: int
+    error: str | None = None
+
+
+class LineageIngestOut(InWorkspace):
+    edges: int
+    models: list[LineageModelOut] = Field(default_factory=list)
+
+
+class UpstreamColumnOut(BaseModel):
+    """An upstream column of a finding's column; `finding_id` names an open finding on it."""
+
+    namespace: str
+    asset: str
+    column: str
+    label: str
+    depth: int
+    root: bool
+    path: list[str]
+    finding_id: uuid.UUID | None = None
+    finding_severity: str | None = None
+
+
+class FindingLineageOut(InWorkspace):
+    """`GET /api/findings/{id}/lineage`: where a finding's columns come from (spec 044)."""
+
+    finding_id: uuid.UUID
+    connection_id: uuid.UUID
+    asset: str
+    columns: list[str]
+    upstream: list[UpstreamColumnOut] = Field(default_factory=list)
+    message: str | None = None

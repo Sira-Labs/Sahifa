@@ -75,6 +75,11 @@ describe("Report", () => {
     expect(within(rows[1]!).getByLabelText("95.1, 95 % interval 95.1 to 95.1").textContent).toBe("95.1 · 95.1–95.1");
     expect(within(rows[0]!).getByRole("link", { name: "orders" }).getAttribute("href")).toBe(`/scans/${SCAN_ID}/assets/orders`);
     expect(screen.getByText("amount holds numbers stored as text.")).toBeTruthy();
+    // Spec 045: the evidence and the next step sit under the summary.
+    expect(screen.getByText("8 of 8 non-null values are numbers without a leading zero.")).toBeTruthy();
+    expect(
+      screen.getByText("Next: Store the column as a number, and keep text only where leading zeros matter."),
+    ).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Proposed checks" }).parentElement!.textContent).toMatch(/2 baseline checks were proposed.*1 of them would report a problem/);
   });
 
@@ -235,5 +240,22 @@ describe("Report", () => {
     expect(await screen.findByLabelText("Table score: 95.1, 95 % interval 95.1 to 95.1")).toBeTruthy();
     expect(screen.getByText("95 % interval 95.1–95.1")).toBeTruthy();
     expect(screen.queryByText(/every row read · no sampling interval/)).toBeNull();
+  });
+
+  it("renders a store health item of an older report without evidence or next step", async () => {
+    const report = makeReport({
+      health: [
+        { type: "store.empty_table", asset: "returns", column: null, summary: "returns has no rows." },
+      ],
+    });
+    stubFetch((url) => {
+      if (url === SCAN_URL) return makeScan();
+      if (url === REPORT_URL) return report;
+      if (url.includes("/history?")) return { points: [] };
+      throw new Error(`unexpected ${url}`);
+    });
+    renderApp(`/scans/${SCAN_ID}`);
+    expect(await screen.findByText("returns has no rows.")).toBeTruthy();
+    expect(screen.queryByText(/^Next:/)).toBeNull();
   });
 });

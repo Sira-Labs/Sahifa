@@ -23,7 +23,7 @@ signing in.
 
 ## Interface
 
-### Table `api_tokens` (migration 0020, workspace-owned, forced row-level security)
+### Table `api_tokens` (migration 0021, workspace-owned, forced row-level security)
 
 | column | type | notes |
 |---|---|---|
@@ -147,7 +147,7 @@ needed (an `<img>` cannot send headers).
 
 ## Acceptance criteria
 
-- [x] Migration 0020 creates `api_tokens` under forced row-level security;
+- [x] Migration 0021 creates `api_tokens` under forced row-level security;
       `test_tokens.py::test_the_token_table_is_scoped_by_workspace` shows it fails closed and
       sees only its session's workspace (as `test_alerts.py` does for the alert tables), and
       `tenancy.make_tree` writes a token row for the role matrix.

@@ -148,6 +148,8 @@ class DuckDBConnector(Connector):
         self._remote = list(remote or [])
         self._used: set[str] = set()  # folded as DuckDB compares names, see `_fold`
         self._scopes: list[tuple[str, S3Access]] = []
+        # The metadata file each Iceberg view is read at (spec 045, `store.small_files`).
+        self._iceberg: dict[str, str] = {}
         if files:
             self._register_files(files, names or {})
         for number, source in enumerate(self._remote):
@@ -246,8 +248,10 @@ class DuckDBConnector(Connector):
             self._reach(source, source.access, number)
         if source.iceberg:
             self._extension("iceberg")
-            scan = f"iceberg_scan({self.dialect.literal(self._metadata_file(source.location))})"
-            self._view(table_name(source.location), scan, "table", source.location)
+            name = table_name(source.location)
+            metadata = self._metadata_file(source.location)
+            self._view(name, f"iceberg_scan({self.dialect.literal(metadata)})", "table", source.location)
+            self._iceberg[name] = metadata
             return
         for location in self._objects(source.location):
             leaf = location.rsplit("/", 1)[-1]
@@ -274,6 +278,9 @@ class DuckDBConnector(Connector):
                 f"metadata file: iceberg:<table>/metadata/<file>.metadata.json"
             )
         return newest
+
+    def iceberg_metadata_file(self, ref: AssetRef) -> str | None:
+        return self._iceberg.get(ref.name)
 
     def _objects(self, location: str) -> list[str]:
         """The objects a location names: itself, a glob's matches, or what lies directly under
@@ -327,6 +334,21 @@ class DuckDBConnector(Connector):
 
     def full_ref(self, ref: AssetRef) -> str:
         return self._from(ref)
+
+    def view_definition(self, ref: AssetRef) -> str | None:
+        """The view's SQL from `duckdb_views()`; a file's generated view is not a view of the source."""
+        if self._database is None or ref.kind != "view":
+            return None
+        schema = ref.namespace or "main"
+        try:
+            rows = self.query(
+                "SELECT sql FROM duckdb_views() WHERE NOT internal AND NOT temporary "
+                f"AND schema_name = {self.dialect.literal(schema)} "
+                f"AND view_name = {self.dialect.literal(ref.name)}"
+            )
+        except duckdb.Error as e:
+            raise SourceError(f"cannot read the definition of {ref.label}: {_clean(str(e))}") from e
+        return str(rows[0][0]) if rows and rows[0][0] else None
 
     def _from(self, ref: AssetRef) -> str:
         if ref.namespace:
