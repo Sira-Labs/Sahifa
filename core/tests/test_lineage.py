@@ -35,6 +35,13 @@ def edge_of(result: AssetLineage, downstream: str, upstream: str) -> LineageEdge
     return next(e for e in result.edges if e.downstream.label == downstream and e.upstream.label == upstream)
 
 
+def test_a_columns_label_quotes_a_dotted_column_name() -> None:
+    a, b = ColumnRef(asset="a", column="b.c"), ColumnRef(namespace="a", asset="b", column="c")
+    assert a.label == 'a."b.c"' and b.label == "a.b.c" and a.label != b.label
+    assert ColumnRef(namespace="public", asset="orders", column="id").label == "public.orders.id"
+    assert ColumnRef(asset="orders", column='say "hi"').label == 'orders."say ""hi"""'
+
+
 def test_projection_aliases_and_expressions() -> None:
     sql = """CREATE VIEW public.v_orders AS
         SELECT o.id AS order_id,

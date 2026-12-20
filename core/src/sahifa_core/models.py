@@ -384,7 +384,7 @@ class ColumnRef(BaseModel):
 
     @property
     def label(self) -> str:
-        return f"{label_of(self.namespace, self.asset)}.{self.column}"
+        return f"{label_of(self.namespace, self.asset)}.{_label_part(self.column)}"
 
     @property
     def key(self) -> tuple[str, str, str]:
