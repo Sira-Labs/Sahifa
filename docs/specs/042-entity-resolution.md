@@ -40,14 +40,26 @@ merge them or find the import that wrote them twice.
    ordered by distinct values descending and name, at most `MAX_COLUMNS` (5). A column that
    is constant is no identifier; the most distinct columns tell rows apart best (for the
    shop's customers: IBAN, phone, e-mail, name, city). Fewer than two columns: no check.
-2. **Rows read** (`NearDuplicates._rows`): one query per asset and scan reads up to
-   `MATCH_ROWS` (2,000) rows spread evenly over the sample — every `step`-th row, `step =
-   ceil(sample rows / MATCH_ROWS)` (all of them when the sample has at most 2,000) — numbered
-   by `row_number() OVER ()` as their id:
-   `SELECT sahifa_uid, <columns> FROM (SELECT row_number() OVER () AS sahifa_uid, <columns>
-   FROM <sample> AS s) AS t WHERE (sahifa_uid - 1) % <step> = 0 LIMIT 2000`. The generation and
-   the evaluation share that read (`Context.extra["near_duplicates"]`), so the check costs one
-   query. A table with more rows is linked on that spread of 2,000.
+2. **Rows read** (`NearDuplicates._read_sql`): one query per asset and scan reads up to
+   `MATCH_ROWS` (2,000) rows. When the sample has at most `MATCH_ROWS` rows, all of them;
+   above that a **consistent sample by the content of the compared columns**: every row
+   whose normalised record — the compared columns, lower case with runs of whitespace as one
+   space (`entity.normalise`), joined with `chr(31)` — hashes to one bucket of `step`,
+   `step = ceil(sample rows / (0.9 × MATCH_ROWS))`, the hash being
+   `md5(<record>)` taken as the first 15 hex digits (a 60-bit integer, the same value in
+   DuckDB and Postgres). Identical records have the same hash and are therefore read
+   together: a copy written right after its original (a doubled import) is never skipped,
+   which a stride over row numbers missed for every pair; the tenth of `MATCH_ROWS` left
+   free keeps the sampling noise under the `LIMIT`. The rows are numbered by
+   `row_number() OVER (ORDER BY <hash>, <columns>)` as their id (`sahifa_uid`, or a name no
+   source column has — the comparison is case-insensitive, as SQL identifiers are), so the
+   ids do not depend on the engine's scan order. The generation and the evaluation share
+   that read (`Context.extra["near_duplicates"]`, keyed by the columns in name order), so the
+   check costs one query and a contract listing the columns in another order reads the same
+   rows. A pair of records that differ in a compared value (a typo, another spelling) has
+   two hashes and is read independently on each side (probability 1/step²), so a share of
+   such near-duplicate pairs is underestimated by about `step`; identical records after
+   normalisation — the planted duplicates of the shop included — are estimated without bias.
 3. **Normalised values** (`entity.normalise`): lower case with runs of whitespace as one
    space; NULL stays NULL. The model compares the normalised values, so `"Anna  Schmidt"`
    meets `"Anna Schmidt"` and an e-mail in capitals its lowercase form.
@@ -78,9 +90,9 @@ merge them or find the import that wrote them twice.
    of m rows is one entity written m times. `failed` = every row of a cluster but the first
    (its smallest id): for the faulty shop's customers 10 of 1,010 rows. `evaluated` = rows
    read. A row-level check: the population for the 95 % interval is the table's own row count
-   (a read thinned to every `step`-th row still estimates the whole table; not the rows read
-   and not `n * population / sample_rows`), and tolerance is 0 (a rule): one probable duplicate
-   pair is a finding.
+   (the content sample of the read estimates the table's share; not the rows read and not
+   `n * population / sample_rows`), and tolerance is 0 (a rule): one probable duplicate
+   pair is a finding. The read query is kept in the finding's `sql` (`records_sql`).
 7. **Examples**: the strongest link of each of at most five clusters, strongest first, as the
    two rows' compared values and `(match weight w)`; the example's count is the cluster's
    number of rows. Because the compared columns of the shop include e-mail, IBAN and phone,
@@ -114,6 +126,12 @@ merge them or find the import that wrote them twice.
 - [x] The same rows give the same links and clusters twice.
 - [x] A near-duplicate check round-trips through an ODCS contract and imports to the same
       check.
+- [x] A table above `MATCH_ROWS` (2,200 customers) with 44 copies written right after their
+      originals gets its copies found — the content sample reads both rows of a copy or
+      neither — the ratio is estimated against the table's rows and the 95 % interval has
+      width; a contract listing the compared columns in another order reads the same rows.
+- [x] A source column called `sahifa_uid` or `SAHIFA_UID` keeps its own values (the alias is
+      renamed case-insensitively); a `records` finding carries its read query in `sql`.
 
 ## Test cases
 

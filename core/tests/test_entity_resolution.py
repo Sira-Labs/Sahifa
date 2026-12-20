@@ -244,6 +244,8 @@ def test_the_faulty_shop_reports_the_planted_duplicate_customers(shop_report: Sc
     assert result.examples and all(e.masked for e in result.examples)
     finding = next(f for f in shop_report.findings if f.check_id == result.spec.id)
     assert finding.check_type == CHECK and finding.failed == 10
+    # The finding carries the query that read the rows (spec 042).
+    assert finding.sql and "md5" in finding.sql, finding.sql
     assert BY_TYPE[CHECK].evaluation == "records" and BY_TYPE[CHECK].level == "asset"
 
 
@@ -251,38 +253,40 @@ def test_a_source_column_named_sahifa_uid_is_not_shadowed_by_the_row_number(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A source column called like the linkage's row-number alias keeps its own values: the
-    alias is renamed when a source column has that name (DeepSeek review of #103)."""
+    alias is renamed when a source column has that name (DeepSeek review of #103), in any
+    case — identifiers are case-insensitive (DeepSeek review, round 4)."""
     import duckdb
 
     from sahifa_core.checks import catalogue
 
-    db = tmp_path / "store.duckdb"
-    con = duckdb.connect(str(db))
-    con.execute(
-        "CREATE TABLE customers (sahifa_uid VARCHAR, name VARCHAR, email VARCHAR, "
-        "phone VARCHAR, city VARCHAR)"
-    )
-    for i in range(1, 41):
+    for header in ("sahifa_uid", "SAHIFA_UID"):
+        db = tmp_path / f"store-{header}.duckdb"
+        con = duckdb.connect(str(db))
         con.execute(
-            "INSERT INTO customers VALUES (?, ?, ?, ?, ?)",
-            [f"SH-{i:04d}", f"Person {i}", f"p{i}@example.org", f"+49 30 {1000000 + i}", "Berlin"],
+            f"CREATE TABLE customers ({header} VARCHAR, name VARCHAR, email VARCHAR, "
+            "phone VARCHAR, city VARCHAR)"
         )
-    con.close()
+        for i in range(1, 41):
+            con.execute(
+                "INSERT INTO customers VALUES (?, ?, ?, ?, ?)",
+                [f"SH-{i:04d}", f"Person {i}", f"p{i}@example.org", f"+49 30 {1000000 + i}", "Berlin"],
+            )
+        con.close()
 
-    captured: list[tuple[tuple[str, ...], list[tuple[Any, ...]]]] = []
+        captured: list[tuple[tuple[str, ...], list[tuple[Any, ...]]]] = []
 
-    def fake_resolve(columns: Any, rows: Any) -> entity.Resolution:
-        captured.append((tuple(columns), [tuple(r) for r in rows]))
-        return entity.Resolution(len(rows), tuple(columns), table=tuple(tuple(r) for r in rows))
+        def fake_resolve(columns: Any, rows: Any, sink: Any = captured) -> entity.Resolution:
+            sink.append((tuple(columns), [tuple(r) for r in rows]))
+            return entity.Resolution(len(rows), tuple(columns), table=tuple(tuple(r) for r in rows))
 
-    monkeypatch.setattr(catalogue.entity, "resolve", fake_resolve)
-    run_scan(str(db), ScanOptions(sample_rows=0, now=NOW))
-    assert len(captured) == 1
-    columns, rows = captured[0]
-    assert "sahifa_uid" in columns
-    index = columns.index("sahifa_uid") + 1  # rows are (uid, value of each column)
-    assert {row[index] for row in rows} == {f"SH-{i:04d}" for i in range(1, 41)}
-    assert [row[0] for row in rows] == list(range(1, 41))
+        monkeypatch.setattr(catalogue.entity, "resolve", fake_resolve)
+        run_scan(str(db), ScanOptions(sample_rows=0, now=NOW))
+        assert len(captured) == 1
+        columns, rows = captured[0]
+        assert header in columns
+        index = columns.index(header) + 1  # rows are (uid, value of each column)
+        assert {row[index] for row in rows} == {f"SH-{i:04d}" for i in range(1, 41)}
+        assert [row[0] for row in rows] == list(range(1, 41))
 
 
 def test_the_clean_shop_has_no_near_duplicate_check(clean_report: ScanReport) -> None:
@@ -290,30 +294,60 @@ def test_the_clean_shop_has_no_near_duplicate_check(clean_report: ScanReport) ->
     assert not [f for f in clean_report.findings if f.check_type == CHECK]
 
 
-def test_a_table_above_the_read_limit_is_counted_against_the_table(tmp_path: Any) -> None:
-    """2,020 customers: one every `step`-th row is read (step 2, 1,010 rows), but the ratio
-    still estimates the table, so `population` is the table's 2,020 rows and the 95 % interval
-    has width (ADR-0004) instead of collapsing to the rows read."""
+def test_a_table_above_the_read_limit_is_read_in_a_consistent_sample(tmp_path: Any) -> None:
+    """2,020 customers (above MATCH_ROWS): the read keeps the records of one hash bucket, so
+    identical copies are read together, and the ratio estimates the table's share with an
+    interval against the table's 2,020 rows (not the rows read)."""
     write_shop(tmp_path, rows=10_000, now=NOW)
     report = run_scan(str(tmp_path), ScanOptions(sample_rows=0, now=NOW))
     customers = next(a for a in report.assets if a.ref.label == "customers")
     assert (customers.population, customers.sampled) == (2020, False)
     result = near_duplicates(report)[0]
-    assert result.evaluated == 1010 and result.failed > 0
+    assert 0 < result.evaluated < 2020 and result.evaluated <= entity.MATCH_ROWS
+    assert result.failed > 0
     assert result.population == 2020
     assert result.low < result.ratio < result.high
-    assert result.summary.startswith(f"{result.failed:,} of the 1,010 rows compared in customers")
+    assert result.summary.startswith(
+        f"{result.failed:,} of the {result.evaluated:,} rows compared in customers"
+    )
+    assert result.sql and "md5" in result.sql
 
 
-def test_a_sampled_table_scales_the_population_the_read_stands_for(tmp_path: Any) -> None:
-    """A sample of 10,000 rows of a 10,100-row table thins the read to every fifth row; the
-    population is the table's rows, not `n * population / sample_rows` (which is too small by
-    the step)."""
+def test_a_sampled_table_reads_a_hash_bucket_of_the_records(tmp_path: Any) -> None:
+    """A sample of 10,000 rows of a 50,000-row table: the read is a hash bucket of the records
+    (step 6 at 10,000 sample rows), at most MATCH_ROWS rows, and the interval is against the
+    table's own rows."""
     write_shop(tmp_path, rows=50_000, now=NOW)
     report = run_scan(str(tmp_path), ScanOptions(sample_rows=10_000, now=NOW))
     customers = next(a for a in report.assets if a.ref.label == "customers")
     assert customers.sampled and customers.population > 2_000 and customers.sample_rows == 10_000
     result = near_duplicates(report)[0]
-    assert result.evaluated == 2_000 and result.failed > 0
+    assert 0 < result.evaluated <= entity.MATCH_ROWS
     assert result.population == customers.population
     assert result.low < result.ratio < result.high
+
+
+def test_adjacent_duplicate_rows_in_a_table_above_the_read_limit_are_found(tmp_path: Path) -> None:
+    """A doubled import writes each copy right after its original. 2,200 customers with 44
+    adjacent copies: the content sample reads both rows of a copy or neither, so the copies
+    are found — a stride over row numbers missed every one of them (DeepSeek review, #103)."""
+    import duckdb
+
+    db = tmp_path / "store.duckdb"
+    con = duckdb.connect(str(db))
+    con.execute("CREATE TABLE customers (name VARCHAR, email VARCHAR, phone VARCHAR, city VARCHAR)")
+    for i in range(2_200):
+        row = [f"Person {i}", f"p{i}@example.org", f"+49 30 {1000000 + i}", "Berlin"]
+        con.execute("INSERT INTO customers VALUES (?, ?, ?, ?)", row)
+        if i % 50 == 0:
+            con.execute("INSERT INTO customers VALUES (?, ?, ?, ?)", row)
+    con.close()
+    report = run_scan(str(db), ScanOptions(sample_rows=0, now=NOW))
+    customers = next(a for a in report.assets if a.ref.label == "customers")
+    assert customers.population == 2_244
+    results = near_duplicates(report)
+    assert results, "the adjacent copies of a table above the read limit are found"
+    result = results[0]
+    assert 0 < result.evaluated <= entity.MATCH_ROWS
+    assert result.failed > 0
+    assert result.population == customers.population

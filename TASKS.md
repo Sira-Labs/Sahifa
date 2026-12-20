@@ -942,6 +942,26 @@ databases and files, and get in by invitation link; staging serves demos.
         by about `step` (state the lower bound or scale `k`); `_resolution` keys its cache on
         the exact column tuple (a contract check with a subset refits the model); a `records`
         finding carries no SQL yet; no test yet for the `cannot_run` failure paths of spec §5.
+      - Third review round (DeepSeek, 1 blocking): the read of a table above `MATCH_ROWS` is
+        no longer a stride over row numbers — which skipped every adjacent copy (a doubled
+        import) and biased the ratio by `step` — but a consistent sample by the content of
+        the compared columns: the rows whose normalised record hashes (`md5`, 15 hex digits)
+        to one bucket of `step = ceil(sample rows / (0.9 × MATCH_ROWS))`, so identical
+        records are read together and the ratio estimates the table (population stays the
+        table's row count). Row ids come from `row_number() OVER (ORDER BY <hash>, <columns>)`
+        (deterministic: the engine's scan order no longer decides which rows are read); the
+        hash and column names compare case-insensitively (`entity.header_names`), so a
+        `SAHIFA_UID` column keeps its values; a `records` finding carries its read query in
+        `sql` (`NearDuplicates._read_sql`, `Check.records_sql`); `_resolution` keys its cache
+        by the sorted column names, so a contract listing the columns in another order shares
+        the read; the EM fallback logs at `WARNING`. Tests:
+        `test_adjacent_duplicate_rows_in_a_table_above_the_read_limit_are_found` (2,200
+        customers, 44 adjacent copies), `test_a_table_above_the_read_limit_is_read_in_a_consistent_sample`,
+        `test_a_sampled_table_reads_a_hash_bucket_of_the_records`, the `SAHIFA_UID` case and
+        the `sql` assertion on the shop's finding. Open: a share of pairs that differ in a
+        compared value is underestimated by about `step` (documented in spec 042 behaviour 2
+        and the catalogue); the `cannot_run` tests of spec §5 and a test for the column-order
+        cache key are still missing.
 
 ## Sprint 11 — lineage root cause, store health (R3)
 

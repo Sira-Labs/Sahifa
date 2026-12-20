@@ -158,25 +158,27 @@ def resolve(columns: Sequence[str], rows: Sequence[Sequence[Any]]) -> Resolution
     return Resolution(len(table), cols, tuple(links), tuple(clusters), table)
 
 
-def _header_names(cols: Sequence[str]) -> tuple[str, list[str], list[str]]:
+def header_names(cols: Sequence[str]) -> tuple[str, list[str], list[str]]:
     """The linkage's own column names — a source column can have any name, and none of them
-    may meet "sahifa_uid" or the blocking keys."""
-    taken = set(cols)
+    may meet "sahifa_uid" or the blocking keys. Identifiers are case-insensitive, so the
+    names are compared without case: a column `Sahifa_Uid` meets `sahifa_uid`."""
+    taken = {c.lower() for c in cols}
     uid = _UID
-    while uid in taken:
+    while uid.lower() in taken:
         uid += "_"
+    taken.add(uid.lower())
     names, blocks = [], []
     for i in range(len(cols)):
         name = _COLUMN.format(i)
-        while name in taken or name == uid:
+        while name.lower() in taken or name.lower() == uid.lower():
             name += "_"
         names.append(name)
-        taken.add(name)
+        taken.add(name.lower())
         block = _BLOCK.format(i)
-        while block in taken:
+        while block.lower() in taken:
             block += "_"
         blocks.append(block)
-        taken.add(block)
+        taken.add(block.lower())
     return uid, names, blocks
 
 
@@ -191,7 +193,7 @@ def _predict(
     from splink import DuckDBAPI, Linker, SettingsCreator, block_on
     from splink.comparison_library import JaroWinklerAtThresholds
 
-    uid, names, blocks = _header_names(cols)
+    uid, names, blocks = header_names(cols)
     data: dict[str, list[Any]] = {uid: [int(r[0]) for r in table]}
     for col, name in zip(cols, names, strict=True):
         data[name] = list(normalised[col])
@@ -240,6 +242,10 @@ def _predict(
         linker = candidate
         break
     if linker is None:
+        log.warning(
+            "near_duplicates.em_fallback %s: every EM pass failed, default m kept",
+            ";".join(blocking_names),
+        )
         linker = fitted()
     predicted = linker.inference.predict(threshold_match_probability=THRESHOLD)
     out: list[Link] = []

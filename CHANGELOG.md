@@ -46,7 +46,8 @@ All notable changes to this project are documented here. The format follows
   dependent value in text order. The shop's customers carry a planted `city → country` dependency.
 - **Probable duplicate records** (spec 042, check 27). A scan links a table's records with
   Splink's Fellegi–Sunter model on its identifying text columns — the five with the most
-  distinct values, up to 2,000 sampled rows, Jaro-Winkler comparisons on the lower-cased
+  distinct values, up to 2,000 sampled rows (a table above that is read as a consistent
+  sample by the content of the compared columns, so identical copies are read together), Jaro-Winkler comparisons on the lower-cased
   value, blocking on three-character prefixes, unsupervised EM on DuckDB — and reports
   `sah.near_duplicates` as soon as one pair matches at a probability of 0.9 or more: a
   finding of the rows one entity is written as, with the match weight of the link that joined

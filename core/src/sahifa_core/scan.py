@@ -812,8 +812,8 @@ def result_of(
 ) -> CheckResult:
     population = n
     if c.evaluation == "records":
-        # A records check compares a subsample of the asset's rows (every `step`-th row, at
-        # most MATCH_ROWS): the ratio still estimates the whole table, so the population for
+        # A records check compares a content sample of the table's rows (at most MATCH_ROWS,
+        # spec 042): the ratio estimates the table's duplicate share, so the population for
         # the 95 % interval is the table's row count, not the rows read.
         population = max(n, ctx.asset.population)
     elif c.level == "column" or s.columns or c.row_level:
@@ -840,7 +840,9 @@ def result_of(
     ]
     passed = ratio >= 1 - s.max_fail_ratio - 1e-12 if k else True
     sql = None
-    if c.evaluation == "sql" and k:
+    if c.evaluation == "records" and k:
+        sql = c.records_sql(s, ctx)
+    elif c.evaluation == "sql" and k:
         sql = c.examples_sql(s, ctx) or ctx.rel.query(
             f"SELECT {c.n_expr(s, ctx)} AS evaluated, {c.k_expr(s, ctx)} AS failed FROM {ctx.rel.ref} AS s"
         )

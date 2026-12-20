@@ -675,6 +675,10 @@ class NearDuplicates(Check):
     generated = False
     next_step = "Open the linked records: merge them, or find the import that wrote a record twice."
 
+    #: Rows a content sample aims at, as a share of `MATCH_ROWS`: the last tenth is left to
+    #: the sampling noise of the hash buckets, so the `LIMIT` does not cut clusters.
+    SAMPLE_SHARE = 0.9
+
     def generate(self, ctx: Context) -> list[CheckSpec]:
         columns = entity.matching_columns(ctx.asset.columns)
         if len(columns) < 2:
@@ -693,30 +697,56 @@ class NearDuplicates(Check):
         found = self._resolution(tuple(spec.columns), ctx)
         return found.rows, found.duplicates, found.examples()
 
+    def records_sql(self, spec: CheckSpec, ctx: Context) -> str | None:
+        return self._read_sql(ctx, tuple(sorted(spec.columns)))
+
     @staticmethod
     def _resolution(columns: tuple[str, ...], ctx: Context) -> entity.Resolution:
         """The linkage of the rows read for these columns, once per scan and asset: what the
-        generation found is what the evaluation counts (the same sample, the same model)."""
+        generation found is what the evaluation counts (the same sample, the same model). The
+        columns are taken in name order, so a contract that lists the same columns in another
+        order shares the read and the model (spec 042)."""
+        key = tuple(sorted(columns))
         cache: dict[tuple[str, ...], entity.Resolution] = ctx.extra.setdefault("near_duplicates", {})
-        if columns not in cache:
-            cache[columns] = entity.resolve(columns, NearDuplicates._rows(ctx, columns))
-        return cache[columns]
+        if key not in cache:
+            cache[key] = entity.resolve(key, NearDuplicates._rows(ctx, key))
+        return cache[key]
+
+    @staticmethod
+    def _read_sql(ctx: Context, columns: Sequence[str]) -> str:
+        """The one query that reads the rows the linkage compares (spec 042). Up to
+        `MATCH_ROWS` rows: all of them when the sample is that small, else a consistent sample
+        by the content of the compared columns — every row whose normalised record (lower
+        case, runs of whitespace as one space, as `entity.normalise` has it) falls into one
+        hash bucket of `step`, `step` = ceil(sample rows / `SAMPLE_SHARE` × `MATCH_ROWS`).
+        The hash is the md5 of the record's values, so identical records land in the same
+        bucket and are read together: adjacent duplicates are not skipped (a stride over row
+        numbers missed every one of them). The row-number alias is named so that no source
+        column can be called the same, and the numbering is ordered by the hash and the
+        columns, so the ids do not depend on the engine's scan order."""
+        uid = entity.header_names(columns)[0]
+        quoted_uid = ctx.d.ident(uid)
+        cols = ", ".join(ctx.d.ident(c) for c in columns)
+        record = " || chr(31) || ".join(
+            f"CASE WHEN {ctx.d.ident(c)} IS NULL THEN '' ELSE "
+            f"lower(trim(regexp_replace(CAST({ctx.d.ident(c)} AS VARCHAR), '\\s+', ' ', 'g'))) END"
+            for c in columns
+        )
+        bucket = f"CAST(('x' || substr(md5({record}), 1, 15)) AS BIT(60))::BIGINT"
+        rows = max(ctx.asset.sample_rows, 1)
+        where = ""
+        if rows > entity.MATCH_ROWS:
+            target = max(1, int(entity.MATCH_ROWS * NearDuplicates.SAMPLE_SHARE))
+            where = f" WHERE {bucket} % {math.ceil(rows / target)} = 0"
+        return (
+            f"SELECT row_number() OVER (ORDER BY {bucket}, {cols}) AS {quoted_uid}, {cols} "
+            f"FROM {ctx.rel.ref} AS s{where} LIMIT {entity.MATCH_ROWS}"
+        )
 
     @staticmethod
     def _rows(ctx: Context, columns: Sequence[str]) -> list[tuple[Any, ...]]:
-        """The rows the linkage reads: up to MATCH_ROWS rows spread evenly over the sample —
-        every `step`-th row, `step` = ceil(sample rows / MATCH_ROWS) — numbered by row number.
-        The row-number alias is named so that no source column can be called the same (a
-        `sahifa_uid` column would otherwise be shadowed by the row number)."""
-        uid = entity._header_names(columns)[0]
-        quoted_uid = ctx.d.ident(uid)
-        cols = ", ".join(ctx.d.ident(c) for c in columns)
-        step = max(1, math.ceil(max(ctx.asset.sample_rows, 1) / entity.MATCH_ROWS))
-        numbered = f"SELECT row_number() OVER () AS {quoted_uid}, {cols} FROM {ctx.rel.ref} AS s"
-        sql = (
-            f"SELECT {quoted_uid}, {cols} FROM ({numbered}) AS t "
-            f"WHERE ({quoted_uid} - 1) % {step} = 0 LIMIT {entity.MATCH_ROWS}"
-        )
+        """The rows the linkage reads (`_read_sql`)."""
+        sql = NearDuplicates._read_sql(ctx, columns)
         return [tuple(row) for row in ctx.src.query(ctx.rel.query(sql))]
 
     def summary(self, spec: CheckSpec, n: int, k: int) -> str:

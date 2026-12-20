@@ -283,9 +283,17 @@ subdivisions, NUTS regions, ICD-10).
 - **Applies to:** every table whose profile has at least two suitable text columns: the
   `MAX_COLUMNS` (5) text columns with the most distinct values, at least two each
   (`entity.matching_columns`).
-- **Linkage:** up to `MATCH_ROWS` (2,000) rows spread evenly over the sample (every `step`-th
-  row, `step = ceil(sample rows / 2,000)`) are linked with Splink's Fellegi–Sunter model on
-  DuckDB: every compared column is a Jaro-Winkler comparison (exact, ≥ 0.9, ≥ 0.7, else) on
+- **Linkage:** up to `MATCH_ROWS` (2,000) rows are linked with Splink's Fellegi–Sunter model
+  on DuckDB. When the sample is larger, the read is a consistent sample by the content of
+  the compared columns: every row whose normalised record (lower case, runs of whitespace as
+  one space, the values joined with `chr(31)`) hashes — `md5` of the record, its first 15
+  hex digits — to one bucket of `step = ceil(sample rows / (0.9 × 2,000))`. Identical
+  records share a hash and are read together, so a copy written right after its original is
+  never skipped (a stride over row numbers missed every adjacent pair); rows that differ in
+  a compared value are read independently on each side, so a share of such pairs is
+  underestimated by about `step`. Row ids come from
+  `row_number() OVER (ORDER BY <hash>, <columns>)`, so they do not depend on the engine's
+  scan order. Every compared column is a Jaro-Winkler comparison (exact, ≥ 0.9, ≥ 0.7, else) on
   its value lower-cased with runs of whitespace as one space; the candidate pairs come from
   blocking rules on the first `BLOCK_CHARS` (3) characters of a column's value (a column
   whose largest block would have more than `MAX_BLOCK` (250) rows is no blocking key). The
@@ -298,7 +306,7 @@ subdivisions, NUTS regions, ICD-10).
   An example names two such rows (each its compared values, cut at 40 characters) and the
   match weight of the link that joined them; it is masked when a compared column is a
   personal type, as every example of such a check.
-- **Summary:** "10 of the 1,010 rows compared in customers are probable duplicates of another row (0.99 %)." The 95 % interval uses the table's row count as the population, also when the read is thinned to every `step`-th row.
+- **Summary:** "10 of the 1,010 rows compared in customers are probable duplicates of another row (0.99 %)." The 95 % interval uses the table's row count as the population, also when the read is a content sample above `MATCH_ROWS`. A `records` finding carries its read query in `sql`.
 - **Not in the accuracy benchmark:** mined from the rows as records (`generated = False`),
   like `sah.custom_sql`; `test_entity_resolution.py` holds the planted-duplicate tests.
   The shop's faulty twin writes `max(2, customers // 100)` customers twice (doubled spaces

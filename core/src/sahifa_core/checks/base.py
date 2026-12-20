@@ -193,6 +193,11 @@ class Check:
         the rows that fail and the examples it found itself. Only such a check overrides it."""
         raise NotImplementedError
 
+    def records_sql(self, spec: CheckSpec, ctx: Context) -> str | None:
+        """For a record check: the query that read the rows it compared, kept in the finding's
+        `sql` (spec 042). None when the check has no read query of its own."""
+        return None
+
     def accept(self, spec: CheckSpec, n: int, k: int) -> bool:
         """Keep the result? Candidates (inferred foreign keys) are dropped when the evidence is weak."""
         return True
