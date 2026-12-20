@@ -239,6 +239,7 @@ async def test_unknown_malformed_and_revoked_tokens_are_401(world: World) -> Non
     async with bearer(world.env.app, "sfh_" + "x" * 43) as c:
         r = await c.get(f"/api/scans/{world.tree['scan']}")
         assert r.status_code == 401 and r.json()["detail"] == "invalid_token"
+    # A Bearer header that carries no token is refused like an unknown token.
     async with AsyncClient(
         transport=ASGITransport(app=world.env.app),
         base_url=PUBLIC,
@@ -246,6 +247,12 @@ async def test_unknown_malformed_and_revoked_tokens_are_401(world: World) -> Non
     ) as c:
         r = await c.get(f"/api/scans/{world.tree['scan']}")
         assert r.status_code == 401 and r.json()["detail"] == "invalid_token"
+    # Other schemes are not tokens: the proxy's HTTP basic auth and a cookie session keep
+    # working as before (spec 044; the quickstart's gate sends Basic).
+    basic = await world.admin.get(
+        f"/api/scans/{world.tree['scan']}", headers={"Authorization": "Basic dXNlcjpwdw=="}
+    )
+    assert basic.status_code == 200, basic.text
     # Without any credential the existing answer stays.
     async with badge_client(world.env.app) as c:
         r = await c.get(f"/api/scans/{world.tree['scan']}")

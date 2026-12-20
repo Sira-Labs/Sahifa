@@ -148,7 +148,9 @@ async def token_principal(request: Request, header: str) -> Principal:
 async def signed_in(request: Request) -> Principal:
     """The principal of a signed-in request, with or without access; 401 without a session."""
     header = request.headers.get("authorization")
-    if header is not None:
+    # Only a Bearer header is an API token (spec 044); other schemes (HTTP basic auth at the
+    # proxy, or a cookie session that sends a header of its own) keep the existing path.
+    if header is not None and header.strip().lower().startswith("bearer"):
         return await token_principal(request, header)
     settings = settings_of(request)
     mode = settings.resolved_auth_mode

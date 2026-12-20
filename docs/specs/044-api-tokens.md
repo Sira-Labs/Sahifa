@@ -73,7 +73,9 @@ is 404 under row-level security.
   needs `editor` or `admin` (the audit log and the members list among them) refuses with
   403 `forbidden_role`.
 - A missing, malformed, unknown or revoked token is **401 `invalid_token`** (the existing
-  `401 not_authenticated` stays for a request without any credential). The token is compared
+  `401 not_authenticated` stays for a request without any credential). Only an `Authorization`
+  header whose scheme is `Bearer` is a token; any other scheme (`Basic` at the proxy's gate, or
+  a header a cookie client sends along) keeps the existing sign-in path. The token is compared
   by its SHA-256 digest in a system-scoped lookup, may be used in every auth mode (`oidc`,
   `proxy`, `dev`), and is never written to a log.
 - `last_used_at` is set on a successful authentication (at most once a minute per token).
