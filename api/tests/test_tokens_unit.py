@@ -8,8 +8,10 @@ import logging
 import math
 
 import pytest
+from pydantic import ValidationError
 
-from sahifa.logging import TokenQueryFilter
+from sahifa.logging import TokenQueryFilter, redact_access_tokens
+from sahifa.schemas import ApiTokenIn
 from sahifa.services.tokens import (
     PREFIX,
     SHOWN_PREFIX,
@@ -128,3 +130,36 @@ def test_access_log_filter_leaves_other_lines_alone() -> None:
     assert TokenQueryFilter().filter(record)
     assert isinstance(record.args, tuple)
     assert record.args[2] == "/api/scans?limit=5"
+
+
+def test_access_log_filter_redacts_a_percent_encoded_token_name() -> None:
+    """FastAPI reads `?%74oken=…` as `token`; the access line must redact it as well."""
+    record = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        1,
+        "%s - %s",
+        ("1.2.3.4:5", "GET", "/api/badges/x.svg?%74oken=sfh_secret&a=1", "1.1", 200),
+        None,
+    )
+    assert TokenQueryFilter().filter(record)
+    assert isinstance(record.args, tuple)
+    assert record.args[2] == "/api/badges/x.svg?%74oken=<redacted>&a=1"
+
+
+def test_redact_access_tokens_installs_the_filter_once() -> None:
+    access = logging.getLogger("uvicorn.access")
+    redact_access_tokens()
+    redact_access_tokens()
+    installed = [f for f in access.filters if isinstance(f, TokenQueryFilter)]
+    assert len(installed) == 1
+
+
+def test_api_token_in_trims_the_name_before_it_validates() -> None:
+    assert ApiTokenIn(name="  CI job  ").name == "CI job"
+    assert ApiTokenIn(name=" " + "x" * 100 + " ").name == "x" * 100
+    with pytest.raises(ValidationError):
+        ApiTokenIn(name="   ")
+    with pytest.raises(ValidationError):
+        ApiTokenIn(name="x" * 101)

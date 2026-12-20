@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Any, Generic, Literal, TypeVar
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sahifa_core.models import SourceAccess
 
 T = TypeVar("T")
@@ -672,10 +672,15 @@ class ProposalRunOut(InWorkspace):
 
 
 class ApiTokenIn(BaseModel):
-    """An API token to create (spec 046)."""
+    """An API token to create (spec 046); the name is trimmed before its length is checked."""
 
     name: str = Field(min_length=1, max_length=100, pattern=r"^\S(.*\S)?$")
     workspace_id: uuid.UUID | None = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def trim_name(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
 
 
 class ApiTokenOut(InWorkspace):

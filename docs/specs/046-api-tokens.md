@@ -81,7 +81,9 @@ is 404 under row-level security.
   (`SAHIFA_EDGE_AUTH=basic`, or `SAHIFA_AUTH_MODE=proxy` with the basic-auth access gate) the
   gate answers first: one request carries one `Authorization` header, so a `Bearer` request is
   refused with 401 and an `<img>` cannot answer the prompt. Tokens and badges there need
-  `oidc` mode or an operator's exemption of `/api/badges/*` at the edge.
+  `oidc` mode. An operator's exemption of `/api/badges/*` at the edge lets embedded badges
+  through only: bearer requests to other paths (for example `GET /api/scans/{id}/report`)
+  still meet the gate and are refused with 401.
 - `last_used_at` is set on a successful authentication (at most once a minute per token).
 - Cookie sessions are unaffected: a request without an `Authorization` header follows the
   existing path. The CSRF guard still applies to unsafe methods; a token cannot profit from
@@ -112,9 +114,10 @@ needed (an `<img>` cannot send headers).
   finding of that workspace with it. Create a dedicated token for a badge (and revoke it when
   the badge goes away).
 - The token itself is not logged: `logging.TokenQueryFilter` (installed on `uvicorn.access` by
-  `configure()`) replaces the `token` query value in the request line with `<redacted>`. The
-  app's own request log writes the path only. (The Caddy edge of the web image enables no
-  access log; a proxy the operator puts in front is outside Sahifa.)
+  `configure()`) replaces the value of every `token` query parameter in the request line with
+  `<redacted>`, also when its name is percent-encoded (`?%74oken=…`, which FastAPI reads as
+  `token`). The app's own request log writes the path only. (The Caddy edge of the web image
+  enables no access log; a proxy the operator puts in front is outside Sahifa.)
 
 ### Audit
 

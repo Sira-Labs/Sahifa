@@ -1111,6 +1111,12 @@ databases and files, and get in by invitation link; staging serves demos.
         the quickstart's proxy-mode run needs); the badge token is redacted from
         `uvicorn.access` records; a revocation locks the token row (`FOR UPDATE`) so two
         concurrent deletes write one `token.revoked` entry.
+      - Review follow-ups (CodeRabbit, head 6e5300e → e663e35): a percent-encoded parameter
+        name (`?%74oken=…`, which FastAPI reads as `token`) is redacted too and a test asserts
+        the filter is on `uvicorn.access`; the token name is trimmed before the length and
+        pattern checks (`" CI job "` is accepted, `"   "` is not); deploy/README and spec 046
+        say that a `/api/badges/*` exemption at a basic-auth edge lets badges through only —
+        bearer requests to other paths still need `oidc` mode.
       - No web page: the routes are the surface, as with the LLM gateway (spec 039).
 - [ ] **S12-1b Scheduled email or PDF reports** (the rest of S12-1): a report delivered on a
       schedule needs SMTP configured on the install (`SAHIFA_SMTP_*`) or a PDF renderer; not
