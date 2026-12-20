@@ -1,4 +1,4 @@
-"""API tokens and score badges with the database (spec 044): an admin creates a read-only
+"""API tokens and score badges with the database (spec 046): an admin creates a read-only
 token for one workspace, a script reads a report with it, and the same token addresses the
 connection's SVG score badge."""
 
@@ -248,7 +248,7 @@ async def test_unknown_malformed_and_revoked_tokens_are_401(world: World) -> Non
         r = await c.get(f"/api/scans/{world.tree['scan']}")
         assert r.status_code == 401 and r.json()["detail"] == "invalid_token"
     # Other schemes are not tokens: the proxy's HTTP basic auth and a cookie session keep
-    # working as before (spec 044; the quickstart's gate sends Basic).
+    # working as before (spec 046; the quickstart's gate sends Basic).
     basic = await world.admin.get(
         f"/api/scans/{world.tree['scan']}", headers={"Authorization": "Basic dXNlcjpwdw=="}
     )

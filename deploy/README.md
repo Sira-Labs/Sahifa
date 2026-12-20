@@ -70,7 +70,7 @@ refuses to start unless one of two things keeps strangers out (spec 006, ADR-001
   path, including `/api/version`; the variable does not protect anything by itself, it
   records a decision. An HTTP basic-auth gate answers on every path, so it also answers
   before an API token (`Authorization: Bearer`) or an embedded badge can: tokens and badges
-  need `oidc` mode, or an exemption of `/api/badges/*` at the edge (spec 044).
+  need `oidc` mode, or an exemption of `/api/badges/*` at the edge (spec 046).
 
 ## Continuous deployment from GitHub Actions
 

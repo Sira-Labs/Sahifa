@@ -672,7 +672,7 @@ class ProposalRunOut(InWorkspace):
 
 
 class ApiTokenIn(BaseModel):
-    """An API token to create (spec 044)."""
+    """An API token to create (spec 046)."""
 
     name: str = Field(min_length=1, max_length=100, pattern=r"^\S(.*\S)?$")
     workspace_id: uuid.UUID | None = None

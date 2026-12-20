@@ -33,7 +33,7 @@ class Principal:
 
     `oidc`: a signed-in user with access. `dev`: the local developer, no sign-in. `proxy`: the
     single principal behind HTTP basic auth at the proxy, which Sahifa cannot tell apart.
-    `token`: an API token (spec 044), a viewer of its one workspace (`token_workspace`).
+    `token`: an API token (spec 046), a viewer of its one workspace (`token_workspace`).
     """
 
     mode: str
@@ -120,7 +120,7 @@ async def require_session(request: Request) -> CurrentSession:
 
 
 async def token_principal(request: Request, header: str) -> Principal:
-    """The principal of `Authorization: Bearer <token>` (spec 044): a viewer of the token's
+    """The principal of `Authorization: Bearer <token>` (spec 046): a viewer of the token's
     workspace. 401 `invalid_token` for a malformed, unknown or revoked token; the token is
     compared by its SHA-256 digest and never logged."""
     from ..services.tokens import find_token, token_of, touch_token
@@ -148,7 +148,7 @@ async def token_principal(request: Request, header: str) -> Principal:
 async def signed_in(request: Request) -> Principal:
     """The principal of a signed-in request, with or without access; 401 without a session."""
     header = request.headers.get("authorization")
-    # Only an exact `Bearer` scheme is an API token (spec 044); other schemes (HTTP basic auth
+    # Only an exact `Bearer` scheme is an API token (spec 046); other schemes (HTTP basic auth
     # at the proxy) and other words (a cookie client sending its own header) keep the existing
     # path. A `Bearer` header without a token is refused by `token_principal`.
     if header is not None and header.partition(" ")[0].lower() == "bearer":

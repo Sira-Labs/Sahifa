@@ -1,4 +1,4 @@
-"""API tokens and score badges without a database (spec 044): minting, hashing, the bearer
+"""API tokens and score badges without a database (spec 046): minting, hashing, the bearer
 header, the badge's text, colour and SVG."""
 
 from __future__ import annotations

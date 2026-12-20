@@ -346,7 +346,7 @@ def test_caddyfile_sends_the_baseline_headers() -> None:
         'Referrer-Policy "strict-origin-when-cross-origin"',
         'Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"',
         'Cross-Origin-Opener-Policy "same-origin"',
-        # A default only, so the badge's own cross-origin value survives at the edge (spec 044).
+        # A default only, so the badge's own cross-origin value survives at the edge (spec 046).
         '?Cross-Origin-Resource-Policy "same-origin"',
         'X-Frame-Options "DENY"',
         'Strict-Transport-Security "max-age=31536000"',

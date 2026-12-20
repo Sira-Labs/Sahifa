@@ -74,7 +74,7 @@ SESSION = {
     # A person without a workspace looks up and accepts an invitation (spec 020).
     ("POST", "/api/invitations/lookup"),
     ("POST", "/api/invitations/accept"),
-    # The score badge (spec 044): its token is in the query, not a cookie or a header.
+    # The score badge (spec 046): its token is in the query, not a cookie or a header.
     ("GET", "/api/badges/{connection_id}.svg"),
 }
 
@@ -281,7 +281,7 @@ OPS: tuple[Op, ...] = (
         listed=lambda w: w.tree["delivery"],
         foreign=lambda w: w.other["delivery"],
     ),
-    # API tokens (spec 044): an admin of a workspace manages its read-only tokens. The badge
+    # API tokens (spec 046): an admin of a workspace manages its read-only tokens. The badge
     # route is public and classified in PUBLIC.
     Op(
         "GET",

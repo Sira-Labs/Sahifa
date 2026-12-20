@@ -177,7 +177,7 @@ async def bootstrap_allowed(db: AsyncSession, user_id: uuid.UUID) -> bool:
 async def load_access(db: AsyncSession, settings: Settings, principal: Principal) -> Access | None:
     """The principal's access, or None when they have no workspace at all."""
     if principal.mode == "token":
-        # An API token (spec 044) is a viewer of its one workspace and nothing else.
+        # An API token (spec 046) is a viewer of its one workspace and nothing else.
         if principal.token_workspace is None:
             return None
         ws = await db.get(Workspace, principal.token_workspace)

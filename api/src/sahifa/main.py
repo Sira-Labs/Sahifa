@@ -242,7 +242,7 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
         )
 
     # Public: health, version, the sign-in itself and the score badge (its token is in the
-    # query, spec 044). Everything else acts for a user.
+    # query, spec 046). Everything else acts for a user.
     app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(badges.router)

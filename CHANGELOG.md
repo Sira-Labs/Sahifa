@@ -211,7 +211,7 @@ All notable changes to this project are documented here. The format follows
   Entries cannot be changed or deleted. Workspace admins read their workspaces' log on the new
   page `/audit` and through `GET /api/audit`; the org admin reads all of it. Earlier check and
   finding history is included.
-- **API tokens and score badges** (spec 044). An admin of a workspace creates read-only
+- **API tokens and score badges** (spec 046). An admin of a workspace creates read-only
   tokens (`POST /api/tokens`, shown once; `GET /api/tokens` lists name and prefix;
   `DELETE /api/tokens/{id}` revokes). Only the SHA-256 is stored, and creating or revoking
   writes an audit entry. `Authorization: Bearer <token>` acts as a viewer of the token's

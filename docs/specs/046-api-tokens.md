@@ -1,4 +1,4 @@
-# Spec 044 — API tokens, report access and score badges
+# Spec 046 — API tokens, report access and score badges
 
 Sprint 12, story S12-1 (tokens and badges; scheduled email/PDF reports are deferred, see
 Out of scope). Depends on specs 016 (workspaces and roles), 018 (audit log), 004 (scans and

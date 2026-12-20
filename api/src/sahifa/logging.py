@@ -8,12 +8,12 @@ import sys
 
 import structlog
 
-# The query parameter of the score badge (spec 044): its value is an API token.
+# The query parameter of the score badge (spec 046): its value is an API token.
 TOKEN_QUERY = re.compile(r"([?&]token=)[^&\s\"']*", re.IGNORECASE)
 
 
 class TokenQueryFilter(logging.Filter):
-    """Hide an API token in the request line uvicorn's access log writes (spec 044).
+    """Hide an API token in the request line uvicorn's access log writes (spec 046).
 
     The badge takes its token in the query string because an `<img>` sends no header; the
     access log would otherwise print it to stdout. The app's own request log names the path

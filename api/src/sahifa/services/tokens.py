@@ -1,4 +1,4 @@
-"""API tokens and score badges (spec 044).
+"""API tokens and score badges (spec 046).
 
 A token is `sfh_` followed by 32 random bytes in base64url; the database keeps only its
 SHA-256 digest and the first 12 characters (the prefix a list shows). A request authenticates

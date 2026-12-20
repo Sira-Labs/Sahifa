@@ -1,4 +1,4 @@
-"""API tokens for reading a workspace's reports without a browser session (spec 044).
+"""API tokens for reading a workspace's reports without a browser session (spec 046).
 
 - `api_tokens`: one row per token an admin created for a workspace: its name, the first 12
   characters (for lists), the SHA-256 of the token (never the token), who created it, when it

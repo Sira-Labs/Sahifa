@@ -1,4 +1,4 @@
-"""Embeddable score badges (spec 044).
+"""Embeddable score badges (spec 046).
 
 `GET /api/badges/{connection_id}.svg?token=<token>` is public: an `<img>` sends no cookie and
 no header, so the token is in the query. It names a connection of the token's own workspace and

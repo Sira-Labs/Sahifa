@@ -25,7 +25,7 @@
 		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
 		Cross-Origin-Opener-Policy "same-origin"
 		# A default, not forced: a badge embedded from another origin answers its own
-		# `Cross-Origin-Resource-Policy: cross-origin` (spec 044), or a browser would refuse
+		# `Cross-Origin-Resource-Policy: cross-origin` (spec 046), or a browser would refuse
 		# the <img>.
 		?Cross-Origin-Resource-Policy "same-origin"
 		# Legacy browsers; the CSP's frame-ancestors covers current ones.

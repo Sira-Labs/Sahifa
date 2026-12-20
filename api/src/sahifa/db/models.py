@@ -771,7 +771,7 @@ class RuleProposal(Base):
 
 
 class ApiToken(Base):
-    """A read-only API token of one workspace (spec 044): only the SHA-256 of the token is
+    """A read-only API token of one workspace (spec 046): only the SHA-256 of the token is
     stored, with the first 12 characters for lists. It acts as a viewer of `workspace_id` and
     is revoked by setting `revoked_at`. Under row-level security; the API sets the workspace."""
 

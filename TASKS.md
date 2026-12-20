@@ -1088,7 +1088,7 @@ databases and files, and get in by invitation link; staging serves demos.
 
 ## Sprint 12 — platform, production, release 1.0 (R3)
 
-- [x] **S12-1 API tokens and score badges** — `docs/specs/044-api-tokens.md` (20 Dec)
+- [x] **S12-1 API tokens and score badges** — `docs/specs/046-api-tokens.md` (20 Dec)
       - `api_tokens` (migration 0021, forced row-level security): an admin of a workspace
         creates a read-only token (`POST /api/tokens`, shown once), lists them (name and the
         first 12 characters, never the token or its hash) and revokes one

@@ -1,4 +1,4 @@
-"""API tokens for reading a workspace without a browser session (spec 044).
+"""API tokens for reading a workspace without a browser session (spec 046).
 
 An admin of a workspace creates a token, sees it once and revokes it when it is no longer
 needed. A token is a viewer of its one workspace: every read route works with it, nothing that
