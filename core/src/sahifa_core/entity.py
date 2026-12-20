@@ -209,18 +209,38 @@ def _predict(
         blocking_rules_to_generate_predictions=[block_on(name) for name in blocking_names],
         unique_id_column_name=uid,
     )
-    linker = Linker(registered, settings, log_level="ERROR")
     n = len(table)
-    linker.training.estimate_u_using_random_sampling(max_pairs=min(999_999, n * (n - 1) // 2), seed=SEED)
-    # The EM pass trains on the blocking rule with the most distinct keys (the finest blocks).
+    max_pairs = min(999_999, n * (n - 1) // 2)
+
+    def fitted() -> Any:
+        """A fresh linker with the u estimate, ready for one EM pass."""
+        candidate = Linker(registered, settings, log_level="ERROR")
+        candidate.training.estimate_u_using_random_sampling(max_pairs=max_pairs, seed=SEED)
+        return candidate
+
+    # The EM pass trains on a blocking rule, the finest blocks first (most distinct keys).
     # A rule whose prefix is almost constant — "+49" for a phone column, "DE…" for an IBAN —
-    # yields pairs that share no other evidence, and the pass can drive a level's m below
-    # what a double can hold (a level no match reaches).
-    training = max(
+    # yields pairs that share no other evidence, and the pass can drive a level's m below what a
+    # double can hold (a level no match reaches): Splink then refuses the parameters. Try the
+    # next rule in a fresh linker, and if every rule fails, keep the comparison levels' default
+    # m values with the estimated u.
+    order = sorted(
         blocking_names,
         key=lambda name: len({key for key in data[name] if key is not None}),
+        reverse=True,
     )
-    linker.training.estimate_parameters_using_expectation_maximisation(block_on(training))
+    linker = None
+    for name in order:
+        candidate = fitted()
+        try:
+            candidate.training.estimate_parameters_using_expectation_maximisation(block_on(name))
+        except Exception:  # Splink raises ValueError when a level's m underflows; DuckDB too
+            log.info("near_duplicates.em_failed %s", name, exc_info=True)
+            continue
+        linker = candidate
+        break
+    if linker is None:
+        linker = fitted()
     predicted = linker.inference.predict(threshold_match_probability=THRESHOLD)
     out: list[Link] = []
     for record in predicted.as_record_list():

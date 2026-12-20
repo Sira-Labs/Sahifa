@@ -52,9 +52,11 @@ All notable changes to this project are documented here. The format follows
   finding of the rows one entity is written as, with the match weight of the link that joined
   them (the examples carry the weight and are masked when a compared column is personal).
   The reading is one query per table; the model runs on the sample as a new evaluation,
-  `records`, and an error of the model costs that check only. The check is not part of the
-  accuracy benchmark (`generated = False`) and a contract carries it as a custom rule with
-  its columns; the synthetic shop's faulty twin now writes some customers twice.
+  `records`, and an error of the model costs that check only. The EM pass tries each blocking
+  rule in turn (finest blocks first, a fresh linker per pass) and keeps the comparison levels'
+  default m values with the estimated u when every rule collapses on a small table. The check
+  is not part of the accuracy benchmark (`generated = False`) and a contract carries it as a
+  custom rule with its columns; the synthetic shop's faulty twin now writes some customers twice.
 - **Rule proposals from a table's profile** (spec 040). An editor asks Sahifa for rules on a
   table with `POST /api/assets/{id}/proposals`; the model sees only the sanitized profile of
   the LLM gateway (never a raw value) and answers JSON of proposed checks. Sahifa validates

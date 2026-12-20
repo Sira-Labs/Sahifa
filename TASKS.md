@@ -929,6 +929,19 @@ databases and files, and get in by invitation link; staging serves demos.
         1,010 of 2,020 compared) and `test_a_sampled_table_scales_the_population_the_read_stands_for`
         (50,000 rows, sample 10,000) both show a 95 % interval with width; the summary says
         "k of the n rows compared in <table>".
+      - Second review round (DeepSeek + GLM, both 1 blocking): the EM pass now tries each
+        blocking rule in turn, finest blocks first, in a fresh linker with the u estimate; if
+        every rule collapses (m below 1e-300 on a small customer table, no longer only on an
+        almost constant prefix) the linkage keeps Splink's default m values with the estimated
+        u instead of failing, so a 100-row table with obvious duplicates is linked
+        (`test_resolve_links_a_small_customer_table_when_a_level_collapses`). The row-number
+        alias of the read is taken from `entity._header_names`, so a source column named
+        `sahifa_uid` keeps its own value instead of being shadowed by the row number
+        (`test_a_source_column_named_sahifa_uid_is_not_shadowed_by_the_row_number`).
+        Open follow-ups: the duplicate ratio of a thinned read underestimates the table's rate
+        by about `step` (state the lower bound or scale `k`); `_resolution` keys its cache on
+        the exact column tuple (a contract check with a subset refits the model); a `records`
+        finding carries no SQL yet; no test yet for the `cannot_run` failure paths of spec §5.
 
 ## Sprint 11 — lineage root cause, store health (R3)
 

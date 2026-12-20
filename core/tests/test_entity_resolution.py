@@ -4,6 +4,7 @@ columns it compares, and the planted duplicate customers of the shop."""
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -132,6 +133,83 @@ def test_resolve_needs_two_columns_and_enough_rows() -> None:
     assert entity.resolve(["name", "email", "phone"], short).links == ()
 
 
+def test_resolve_links_a_small_customer_table_when_a_level_collapses() -> None:
+    """A 100-row customer table: the EM pass on the finest blocking rule can drive a level's m
+    below what a double can hold. The linkage tries the next rule in a fresh linker and still
+    links the five planted duplicates (GLM review of #103)."""
+    import random
+
+    rng = random.Random(0)
+    first = [
+        "Anna",
+        "Bilal",
+        "Clara",
+        "David",
+        "Elif",
+        "Farid",
+        "Greta",
+        "Hamza",
+        "Ines",
+        "Jonas",
+        "Karim",
+        "Lea",
+        "Mina",
+        "Nora",
+        "Omar",
+        "Paula",
+        "Qasim",
+        "Rosa",
+        "Sven",
+        "Tamar",
+    ]
+    last = [
+        "Schmidt",
+        "Yilmaz",
+        "Weber",
+        "Haddad",
+        "Fischer",
+        "Rahman",
+        "Wagner",
+        "Becker",
+        "Koch",
+        "Klein",
+        "Lang",
+        "Mert",
+        "Neumann",
+        "Otto",
+    ]
+    cities = ["Berlin", "Hamburg", "München", "Köln", "Frankfurt", "Wien", "Zürich", "Leipzig"]
+    rows: list[tuple[Any, ...]] = []
+    for i in range(1, 101):
+        given, family = rng.choice(first), rng.choice(last)
+        rows.append(
+            (
+                i,
+                f"{given} {family}",
+                f"{given.lower()}.{family.lower()}{i}@example.org",
+                f"+49 30 {rng.randrange(1000000, 9999999)}",
+                rng.choice(cities),
+            )
+        )
+    planted: list[tuple[int, int]] = []
+    for j in range(5):
+        src = rows[j]
+        planted.append((src[0], src[0] + 1000))
+        rows.append(
+            (
+                src[0] + 1000,
+                f"  {str(src[1]).replace(' ', '  ')} ",
+                str(src[2]).upper(),
+                src[3],
+                src[4],
+            )
+        )
+    found = entity.resolve(["name", "email", "phone", "city"], rows)
+    assert found.rows == 105
+    for left, right in planted:
+        assert any({left, right} <= set(c.ids) for c in found.clusters), (left, right)
+
+
 def test_resolve_without_a_usable_blocking_rule_links_nothing() -> None:
     """Every value starts alike: every blocking rule would have a block larger than MAX_BLOCK."""
     rows = [
@@ -167,6 +245,44 @@ def test_the_faulty_shop_reports_the_planted_duplicate_customers(shop_report: Sc
     finding = next(f for f in shop_report.findings if f.check_id == result.spec.id)
     assert finding.check_type == CHECK and finding.failed == 10
     assert BY_TYPE[CHECK].evaluation == "records" and BY_TYPE[CHECK].level == "asset"
+
+
+def test_a_source_column_named_sahifa_uid_is_not_shadowed_by_the_row_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source column called like the linkage's row-number alias keeps its own values: the
+    alias is renamed when a source column has that name (DeepSeek review of #103)."""
+    import duckdb
+
+    from sahifa_core.checks import catalogue
+
+    db = tmp_path / "store.duckdb"
+    con = duckdb.connect(str(db))
+    con.execute(
+        "CREATE TABLE customers (sahifa_uid VARCHAR, name VARCHAR, email VARCHAR, "
+        "phone VARCHAR, city VARCHAR)"
+    )
+    for i in range(1, 41):
+        con.execute(
+            "INSERT INTO customers VALUES (?, ?, ?, ?, ?)",
+            [f"SH-{i:04d}", f"Person {i}", f"p{i}@example.org", f"+49 30 {1000000 + i}", "Berlin"],
+        )
+    con.close()
+
+    captured: list[tuple[tuple[str, ...], list[tuple[Any, ...]]]] = []
+
+    def fake_resolve(columns: Any, rows: Any) -> entity.Resolution:
+        captured.append((tuple(columns), [tuple(r) for r in rows]))
+        return entity.Resolution(len(rows), tuple(columns), table=tuple(tuple(r) for r in rows))
+
+    monkeypatch.setattr(catalogue.entity, "resolve", fake_resolve)
+    run_scan(str(db), ScanOptions(sample_rows=0, now=NOW))
+    assert len(captured) == 1
+    columns, rows = captured[0]
+    assert "sahifa_uid" in columns
+    index = columns.index("sahifa_uid") + 1  # rows are (uid, value of each column)
+    assert {row[index] for row in rows} == {f"SH-{i:04d}" for i in range(1, 41)}
+    assert [row[0] for row in rows] == list(range(1, 41))
 
 
 def test_the_clean_shop_has_no_near_duplicate_check(clean_report: ScanReport) -> None:
