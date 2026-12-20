@@ -13,6 +13,7 @@ from typing import Any
 import psycopg
 import pytest
 
+from sahifa_core import functional
 from sahifa_core import scan as scan_module
 from sahifa_core.bench import create_schema, parse_mix
 from sahifa_core.checks import BY_TYPE
@@ -53,11 +54,16 @@ def per_asset_queries(caplog: pytest.LogCaptureFixture) -> dict[str, int]:
 
 
 def budget(report: ScanReport, label: str) -> int:
-    results = next(a for a in report.assets if a.ref.label == label).checks
+    asset = next(a for a in report.assets if a.ref.label == label)
+    results = asset.checks
     fk = sum(1 for r in results if r.spec.type == "sah.foreign_key")
     python_columns = {r.spec.column for r in results if BY_TYPE[r.spec.type].evaluation == "python"}
     failing_sql = sum(1 for r in results if r.failed and BY_TYPE[r.spec.type].evaluation == "sql")
-    return FIXED_QUERIES + fk + len(python_columns) + min(failing_sql, EXAMPLES_PER_ASSET)
+    # The dependency search reads its sample in one query when two columns are eligible, and
+    # each proposed dependency is counted in a query of its own (spec 041).
+    mining = 1 if len(functional.dependency_columns([c.profile for c in asset.columns])) >= 2 else 0
+    fd = sum(1 for r in results if r.spec.type == "sah.functional_dependency")
+    return FIXED_QUERIES + fk + len(python_columns) + min(failing_sql, EXAMPLES_PER_ASSET) + mining + fd
 
 
 def test_query_budget_per_asset(shop: Path, caplog: pytest.LogCaptureFixture) -> None:

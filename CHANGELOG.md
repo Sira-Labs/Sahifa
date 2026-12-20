@@ -35,6 +35,15 @@ All notable changes to this project are documented here. The format follows
   precision of 0.8; CI measures it on recorded answers. `make eval-proposals ARGS="--live"`
   asks the gateway you configured (`SAHIFA_LLM_*`) and tells you how your model does before
   editors use it.
+- **Approximate functional dependencies** (spec 041, check 22). A scan mines the dependencies
+  the table's rows carry (`city → country`) from a sample of up to 1,000 rows — determinants of
+  one or two columns, HyFD-style, ranked by the share of rows that break them — and proposes
+  the strongest five per table as baselines (`sah.functional_dependency`). A proposal does not
+  score; once locked, every scan reports the rows that do not carry their determinant group's
+  most frequent dependent value, with the differing pairs as examples. Personal columns are
+  never searched. A contract imports a dependency only when its `columns` are exactly the
+  determinant columns followed by the dependent; ties keep the lexicographically first
+  dependent value in text order. The shop's customers carry a planted `city → country` dependency.
 - **Rule proposals from a table's profile** (spec 040). An editor asks Sahifa for rules on a
   table with `POST /api/assets/{id}/proposals`; the model sees only the sanitized profile of
   the LLM gateway (never a raw value) and answers JSON of proposed checks. Sahifa validates

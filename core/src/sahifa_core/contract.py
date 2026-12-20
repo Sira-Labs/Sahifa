@@ -69,6 +69,7 @@ SHAPE = {
     "sah.schema_drift": "table",
     "sah.column_order": "columns",
     "sah.duplicate_rows": "columns",
+    "sah.functional_dependency": "columns",
     # The SAP pack's reference checks read a measure column and its key column (spec 036).
     "sap.currency_reference": "columns",
     "sap.unit_reference": "columns",
@@ -76,6 +77,7 @@ SHAPE = {
 COLUMNS_NEEDED: dict[str, Callable[[int], bool]] = {
     "sah.column_order": lambda n: n == 2,
     "sah.duplicate_rows": lambda n: n >= 2,
+    "sah.functional_dependency": lambda n: n in (2, 3),
     "sap.currency_reference": lambda n: n == 2,
     "sap.unit_reference": lambda n: n == 2,
 }
@@ -246,6 +248,15 @@ PARAMS: dict[str, tuple[Form, ...]] = {
     "sah.schema_drift": ({"columns": _schema_columns},),
     "sah.freshness": ({"max_age_hours": lambda v: _number(v) and v > 0},),
     "sah.volume_trend": ({"rate": _rate, "days": lambda v: _whole(v) and 7 <= v <= 366},),
+    # Check 22 (spec 041): the dependent is a column, not in the determinant, and the
+    # confidence is the share of its rows that follow it.
+    "sah.functional_dependency": (
+        {
+            "determinant": lambda v: _texts(v) and 1 <= len(v) <= 2,
+            "dependent": _name,
+            "confidence": _share,
+        },
+    ),
     "eu.postcode": ({"country": lambda v: _text(v) and v in europe.POSTCODES},),
     "eu.national_id": ({"kind": lambda v: _text(v) and v in europe.NATIONAL_IDS},),
     "sap.dats_valid": ({"numeric": lambda v: isinstance(v, bool)}, {}),
@@ -754,6 +765,17 @@ def import_contract(
             or not COLUMNS_NEEDED[check_type](len(several))
         ):
             return f"{check_type} is a table rule that names its columns, each once"
+        if check_type == "sah.functional_dependency" and isinstance(params, dict):
+            # The names a dependency reads are its determinant and its dependent: the personal
+            # column check below must see those, not whatever `columns` happens to list.
+            det, dep = params.get("determinant"), params.get("dependent")
+            if (
+                not isinstance(det, list)
+                or not all(isinstance(c, str) for c in det)
+                or not isinstance(dep, str)
+                or several != [*det, dep]
+            ):
+                return "its columns are not the determinant columns followed by the dependent"
         named = [column] if column is not None else several
         if any(c not in known for c in named):
             return "a column the table does not have"
@@ -765,7 +787,7 @@ def import_contract(
         said = kind_problem(check_type, params, [known[c].logical_type for c in named])
         if said:
             return said
-        if check_type in VALUE_CHECKS and any(
+        if (check_type in VALUE_CHECKS or check_type == "sah.functional_dependency") and any(
             known[c].semantic_type in semantics.PERSONAL
             or europe.personal_column_names(known[c].name, known[c].logical_type, known[c].semantic_type)
             for c in named

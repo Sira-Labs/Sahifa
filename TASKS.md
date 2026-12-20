@@ -859,6 +859,48 @@ databases and files, and get in by invitation link; staging serves demos.
       - `proposals.personal_columns` now says in one place which columns are personal for a
         proposal; the route had the rule inline.
 
+## Sprint 10 — dependencies, entity resolution (R3)
+
+- [x] **S10-1 Functional dependencies** — `docs/specs/041-functional-dependencies.md` (19 Dec)
+      - `sah.functional_dependency` (check 22) is mined per table, not generated per column:
+        the scan reads up to 1,000 rows of the table's at most 8 coarsest eligible columns
+        (not personal by name or inferred type, 2 to 500 distinct values, at least 30 non-null
+        rows, not unique) and searches determinants of one and of two columns HyFD-style. A
+        candidate holds when at most 2 % of the rows it applies to break it (G1: rows not
+        carrying their determinant group's most frequent dependent value); a pair whose column
+        already determines the dependent is skipped. The strongest five are proposed in order
+        of confidence, determinant size, breaking rows and names. Wider determinants are out
+        of scope.
+      - A proposal records the determinant, the dependent and the sample's confidence in its
+        `params` and does not score. Locked, the check counts in a query of its own (rows
+        where all its columns are non-null; rows not carrying their group's most frequent
+        value) and reports a finding for any breaking row; the examples are the differing
+        `determinant → dependent` pairs, most frequent first. A tie keeps the lexicographically
+        first dependent value in both the search and the evaluation.
+      - The accuracy benchmark leaves it out (`generated = False`, like `sah.custom_sql`): the
+        proposals are ranked against each other and the shop has no single fault of this type
+        to plant. `core/tests/test_functional_dependency.py` holds the search tests and the
+        planted dependency instead. The per-asset query budget of `test_performance.py` now
+        counts the sample query and one counting query per proposed dependency.
+      - The shop's customers now carry the planted dependency `city → country` (Wien → AT,
+        Zürich → CH, the German cities → DE); the former random country draw is kept so every
+        other value of the shop is unchanged. The broken-IBAN fault still sets those
+        customers' country to FR, and those rows are what breaks the dependency on the faulty
+        shop (about 1 % of the customers).
+      - `contract.PARAMS` holds the parameter form of the new type, `SHAPE` puts it among the
+        table rules naming their columns (2 or 3, so a locked dependency round-trips through
+        export and import), and importing one naming a personal column is refused (the
+        contract test of the API kept green).
+      - Review follow-ups (CodeRabbit, head 6a5f4e3): the counting and example queries project
+        every source column under an internal alias (`fd_d0`, `fd_d1`, `fd_v`, `fd_cnt`,
+        `fd_total`, `fd_label`, `fd_vt`), so a dependency on a column named `total`, `cnt` or
+        `v` can no longer meet a computed column; the tie-break orders the dependent's text
+        form, so equal counts of 2 and 10 keep "10" (lexicographic) as the majority value in
+        the examples as in the search; a contract imports a dependency only when its `columns`
+        are exactly the determinant columns followed by the dependent (a different list could
+        hide a personal column behind the personal-column check); the spec's `failed`
+        definition now states the majority-value rule.
+
 ## Sprint 11 — lineage root cause, store health (R3)
 
 - [x] **S11-1 Column lineage and a finding's root cause upstream** — `docs/specs/044-lineage-root-cause.md` (20 Dec)

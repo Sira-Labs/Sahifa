@@ -145,8 +145,13 @@ def test_every_check_has_a_fault() -> None:
     }
     # The anomaly check judges by earlier scans: its gate is G2 (spec 025), not this benchmark.
     assert {c.type for c in CATALOGUE if c.needs_history} == {"sah.metric_anomaly"}
-    # A custom check is written by a person; `test_custom_sql.py` has its fault and clean tests.
-    assert {c.type for c in CATALOGUE if not c.generated} == {"sah.custom_sql"}
+    # A custom check is written by a person and a functional dependency is mined from the
+    # table's rows, not proposed column by column: `test_custom_sql.py` and
+    # `test_functional_dependency.py` hold their fault and clean tests.
+    assert {c.type for c in CATALOGUE if not c.generated} == {
+        "sah.custom_sql",
+        "sah.functional_dependency",
+    }
     # The rule packs run on their own samples: `test_sap_pack.py` (spec 036) and
     # `test_eu_pack.py` (spec 037) hold their fault and clean tests.
     assert {c.type for c in CATALOGUE if c.pack == "sap"} == {
