@@ -195,7 +195,8 @@ All notable changes to this project are documented here. The format follows
   writes an audit entry. `Authorization: Bearer <token>` acts as a viewer of the token's
   workspace — it reads the scans, a scan's report and findings and gets 403 on anything that
   changes something — and `GET /api/badges/{connection_id}.svg?token=…` returns an
-  embeddable SVG badge with the newest succeeded scan's overall score.
+  embeddable SVG badge with the newest succeeded scan's overall score. The badge's token is
+  redacted from the API's access log.
 - **Workspaces and roles** (spec 016). Connections belong to a workspace; people are viewers,
   editors or admins of workspaces. Viewers see a workspace's scans, checks, findings and
   history; editors also scan, upload and change checks, findings and schedules; admins rename

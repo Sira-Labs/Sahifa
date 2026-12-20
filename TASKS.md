@@ -992,7 +992,13 @@ databases and files, and get in by invitation link; staging serves demos.
         the overall of the connection's newest succeeded scan with one decimal, green at 80,
         amber at 60, red below; `no scan` / `no score` in grey otherwise; 401 without a valid
         token and 404 for a connection outside the token's workspace. `Cache-Control:
-        no-store`, and the connection name and workspace are not in the badge.
+        no-store`, the connection name and workspace are not in the badge, and the token is
+        redacted from the API's access log (`<redacted>`).
+      - Review follow-ups (CodeRabbit, head 4ca4e53): only an exact `Bearer` scheme claims
+        the request (`Basic` at the proxy's gate and other words keep the sign-in path, which
+        the quickstart's proxy-mode run needs); the badge token is redacted from
+        `uvicorn.access` records; a revocation locks the token row (`FOR UPDATE`) so two
+        concurrent deletes write one `token.revoked` entry.
       - No web page: the routes are the surface, as with the LLM gateway (spec 039).
 - [ ] **S12-1b Scheduled email or PDF reports** (the rest of S12-1): a report delivered on a
       schedule needs SMTP configured on the install (`SAHIFA_SMTP_*`) or a PDF renderer; not

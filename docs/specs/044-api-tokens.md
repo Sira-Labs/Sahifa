@@ -98,6 +98,10 @@ needed (an `<img>` cannot send headers).
 - The answer is `image/svg+xml; charset=utf-8`, `Cache-Control: no-store`, a 130×20 badge with
   the label `sahifa` and the value; the connection name and the workspace are not in it. The
   `<title>` names the score for screen readers.
+- The token itself is not logged: `logging.TokenQueryFilter` (installed on `uvicorn.access` by
+  `configure()`) replaces the `token` query value in the request line with `<redacted>`. The
+  app's own request log writes the path only. (The Caddy edge of the web image enables no
+  access log; a proxy the operator puts in front is outside Sahifa.)
 
 ### Audit
 

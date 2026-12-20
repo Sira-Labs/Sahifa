@@ -253,6 +253,11 @@ async def test_unknown_malformed_and_revoked_tokens_are_401(world: World) -> Non
         f"/api/scans/{world.tree['scan']}", headers={"Authorization": "Basic dXNlcjpwdw=="}
     )
     assert basic.status_code == 200, basic.text
+    # Only the exact `Bearer` scheme claims the request; another word keeps the cookie path.
+    other_scheme = await world.admin.get(
+        f"/api/scans/{world.tree['scan']}", headers={"Authorization": "BearerX abc"}
+    )
+    assert other_scheme.status_code == 200, other_scheme.text
     # Without any credential the existing answer stays.
     async with badge_client(world.env.app) as c:
         r = await c.get(f"/api/scans/{world.tree['scan']}")

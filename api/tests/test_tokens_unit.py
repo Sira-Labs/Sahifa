@@ -4,10 +4,12 @@ header, the badge's text, colour and SVG."""
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 
 import pytest
 
+from sahifa.logging import TokenQueryFilter
 from sahifa.services.tokens import (
     PREFIX,
     SHOWN_PREFIX,
@@ -90,3 +92,39 @@ def test_badge_svg_escapes_its_text() -> None:
     svg = badge_svg("<script>&", "#6e7781")
     assert "<script>" not in svg
     assert "&lt;script&gt;&amp;" in svg
+
+
+def test_access_log_filter_redacts_the_token_in_the_query() -> None:
+    """The badge's token travels in the query; uvicorn's access line must not keep it."""
+    record = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        1,
+        "%s - %s",
+        ("1.2.3.4:5", "GET", "/api/badges/x.svg?token=sfh_secret&a=1", "1.1", 200),
+        None,
+    )
+    assert TokenQueryFilter().filter(record)
+    assert record.args == (
+        "1.2.3.4:5",
+        "GET",
+        "/api/badges/x.svg?token=<redacted>&a=1",
+        "1.1",
+        200,
+    )
+
+
+def test_access_log_filter_leaves_other_lines_alone() -> None:
+    record = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        1,
+        "%s - %s",
+        ("1.2.3.4:5", "GET", "/api/scans?limit=5", "1.1", 200),
+        None,
+    )
+    assert TokenQueryFilter().filter(record)
+    assert isinstance(record.args, tuple)
+    assert record.args[2] == "/api/scans?limit=5"

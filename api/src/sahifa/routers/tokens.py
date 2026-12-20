@@ -98,7 +98,7 @@ async def revoke_token(
     db: AsyncSession = Depends(session),
     caller: Access = Depends(access),
 ) -> Response:
-    row = await db.get(ApiToken, token_id)
+    row = await db.get(ApiToken, token_id, with_for_update=True)
     if row is None:
         raise HTTPException(404, "token not found")
     caller.require(row.workspace_id, "admin", action="token.revoke")
