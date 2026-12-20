@@ -351,3 +351,197 @@ def test_adjacent_duplicate_rows_in_a_table_above_the_read_limit_are_found(tmp_p
     assert 0 < result.evaluated <= entity.MATCH_ROWS
     assert result.failed > 0
     assert result.population == customers.population
+
+
+def test_exact_duplicates_groups_rows_equal_after_normalisation() -> None:
+    """Above the read limit the check compares rows identical after normalisation; a row of
+    nothing but NULL or empty values identifies no record (DeepSeek review of #103)."""
+    rows = [
+        (1, "Anna Schmidt", "anna@example.org", "+49 30 1"),
+        (2, "  anna  schmidt ", "ANNA@EXAMPLE.ORG", "+49 30 1"),
+        (3, "Bilal Yilmaz", "bilal@example.org", "+49 30 2"),
+        (4, None, None, None),
+        (5, "", None, ""),
+    ]
+    found = entity.exact_duplicates(["name", "email", "phone"], rows)
+    assert [cluster.ids for cluster in found.clusters] == [(1, 2)]
+    assert found.duplicates == 1 and found.rows == 5 and found.exact
+    example = found.examples()[0][0]
+    assert "(identical after normalisation)" in example and "match weight" not in example
+
+
+def test_a_table_above_the_read_limit_compares_records_identical_after_normalisation(
+    tmp_path: Path,
+) -> None:
+    """Above MATCH_ROWS the read is a sample by record content: a pair identical after
+    normalisation is read together and counted, a pair that differs in one compared value (a
+    typo in the phone) is not claimed — the check says so in its summary (DeepSeek review of
+    #103: a content sample cannot keep a fuzzy pair together)."""
+    import duckdb
+
+    db = tmp_path / "store.duckdb"
+    con = duckdb.connect(str(db))
+    con.execute("CREATE TABLE customers (name VARCHAR, email VARCHAR, phone VARCHAR, city VARCHAR)")
+    for i in range(2_200):
+        row = [f"Person {i}", f"p{i}@example.org", f"+49 30 {1000000 + i}", "Berlin"]
+        con.execute("INSERT INTO customers VALUES (?, ?, ?, ?)", row)
+        if i < 20:
+            # identical after normalisation: the spaces doubled and the e-mail in capitals
+            con.execute(
+                "INSERT INTO customers VALUES (?, ?, ?, ?)",
+                [f"  Person  {i} ", f"P{i}@EXAMPLE.ORG", f"+49 30 {1000000 + i}", "Berlin"],
+            )
+        elif 100 <= i < 600:
+            # a typo in one compared value: the very near-duplicate the model would link
+            con.execute(
+                "INSERT INTO customers VALUES (?, ?, ?, ?)",
+                [f"Person {i}", f"p{i}@example.org", f"+49 30 {1000000 + i + 5}", "Berlin"],
+            )
+    con.close()
+    report = run_scan(str(db), ScanOptions(sample_rows=0, now=NOW))
+    results = near_duplicates(report)
+    assert results, "the identical copies of a table above the read limit are found"
+    result = results[0]
+    assert result.evaluated <= entity.MATCH_ROWS and result.failed <= 20
+    assert "identical duplicates of another row after normalisation" in result.summary
+    assert "not probable duplicates" in result.summary
+    # every counted row is one of the 20 exact copies; the 500 typo copies are not claimed
+    assert 0 < result.failed <= 20
+
+
+def test_a_table_above_the_read_limit_with_only_typo_duplicates_claims_no_finding(
+    tmp_path: Path,
+) -> None:
+    """A table whose only duplicates differ in a compared value is left without the check above
+    MATCH_ROWS: the summary of a remaining one says the comparison is exact, and the scan does
+    not report probable duplicates it cannot sample (DeepSeek review of #103)."""
+    import duckdb
+
+    db = tmp_path / "store.duckdb"
+    con = duckdb.connect(str(db))
+    con.execute("CREATE TABLE customers (name VARCHAR, email VARCHAR, phone VARCHAR, city VARCHAR)")
+    for i in range(2_200):
+        con.execute(
+            "INSERT INTO customers VALUES (?, ?, ?, ?)",
+            [f"Person {i}", f"p{i}@example.org", f"+49 30 {1000000 + i}", "Berlin"],
+        )
+        if i % 50 == 0:
+            con.execute(
+                "INSERT INTO customers VALUES (?, ?, ?, ?)",
+                [f"Person {i}", f"p{i}@example.org", f"+49 30 {1000000 + i + 5}", "Berlin"],
+            )
+    con.close()
+    report = run_scan(str(db), ScanOptions(sample_rows=0, now=NOW))
+    assert near_duplicates(report) == []
+    assert not [f for f in report.findings if f.check_type == CHECK]
+
+
+def test_a_contract_listing_the_columns_in_another_order_shares_the_read(
+    shop: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A saved check naming the compared columns in another order shares the read, the sample
+    and the comparison of the generated one — one call of the comparison for both (DeepSeek
+    review of #103: the criterion was ticked without a test)."""
+    calls: list[tuple[str, ...]] = []
+    real = entity.resolve
+
+    def counting(columns: Any, rows: Any) -> entity.Resolution:
+        calls.append(tuple(columns))
+        return real(columns, rows)
+
+    monkeypatch.setattr(entity, "resolve", counting)
+    first = run_scan(str(shop), ScanOptions(sample_rows=0, now=NOW))
+    spec = near_duplicates(first)[0].spec
+    calls.clear()
+    saved = spec.model_copy(
+        update={
+            "id": f"{CHECK}:customers:reversed",
+            "columns": list(reversed(spec.columns)),
+            "origin": "manual",
+            "kind": "manual",
+        }
+    )
+    report = run_scan(str(shop), ScanOptions(sample_rows=0, now=NOW), saved={"customers": [saved]})
+    assert calls.count(tuple(sorted(spec.columns))) == 1
+    results = near_duplicates(report)
+    assert len(results) == 2
+    assert {r.evaluated for r in results} == {1010} and {r.failed for r in results} == {10}
+
+
+def test_a_model_that_fails_proposes_no_near_duplicate_check(
+    shop: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An error of the model during generation costs the check, not the table: the scan ends
+    and the asset keeps its other results (spec 042 §5, DeepSeek review of #103)."""
+    from sahifa_core.errors import SourceError
+
+    def failing(columns: Any, rows: Any) -> entity.Resolution:
+        raise SourceError("the model could not be fitted")
+
+    monkeypatch.setattr(entity, "resolve", failing)
+    report = run_scan(str(shop), ScanOptions(sample_rows=0, now=NOW))
+    customers = next(a for a in report.assets if a.ref.label == "customers")
+    assert customers.error is None
+    assert near_duplicates(report) == []
+    assert customers.checks, "the table keeps its other checks"
+
+
+def test_a_saved_near_duplicate_check_that_cannot_run_costs_only_itself(
+    shop: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A saved check whose evaluation raises is listed as cannot_run; the table keeps its
+    other results (spec 042 §5, DeepSeek review of #103)."""
+    from sahifa_core.errors import SourceError
+
+    first = run_scan(str(shop), ScanOptions(sample_rows=0, now=NOW))
+    spec = near_duplicates(first)[0].spec
+    saved = spec.model_copy(
+        update={
+            "id": f"{CHECK}:customers:saved",
+            "origin": "manual",
+            "kind": "manual",
+            "status": CheckStatus.ACTIVE,
+        }
+    )
+
+    def failing(columns: Any, rows: Any) -> entity.Resolution:
+        raise SourceError("the model could not be fitted")
+
+    monkeypatch.setattr(entity, "resolve", failing)
+    report = run_scan(str(shop), ScanOptions(sample_rows=0, now=NOW), saved={"customers": [saved]})
+    customers = next(a for a in report.assets if a.ref.label == "customers")
+    assert customers.error is None
+    assert {u.spec.id: u.reason for u in customers.unevaluated}.get(saved.id) == "cannot_run"
+    assert customers.checks, "the table keeps its other checks"
+
+
+def test_a_sampled_table_scales_the_duplicate_count_to_the_table() -> None:
+    """Both rows of a pair must survive the connector's sample (probability (S/N)²), so the
+    read shows a share smaller by S/N; the count is scaled by N/S and never above the rows read
+    (CodeRabbit review of #103: duplicate-aware estimate)."""
+    from typing import cast
+
+    from sahifa_core.checks.base import Context
+    from sahifa_core.checks.catalogue import NearDuplicates
+    from sahifa_core.models import AssetProfile, AssetRef
+
+    nothing = cast(Any, None)
+    sampled = Context(
+        asset=AssetProfile(ref=AssetRef(name="customers"), population=1_000, sample_rows=100, sampled=True),
+        assets={},
+        src=nothing,
+        rel=nothing,
+        scan_time=NOW,
+    )
+    assert NearDuplicates._scaled(3, 50, sampled) == 30
+    assert NearDuplicates._scaled(60, 50, sampled) == 50
+    full = Context(
+        asset=AssetProfile(
+            ref=AssetRef(name="customers"), population=1_000, sample_rows=1_000, sampled=False
+        ),
+        assets={},
+        src=nothing,
+        rel=nothing,
+        scan_time=NOW,
+    )
+    assert NearDuplicates._scaled(3, 50, full) == 3

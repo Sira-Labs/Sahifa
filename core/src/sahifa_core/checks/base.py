@@ -206,6 +206,11 @@ class Check:
     def summary(self, spec: CheckSpec, n: int, k: int) -> str:
         return f"{k:,} of {n:,} rows fail {self.title.lower()} in {where(spec)} ({pct(k, n)})."
 
+    def summary_for(self, spec: CheckSpec, n: int, k: int, ctx: Context) -> str:
+        """The summary a result carries: `summary`, unless the check's wording depends on what
+        the scan measured of the asset (spec 042: exact or modelled linkage)."""
+        return self.summary(spec, n, k)
+
 
 def where(spec: CheckSpec) -> str:
     target = spec.column or ", ".join(spec.columns)

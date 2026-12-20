@@ -290,6 +290,7 @@ COLUMN_KINDS: dict[str, frozenset[str]] = {
     "sah.volume_trend": TEMPORAL,
     "sah.column_order": NUMERIC | TEMPORAL,
     "sah.range": NUMERIC | TEMPORAL,
+    "sah.near_duplicates": TEXTUAL,
 }
 
 

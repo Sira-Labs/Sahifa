@@ -962,6 +962,27 @@ databases and files, and get in by invitation link; staging serves demos.
         compared value is underestimated by about `step` (documented in spec 042 behaviour 2
         and the catalogue); the `cannot_run` tests of spec §5 and a test for the column-order
         cache key are still missing.
+      - Fourth review round (DeepSeek, 1 blocking; CodeRabbit Major + minors): above
+        `MATCH_ROWS` the model is not fitted and the check compares the rows identical after
+        normalisation (`entity.exact_duplicates` — both rows of such a pair share the record
+        hash and are read together or neither, so the count is unbiased); the summary says
+        "identical duplicates of another row after normalisation … not probable duplicates"
+        and the examples read `(identical after normalisation)`. A pair that differs in a
+        compared value (a typo) is therefore not claimed above the limit — a table with only
+        such pairs gets no check (DeepSeek had shown the 1/step² under-count with planted
+        typo pairs). `records_sql` wraps the read in `ctx.rel.query` (the sample CTE on
+        Postgres); `_scaled` multiplies the duplicate count by `population/sample_rows` when
+        the scan sampled the table (both rows must survive that sample; never above the rows
+        read); `"sah.near_duplicates": TEXTUAL` in `COLUMN_KINDS`; `Check.summary_for` lets
+        the wording depend on the asset. Tests: `exact_duplicates` groups + ignores blank
+        rows, a 2,200-row table with 20 exact and 500 typo copies counts at most the exact
+        ones, a typo-only table claims no check, the reversed column order calls `resolve`
+        once, a failing model proposes none and a saved check that raises is `cannot_run`,
+        `_scaled`; the three new tests were red before the change. Still open: rows identical
+        in the compared columns tie in the id order (counts unaffected; claim narrowed in
+        spec 042 and the catalogue); the DuckDB 1.x `BIT(60)` cast (`duckdb>=2.0` in
+        `pyproject.toml` is 2.0.1 in the lock) and the source-read failure of `generate` as
+        `cannot_run` (CodeRabbit minors) are follow-ups.
 
 ## Sprint 11 — lineage root cause, store health (R3)
 

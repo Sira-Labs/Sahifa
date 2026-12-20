@@ -29,9 +29,14 @@ merge them or find the import that wrote them twice.
   personal-column gate of spec 037 does not apply (the linkage compares the columns, it does
   not count their values).
 - Summary: "10 of the 1,010 rows compared in customers are probable duplicates of another row (0.99 %)."
+  Above `MATCH_ROWS` the comparison is exact after normalisation and the summary says so:
+  "10 of the 1,010 rows compared in customers are identical duplicates of another row after
+  normalisation (0.99 %); above 2,000 rows the check compares records identical after
+  normalisation, not probable duplicates."
   Examples: "Anna  Schmidt | ANNA.SCHMIDT1@EXAMPLE.ORG | +49 30 1000001 ≈ … (match weight
   13.0)" — the two linked rows' compared values (each cut at 40 characters) and the weight,
   masked as a whole when a compared column is a personal type (`semantics.mask`, ADR-0006).
+  Above `MATCH_ROWS` the examples read `(identical after normalisation)` instead of a weight.
 
 ## Behaviour
 
@@ -53,13 +58,16 @@ merge them or find the import that wrote them twice.
    free keeps the sampling noise under the `LIMIT`. The rows are numbered by
    `row_number() OVER (ORDER BY <hash>, <columns>)` as their id (`sahifa_uid`, or a name no
    source column has — the comparison is case-insensitive, as SQL identifiers are), so the
-   ids do not depend on the engine's scan order. The generation and the evaluation share
-   that read (`Context.extra["near_duplicates"]`, keyed by the columns in name order), so the
-   check costs one query and a contract listing the columns in another order reads the same
-   rows. A pair of records that differ in a compared value (a typo, another spelling) has
-   two hashes and is read independently on each side (probability 1/step²), so a share of
-   such near-duplicate pairs is underestimated by about `step`; identical records after
-   normalisation — the planted duplicates of the shop included — are estimated without bias.
+   ids follow the records' values rather than the engine's scan order (rows identical in the
+   compared columns tie and may swap ids; the counts do not depend on that). The generation
+   and the evaluation share that read (`Context.extra["near_duplicates"]`, keyed by the
+   columns in name order), so the check costs one query and a contract listing the columns in
+   another order reads the same rows. A pair of records that differ in a compared value (a
+   typo, another spelling) has two hashes and would be read independently on each side
+   (probability 1/step²): a content sample cannot keep such a pair together, so above
+   `MATCH_ROWS` the check does not claim probable duplicates — it compares the rows
+   identical after normalisation (behaviour 5b), whose two rows share their hash and are in
+   the sample or neither, without bias.
 3. **Normalised values** (`entity.normalise`): lower case with runs of whitespace as one
    space; NULL stays NULL. The model compares the normalised values, so `"Anna  Schmidt"`
    meets `"Anna Schmidt"` and an e-mail in capitals its lowercase form.
@@ -86,17 +94,30 @@ merge them or find the import that wrote them twice.
    A model that raises costs that check only: `generate` logs `near_duplicates.failed` and
    proposes nothing; an evaluation that raises marks the check unevaluated (`cannot_run`),
    never the asset's failure.
+   - **Above `MATCH_ROWS`** the model is not fitted: `entity.exact_duplicates` groups the
+     rows read that are identical after normalisation (all compared values equal after
+     `entity.normalise`; a row whose compared values are all NULL or empty identifies no
+     record and is no duplicate). Both rows of such a pair share the record hash of the read
+     and are in the sample or neither, so the count estimates the table without bias; the
+     check's summary says the comparison is exact, and a pair that differs in a compared
+     value (a typo) is not claimed. `generate` proposes the check only when a group exists.
 6. **Clusters and failing rows**: the linked pairs joined (connected components); a cluster
    of m rows is one entity written m times. `failed` = every row of a cluster but the first
    (its smallest id): for the faulty shop's customers 10 of 1,010 rows. `evaluated` = rows
    read. A row-level check: the population for the 95 % interval is the table's own row count
    (the content sample of the read estimates the table's share; not the rows read and not
    `n * population / sample_rows`), and tolerance is 0 (a rule): one probable duplicate
-   pair is a finding. The read query is kept in the finding's `sql` (`records_sql`).
+   pair is a finding. When the scan sampled the table, both rows of a pair must survive the
+   connector's sample (probability `(sample_rows/population)²`), so the read shows a share
+   smaller by `sample_rows/population`: `failed` is scaled by `population/sample_rows` (never
+   above the rows read) and the interval follows. The read query is kept in the finding's
+   `sql` (`records_sql`, through the relation's prefix so a Postgres finding carries its
+   sample CTE).
 7. **Examples**: the strongest link of each of at most five clusters, strongest first, as the
-   two rows' compared values and `(match weight w)`; the example's count is the cluster's
-   number of rows. Because the compared columns of the shop include e-mail, IBAN and phone,
-   the examples are masked (`ValueCount.masked`).
+   two rows' compared values and `(match weight w)` — or `(identical after normalisation)`
+   above `MATCH_ROWS`; the example's count is the cluster's number of rows. Because the
+   compared columns of the shop include e-mail, IBAN and phone, the examples are masked
+   (`ValueCount.masked`).
 8. **Not in the accuracy benchmark**: mined from the rows as records, not proposed column by
    column (`generated = False`, like `sah.custom_sql`); `test_accuracy.py` lists
    `sah.near_duplicates` with the checks outside `CHECKS`. No explanation segment (spec 030)
@@ -130,6 +151,16 @@ merge them or find the import that wrote them twice.
       originals gets its copies found — the content sample reads both rows of a copy or
       neither — the ratio is estimated against the table's rows and the 95 % interval has
       width; a contract listing the compared columns in another order reads the same rows.
+- [x] Above `MATCH_ROWS` a copy identical after normalisation is found and a copy that
+      differs in one compared value (a typo in the phone) is not claimed: a table with only
+      typo duplicates gets no check, and a table with both reports the summary "identical
+      duplicates of another row after normalisation … not probable duplicates". `entity.exact_duplicates`
+      groups rows equal after normalisation and ignores a row of only NULL/empty values.
+- [x] A `records` finding's `sql` is wrapped in the relation's prefix (the sample CTE on
+      Postgres); a sampled table's duplicate count is scaled by `population/sample_rows` and
+      never exceeds the rows read.
+- [x] A model error during generation proposes no check and keeps the table's other results;
+      a saved check whose evaluation raises is listed as `cannot_run`, not the asset's error.
 - [x] A source column called `sahifa_uid` or `SAHIFA_UID` keeps its own values (the alias is
       renamed case-insensitively); a `records` finding carries its read query in `sql`.
 

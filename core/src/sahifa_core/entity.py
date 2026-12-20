@@ -8,11 +8,13 @@ reaches `THRESHOLD` is a probable duplicate pair; the rows of one cluster of lin
 entity written more than once.
 
 The module is pure: it reads no source. `resolve` takes the rows it is given (the scan reads
-them, `scan.NearDuplicates`), so the same rows always give the same links.
+them, `scan.NearDuplicates`), so the same rows always give the same links. `exact_duplicates`
+compares rows identical after normalisation, the comparison the scan uses above `MATCH_ROWS`.
 """
 
 from __future__ import annotations
 
+import itertools
 import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -25,8 +27,9 @@ log = logging.getLogger(__name__)
 #: The columns a linkage compares, at most: the most distinct ones, as an identifier tells
 #: rows apart.
 MAX_COLUMNS = 5
-#: Rows read for the linkage: a blocking rule's candidate pairs grow with the square of its
-#: largest block, so a table with more rows is linked on its first MATCH_ROWS rows.
+#: Rows read for the check: a blocking rule's candidate pairs grow with the square of its
+#: largest block, so a table with more rows is read as a sample by record content and compared
+#: exactly after normalisation (`exact_duplicates`), not linked by the model.
 MATCH_ROWS = 2_000
 #: Rows fewer than this cannot fit a model: nothing is linked.
 MIN_ROWS = 30
@@ -77,6 +80,9 @@ class Resolution:
     links: tuple[Link, ...] = ()
     clusters: tuple[Cluster, ...] = ()
     table: tuple[tuple[Any, ...], ...] = ()
+    # True when the rows were compared exactly after normalisation (`exact_duplicates`), not
+    # linked by the model: the examples then carry no match weight.
+    exact: bool = False
 
     @property
     def duplicates(self) -> int:
@@ -93,12 +99,8 @@ class Resolution:
             left, right = values.get(cluster.left), values.get(cluster.right)
             if left is None or right is None:
                 continue
-            out.append(
-                (
-                    f"{_record(left)} ≈ {_record(right)} (match weight {cluster.weight:.1f})",
-                    len(cluster.ids),
-                )
-            )
+            said = "(identical after normalisation)" if self.exact else f"(match weight {cluster.weight:.1f})"
+            out.append((f"{_record(left)} ≈ {_record(right)} {said}", len(cluster.ids)))
         return out
 
 
@@ -156,6 +158,36 @@ def resolve(columns: Sequence[str], rows: Sequence[Sequence[Any]]) -> Resolution
     links = _predict(cols, table, normalised, blocking)
     clusters = _clusters(links)
     return Resolution(len(table), cols, tuple(links), tuple(clusters), table)
+
+
+def exact_duplicates(columns: Sequence[str], rows: Sequence[Sequence[Any]]) -> Resolution:
+    """The rows that repeat another row after normalisation (spec 042, above the read limit).
+
+    Above `MATCH_ROWS` the scan reads a consistent sample by the content of the compared
+    columns: both rows of a record identical after normalisation are in it or neither, so the
+    count estimates the table without bias. The Fellegi–Sunter model is fitted only on a full
+    sample of at most `MATCH_ROWS` rows and is not used here; the pairs are the groups of rows
+    whose normalised values are equal. A row whose compared values are all NULL or empty
+    identifies no record and is not a duplicate of another."""
+    cols = tuple(str(c) for c in columns)
+    table = tuple(tuple(r) for r in rows)
+    groups: dict[tuple[str | None, ...], list[int]] = {}
+    for row in table:
+        key = tuple(normalise(row[i + 1]) for i in range(len(cols)))
+        if all(value is None or value == "" for value in key):
+            continue
+        groups.setdefault(key, []).append(int(row[0]))
+    links: list[Link] = []
+    clusters: list[Cluster] = []
+    for ids in groups.values():
+        if len(ids) < 2:
+            continue
+        ids = sorted(ids)
+        links.extend(Link(left=a, right=b, weight=0.0, probability=1.0) for a, b in itertools.pairwise(ids))
+        clusters.append(Cluster(ids=tuple(ids), left=ids[0], right=ids[1], weight=0.0))
+    links.sort(key=lambda link: (link.left, link.right))
+    clusters.sort(key=lambda cluster: cluster.ids)
+    return Resolution(len(table), cols, tuple(links), tuple(clusters), table, exact=True)
 
 
 def header_names(cols: Sequence[str]) -> tuple[str, list[str], list[str]]:

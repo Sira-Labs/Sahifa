@@ -865,7 +865,7 @@ def result_of(
         low=low,
         high=high,
         passed=passed,
-        summary=c.summary(s, n, k),
+        summary=c.summary_for(s, n, k, ctx),
         next_step=c.next_step,
         examples=shown,
         sql=sql,

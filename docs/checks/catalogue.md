@@ -289,24 +289,29 @@ subdivisions, NUTS regions, ICD-10).
   one space, the values joined with `chr(31)`) hashes — `md5` of the record, its first 15
   hex digits — to one bucket of `step = ceil(sample rows / (0.9 × 2,000))`. Identical
   records share a hash and are read together, so a copy written right after its original is
-  never skipped (a stride over row numbers missed every adjacent pair); rows that differ in
-  a compared value are read independently on each side, so a share of such pairs is
-  underestimated by about `step`. Row ids come from
-  `row_number() OVER (ORDER BY <hash>, <columns>)`, so they do not depend on the engine's
-  scan order. Every compared column is a Jaro-Winkler comparison (exact, ≥ 0.9, ≥ 0.7, else) on
-  its value lower-cased with runs of whitespace as one space; the candidate pairs come from
-  blocking rules on the first `BLOCK_CHARS` (3) characters of a column's value (a column
-  whose largest block would have more than `MAX_BLOCK` (250) rows is no blocking key). The
-  model is fitted unsupervised on those rows: u by random sampling with a fixed seed, m by
+  never skipped (a stride over row numbers missed every adjacent pair); **above `MATCH_ROWS`
+  the model is not fitted**: the check compares the rows identical after normalisation
+  (`entity.exact_duplicates`), for which both rows of a pair are in the sample or neither.
+  A pair that differs in a compared value (a typo) is not claimed above the limit — the
+  summary says so, and a table with only such pairs gets no check. Row ids come from
+  `row_number() OVER (ORDER BY <hash>, <columns>)`, so they follow the records' values
+  rather than the engine's scan order (rows identical in the compared columns tie). Every
+  compared column is a Jaro-Winkler comparison (exact, ≥ 0.9, ≥ 0.7, else) on its value
+  lower-cased with runs of whitespace as one space; the candidate pairs come from blocking
+  rules on the first `BLOCK_CHARS` (3) characters of a column's value (a column whose
+  largest block would have more than `MAX_BLOCK` (250) rows is no blocking key). The model
+  is fitted unsupervised on those rows: u by random sampling with a fixed seed, m by
   expectation-maximisation on the blocking key with the most distinct prefixes (the finest
   blocks), so the same sample gives the same links.
-- **Proposed:** the check exists when the model links at least one pair with a match
-  probability of at least `THRESHOLD` (0.9). **Columns:** the compared columns.
+- **Proposed:** the check exists when the comparison finds at least one pair (match
+  probability of at least `THRESHOLD` (0.9) from the model, or a group identical after
+  normalisation above `MATCH_ROWS`). **Columns:** the compared columns.
 - **Fails:** every row of a linked cluster but its first (the rows one entity is written as).
   An example names two such rows (each its compared values, cut at 40 characters) and the
-  match weight of the link that joined them; it is masked when a compared column is a
-  personal type, as every example of such a check.
-- **Summary:** "10 of the 1,010 rows compared in customers are probable duplicates of another row (0.99 %)." The 95 % interval uses the table's row count as the population, also when the read is a content sample above `MATCH_ROWS`. A `records` finding carries its read query in `sql`.
+  match weight of the link that joined them — or `(identical after normalisation)` above
+  `MATCH_ROWS`; it is masked when a compared column is a personal type, as every example of
+  such a check.
+- **Summary:** "10 of the 1,010 rows compared in customers are probable duplicates of another row (0.99 %)." Above `MATCH_ROWS`: "… are identical duplicates of another row after normalisation (…); above 2,000 rows the check compares records identical after normalisation, not probable duplicates." The 95 % interval uses the table's row count as the population, also when the read is a content sample above `MATCH_ROWS`; when the scan sampled the table, the count is scaled by `population/sample_rows` (both rows of a pair must survive that sample). A `records` finding carries its read query in `sql`, through the relation's prefix (the sample CTE on Postgres).
 - **Not in the accuracy benchmark:** mined from the rows as records (`generated = False`),
   like `sah.custom_sql`; `test_entity_resolution.py` holds the planted-duplicate tests.
   The shop's faulty twin writes `max(2, customers // 100)` customers twice (doubled spaces
