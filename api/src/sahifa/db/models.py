@@ -81,6 +81,8 @@ FINDING_ACTIONS = (
 NOTE_MAX = 1000
 # The LLM gateway's ledger (spec 039): what an OpenAI-compatible endpoint answered, in tokens.
 LLM_STATUSES = ("ok", "error")
+# Where a column lineage edge was read (spec 044): view SQL, dbt model SQL, OpenLineage.
+LINEAGE_SOURCES = ("view", "dbt", "openlineage")
 
 
 class Connection(Base):
@@ -765,4 +767,48 @@ class RuleProposal(Base):
     reasoning: Mapped[str] = mapped_column(Text)
     model: Mapped[str] = mapped_column(Text)
     created_by: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class LineageEdge(Base):
+    """One column's value coming from another column (spec 044), per connection.
+
+    `source` says where the edge was read: the SQL of a view (a scan replaces all view edges
+    of its connection), a dbt model or an OpenLineage event (an import replaces the edges of
+    the downstream assets it names). Workspace-owned through its connection; under
+    row-level security."""
+
+    __tablename__ = "lineage_edges"
+    __table_args__ = (
+        CheckConstraint(f"source IN {LINEAGE_SOURCES}", name="ck_lineage_edges_source"),
+        UniqueConstraint(
+            "connection_id",
+            "source",
+            "downstream_namespace",
+            "downstream_asset",
+            "downstream_column",
+            "upstream_namespace",
+            "upstream_asset",
+            "upstream_column",
+            name="uq_lineage_edges_edge",
+        ),
+        Index("ix_lineage_edges_workspace_id", "workspace_id"),
+        Index("ix_lineage_edges_connection_id", "connection_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    workspace_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("workspaces.id", ondelete="RESTRICT", name="fk_lineage_edges_workspace_id"),
+        server_default=FetchedValue(),
+    )
+    connection_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("connections.id", ondelete="CASCADE"))
+    source: Mapped[str] = mapped_column(String(20))
+    downstream_namespace: Mapped[str] = mapped_column(Text, server_default="")
+    downstream_asset: Mapped[str] = mapped_column(Text)
+    downstream_column: Mapped[str] = mapped_column(Text)
+    upstream_namespace: Mapped[str] = mapped_column(Text, server_default="")
+    upstream_asset: Mapped[str] = mapped_column(Text)
+    upstream_column: Mapped[str] = mapped_column(Text)
+    expression: Mapped[str | None] = mapped_column(Text)
+    scan_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("scans.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

@@ -861,6 +861,65 @@ databases and files, and get in by invitation link; staging serves demos.
 
 ## Sprint 11 — lineage root cause, store health (R3)
 
+- [x] **S11-1 Column lineage and a finding's root cause upstream** — `docs/specs/044-lineage-root-cause.md` (20 Dec)
+      - A scan reads the SQL of every view of the source (`view_definition`: `duckdb_views().sql` for a
+        `.duckdb` database, `pg_get_viewdef` for Postgres) and parses it with SQLGlot into column edges
+        `upstream ← downstream` (`sahifa_core.lineage.parse_view`): aliases and expressions
+        (`lower(email)`), joins, CTEs, subqueries and `UNION` by position; `*` and `alias.*` expand to
+        the columns the scan profiled (`known`), an unknown table gives `*` edges. The view's columns
+        come from the catalog by position, since an unaliased expression has no name in its SQL. A view
+        whose SQL cannot be read or parsed is in `ScanReport.lineage` with `error`; the scan still
+        succeeds. Report version 3.
+      - `parse_dbt` turns dbt Jinja into SQL (`ref` → the model's namespace and model name, `source` →
+        schema and table, `this`, `config`, blocks and comments removed; any other `{{ … }}` is a
+        `LineageError`, not a guess) and `openlineage_edges` reads `columnLineage` facets of output
+        datasets (`db.schema.table` → namespace `schema`, asset `table`, as Sahifa's assets are).
+      - Table `lineage_edges` (migration 0020) under the connection's workspace (trigger and forced
+        RLS); a scan replaces the connection's `view` edges in its own transaction, imports replace
+        only the `dbt` or `openlineage` edges of the downstream assets they name. `move_connection`
+        moves them; the tenancy tests carry a row of the table.
+      - Routes: `GET /api/connections/{id}/lineage` (viewer), `POST …/lineage/dbt` and
+        `POST …/lineage/openlineage` (editor, 422 for bad events or models over the limits, a broken
+        model reported per model and its earlier edges kept), `GET /api/findings/{id}/lineage`
+        (viewer): every upstream column with its path, `root` where the chain ends, and the id and
+        severity of an unresolved finding on that column (most severe; the finding asked for is not
+        its own root cause — the walk starts above it). An asset-level check or a column without edges
+        answers `upstream: []` with a `message`.
+      - The upstream walk is cycle-safe and stops after 8 hops; a `*` edge on the downstream side
+        stands for every column of that view.
+      - No web view: the routes are the surface until a console story.
+      - Tests: `core/tests/test_lineage.py`, `test_scan.py` (a `.duckdb` view, a view the parser
+        rejects, a view without a definition), `test_postgres.py` (`pg_get_viewdef` against a
+        live schema, relations are schema-qualified), `api/tests/test_lineage.py`, and the route
+        in `api/tests/test_matrix.py`.
+      - Review of #105 (CodeRabbit): `pg_get_viewdef` is deparsed under
+        `SET LOCAL search_path = pg_catalog`, so relations come back schema-qualified (a view in
+        `analytics` reading `public.orders` is not `analytics.orders`); a `ref`/`source` argument
+        that is not a string literal (`ref(var('x'))`) is an error; a qualified projection
+        matches the visible alias (`FROM backup orders`); CTE and subquery alias column lists
+        rename outputs by position; a `UNION` keeps each branch's expression per edge and an
+        unknown-width branch applies to every column; `WITH RECURSIVE r` gets an empty binding of
+        itself while it is defined, so a CTE named like the table it reads keeps the edge; an
+        explicit DuckDB `main.x` is the empty namespace and an unknown unqualified table falls
+        back to `""`; `SELECT *` over an unknown table gives one `*` upstream per known view
+        column; `{"outputs": null}` is 422; an OpenLineage facet with no fields clears the
+        dataset's edges (`openlineage_datasets`); imports hold the connection's row locked
+        `FOR UPDATE` from the role check to commit (against a concurrent move and concurrent
+        imports); finding lineage reads every edge of the connection, not the listing's 20,000;
+        a root is a column with no edge leaving it, independent of edge order; a scanned view
+        without a definition is an error entry. Not changed: identifiers that differ only by
+        case (quoted `"Code"` and `"code"`) fold together — out of scope in spec 044.
+      - Review of #105 (Hermes, Fable + GLM): the dbt Jinja pass is one linear scan (`str.find`
+        for each closer) instead of lazy regexes that ran quadratically on an unterminated
+        opener (135 s for 200,000 characters of `{{`); the SQL is parsed in a worker thread
+        (`anyio.to_thread.run_sync`) after the connection's row lock is released and re-taken
+        only for the replace, so a slow parse neither blocks the event loop nor holds the
+        connection row; a scalar subquery in a projection resolves its own `FROM` (and falls
+        back to the outer sources for a correlated name) instead of taking the outer table's
+        columns; a table function in `FROM` gives no empty-named asset; `{{ this }}` is in the
+        model's namespace and the self-reference check folds case; `RecursionError` becomes a
+        `LineageError`; `{% else %}`/`{% elif %}`/`{% for %}` blocks and `{{- … -}}` are
+        handled (error / accepted).
 - [x] **S11-2 Store health report: evidence, a next step and the R3 items** — `docs/specs/045-store-health-report.md` (20 Dec)
       - Every `HealthItem` carries `evidence` (the measured fact) and `next_step` (the action);
         both optional in the model, so an older report loads with `None`. `sahifa scan

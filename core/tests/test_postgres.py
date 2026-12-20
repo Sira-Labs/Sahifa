@@ -183,3 +183,47 @@ def test_sap_pack_finds_the_same_on_postgres(sap_samples) -> None:  # type: igno
     assert sap_findings(run_scan(pg_faulty, ScanOptions(sample_rows=0, now=now))) == expected
     assert sap_findings(run_scan(str(clean), ScanOptions(sample_rows=0, now=now))) == []
     assert sap_findings(run_scan(pg_clean, ScanOptions(sample_rows=0, now=now))) == []
+
+
+def test_postgres_view_lineage(loaded: str) -> None:
+    """A view of the schema is read with `pg_get_viewdef` and parsed (spec 044)."""
+    assert URL
+    with psycopg.connect(URL, autocommit=True) as con:
+        con.execute(
+            "CREATE OR REPLACE VIEW sahifa_test.v_orders AS "
+            "SELECT o.id AS order_id, lower(c.email) AS email FROM sahifa_test.orders o "
+            "JOIN sahifa_test.customers c ON c.id = o.customer_id"
+        )
+    report = run_scan(loaded, ScanOptions(sample_rows=0))
+    view = next(entry for entry in report.lineage if entry.asset.name == "v_orders")
+    assert view.error is None
+    assert {(e.downstream.column, e.upstream.label) for e in view.edges} == {
+        ("order_id", "sahifa_test.orders.id"),
+        ("email", "sahifa_test.customers.email"),
+    }
+    email = next(e for e in view.edges if e.downstream.column == "email")
+    assert email.expression is not None and "c.email" in email.expression
+
+
+def test_postgres_view_definition_qualifies_its_relations(loaded: str) -> None:
+    """Deparsed under `search_path = pg_catalog`: a table in `public` is `public.x`, not `x`."""
+    assert URL
+    with psycopg.connect(URL, autocommit=True) as con:
+        con.execute("DROP VIEW IF EXISTS sahifa_test.v_public")
+        con.execute("DROP TABLE IF EXISTS public.sahifa_probe_orders")
+        con.execute("CREATE TABLE public.sahifa_probe_orders (id integer)")
+        con.execute("INSERT INTO public.sahifa_probe_orders VALUES (1)")
+        con.execute(
+            "CREATE VIEW sahifa_test.v_public AS SELECT id AS order_id FROM public.sahifa_probe_orders"
+        )
+    try:
+        report = run_scan(loaded, ScanOptions(sample_rows=0))
+        view = next(entry for entry in report.lineage if entry.asset.name == "v_public")
+        assert view.error is None
+        assert {(e.downstream.column, e.upstream.label) for e in view.edges} == {
+            ("order_id", "public.sahifa_probe_orders.id")
+        }
+    finally:
+        with psycopg.connect(URL, autocommit=True) as con:
+            con.execute("DROP VIEW IF EXISTS sahifa_test.v_public")
+            con.execute("DROP TABLE IF EXISTS public.sahifa_probe_orders")

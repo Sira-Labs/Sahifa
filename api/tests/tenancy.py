@@ -11,7 +11,8 @@ from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
 # The workspace-owned tables of a connection's tree, each with a row in every tree
-# `make_tree` writes (spec 016's twelve, plus the rule proposal of spec 040).
+# `make_tree` writes (spec 016's twelve, plus the rule proposal of spec 040 and a lineage
+# edge of spec 044).
 TABLES = (
     "connections",
     "scans",
@@ -26,6 +27,7 @@ TABLES = (
     "scores",
     "column_measures",
     "rule_proposals",
+    "lineage_edges",
 )
 
 
@@ -83,6 +85,7 @@ def make_tree(owner: Engine, workspace_id: str, *, scan_status: str = "succeeded
             "delivery",
             "ledger",
             "proposal",
+            "edge",
         )
     }
     statements = (
@@ -102,6 +105,8 @@ def make_tree(owner: Engine, workspace_id: str, *, scan_status: str = "succeeded
         " VALUES (gen_random_uuid(), :check, 'test', 'approve', 'active')",
         "INSERT INTO rule_proposals (id, asset_id, check_id, reasoning, model, created_by)"
         " VALUES (:proposal, :asset, :check, 'why', 'm', 'test')",
+        "INSERT INTO lineage_edges (id, connection_id, source, downstream_asset, downstream_column,"
+        " upstream_asset, upstream_column) VALUES (:edge, :connection, 'view', 'v', 'c', 't', 'c')",
         "INSERT INTO findings (id, check_id, status, severity, first_seen_at, last_seen_at)"
         " VALUES (:finding, :check, 'open', 'high', now(), now())",
         "INSERT INTO finding_events (id, finding_id, actor, action, to_status)"
@@ -163,6 +168,7 @@ def workspaces_of(owner: Engine, connection_id: str) -> dict[str, set[str]]:
         " JOIN assets a ON a.id = k.asset_id WHERE a.connection_id = :c)",
         "finding_occurrences": "scan_id IN (SELECT id FROM scans WHERE connection_id = :c)",
         "rule_proposals": "asset_id IN (SELECT id FROM assets WHERE connection_id = :c)",
+        "lineage_edges": "connection_id = :c",
     }
     return {
         table: {

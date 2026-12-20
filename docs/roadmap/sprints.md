@@ -241,7 +241,7 @@ Goal: an LLM proposes rules that a person approves and Sahifa runs deterministic
 
 | ID | Story | Prio | Done when |
 |---|---|---|---|
-| S11-1 | Column lineage from SQLGlot over views and dbt models, and OpenLineage ingestion; root cause followed upstream | M | a finding on a view points to the upstream table and column it comes from |
+| S11-1 | Column lineage from SQLGlot over views and dbt models, and OpenLineage ingestion; root cause followed upstream | M | a finding on a view points to the upstream table and column it comes from ✅ spec 044 (the API; the console view later) |
 | S11-2 | Store health report: unused and duplicate tables, small files in Iceberg and Delta, missing indexes, normalisation advice | S | the report lists each item with its evidence and a next step ✅ spec 045 (Delta small files deferred: no Delta reader yet) |
 
 ## Sprint 12 — platform, production, release 1.0 (R3)
