@@ -134,9 +134,10 @@ unused (default 90).
    (`pg_stat_reset_single_table_counters`); no rule is added for that case.
 3. `store.missing_index` renders the next step with quoted identifiers; a column named
    `select` or `Mixed Case` is quoted as the dialect quotes it.
-4. `store.duplicate_tables` reads at most 200 rows per table, only for pairs with the same
-   column signature; identical copies score 1.0, tables with disjoint rows 0.0 and are not
-   reported.
+4. `store.duplicate_tables` returns at most 200 rows per table (spec 047: the rows with the
+   lowest row hash, which reads the table once, up to `DUPLICATE_ORDERED_ROWS` rows), only
+   for pairs with the same column signature; identical copies score 1.0, tables with
+   disjoint rows 0.0 and are not reported.
 5. `store.small_files` reports one item per partition with five or more data files; a
    partition with four or fewer is silent; an unpartitioned table with six appends is one
    partition.
@@ -147,7 +148,8 @@ unused (default 90).
 8. A manifest entry with `status = 'DELETED'` and a `DELETE` file (`content = 'DELETE'`) are
    not live data files and are not counted by `store.small_files`.
 9. (Replaced by spec 047.) The duplicate sample was an unordered `LIMIT`: two tables with the
-   same rows stored in a different physical order could give different samples.
+   same rows stored in a different physical order could give different samples. Spec 047
+   orders each table by its row hash and reads the first 200 rows (ADR-0020).
 
 ## Acceptance criteria
 
@@ -195,6 +197,6 @@ a test renders an item of an older report without them.
 - Index advice beyond a missing foreign-key index (Dexter, HypoPG): a later spec.
 - Schema normal-form advice: the `next_step` of each item carries Sahifa's advice (e.g. for
   `store.numbers_as_text`).
-- An order-independent sample for `store.duplicate_tables`: done in spec 047 (a content-hash
-  bucket per dialect).
+- An order-independent sample for `store.duplicate_tables`: done in spec 047 (the 200 lowest
+  row hashes per dialect; ADR-0020 bounds the full pass).
 - The console view of the scan's lineage (S11-1) and any new console page.

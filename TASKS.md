@@ -1009,18 +1009,24 @@ databases and files, and get in by invitation link; staging serves demos.
       - Tests: `core/tests/test_store_health.py` (15), `core/tests/test_postgres_health.py`
         (3, Postgres 16/pgserver), `web/src/__tests__/Report.test.tsx`.
 - [x] **S11-2 follow-up: a content-hash sample for `store.duplicate_tables`** —
-      `docs/specs/047-content-hash-duplicate-sample.md` (20 Dec)
-      - `health._minhash` no longer reads the first 200 rows in physical order: a table above
-        `DUPLICATE_ROWS` keeps the rows whose row hash is a multiple of `step =
-        ceil(population / 160)` (a fifth of headroom, `LIMIT 200` as the hard cap); a table of
-        at most 200 rows is read whole as before.
-      - The hash is computed in the engine (`Dialect.row_hash_mod`): DuckDB `hash(cols) %
-        step`, Postgres `hashtextextended(ROW(cols)::text, 0) % step`. A table and its copy
-        loaded `ORDER BY id DESC` now read the same bucket and score 100.0 %; before, the
-        two samples were disjoint and no item was reported.
-      - Tests: `core/tests/test_store_health.py` (+3: another order, bucket size, dialect
-        SQL), `core/tests/test_postgres_health.py` (+1, Postgres 16/pgserver).
-      - Spec 045 behaviour 9 and its out-of-scope list point to spec 047.
+      `docs/specs/047-content-hash-duplicate-sample.md` (20 Dec), ADR-0020
+      - `health._minhash` no longer reads the first 200 rows in physical order: a table up to
+        `DUPLICATE_ORDERED_ROWS` (2,000,000) rows is ordered by its row hash and the first
+        `DUPLICATE_ROWS` (200) rows are read. The sample depends only on the values, not on
+        the row count or the physical order.
+      - The hash is computed in the engine (`Dialect.row_hash`): DuckDB `hash(cols)`, Postgres
+        `hashtextextended(ROW(cols)::text, 0)`. A table and its copy loaded `ORDER BY id DESC`
+        score 100.0 %, a copy with one extra row (480 vs 481) >= 95 %; before, the two samples
+        were disjoint and no item was reported.
+      - The per-table bucket step of the first version was dropped after both reviews (a step
+        from the population gives differing buckets: near copies and differing planner
+        estimates were missed). Above the bound the plain `LIMIT 200` stands; a table whose
+        sample query fails loses its own pairs only (ADR-0020 records the full pass).
+      - Tests: `core/tests/test_store_health.py` (+7: another order, close row counts,
+        lowest-hash sample of 200 rows, differing populations, timeout isolation, dialect SQL,
+        plain limit above the bound), `core/tests/test_postgres_health.py` (+2, Postgres
+        16/pgserver).
+      - Spec 045 behaviour 4 and 9 and its out-of-scope list point to spec 047.
 - [ ] Follow-up of S11-2: `store.small_files` for Delta tables — blocked on a Delta reader
       (spec 032 reads Iceberg only); also open: unused tables for DuckDB or from query
       logs, index advice beyond the foreign key (Dexter, HypoPG).
