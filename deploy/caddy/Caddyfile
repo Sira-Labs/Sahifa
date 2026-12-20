@@ -24,7 +24,10 @@
 		Referrer-Policy "strict-origin-when-cross-origin"
 		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
 		Cross-Origin-Opener-Policy "same-origin"
-		Cross-Origin-Resource-Policy "same-origin"
+		# A default, not forced: a badge embedded from another origin answers its own
+		# `Cross-Origin-Resource-Policy: cross-origin` (spec 046), or a browser would refuse
+		# the <img>.
+		?Cross-Origin-Resource-Policy "same-origin"
 		# Legacy browsers; the CSP's frame-ancestors covers current ones.
 		X-Frame-Options "DENY"
 		# Ignored by browsers over plain HTTP, honoured once TLS is in front (spec 012).

@@ -74,6 +74,8 @@ SESSION = {
     # A person without a workspace looks up and accepts an invitation (spec 020).
     ("POST", "/api/invitations/lookup"),
     ("POST", "/api/invitations/accept"),
+    # The score badge (spec 046): its token is in the query, not a cookie or a header.
+    ("GET", "/api/badges/{connection_id}.svg"),
 }
 
 
@@ -278,6 +280,37 @@ OPS: tuple[Op, ...] = (
         lambda w: ("/api/alerts/deliveries", {"params": {"status_filter": "failed"}}),
         listed=lambda w: w.tree["delivery"],
         foreign=lambda w: w.other["delivery"],
+    ),
+    # API tokens (spec 046): an admin of a workspace manages its read-only tokens. The badge
+    # route is public and classified in PUBLIC.
+    Op(
+        "GET",
+        "/api/tokens",
+        "admin",
+        "list",
+        200,
+        lambda w: ("/api/tokens", {}),
+        listed=lambda w: w.tree["token"],
+        foreign=lambda w: w.other["token"],
+        # Admin-only: the route narrows the list to workspaces the caller administers in code,
+        # so a viewer or editor gets 403 whatever the session's scope.
+        rls=False,
+    ),
+    Op(
+        "POST",
+        "/api/tokens",
+        "admin",
+        "create",
+        201,
+        lambda w: ("/api/tokens", {"json": {"name": _name(), "workspace_id": w.a}}),
+    ),
+    Op(
+        "DELETE",
+        "/api/tokens/{token_id}",
+        "admin",
+        "object",
+        204,
+        lambda w: (f"/api/tokens/{w.fresh()['token']}", {}),
     ),
     # The LLM gateway (spec 039): a viewer reads the status and the ledger, an admin sets the
     # budget and may send a request. The endpoint is faked in the `setup` fixture.

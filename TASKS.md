@@ -1146,6 +1146,43 @@ databases and files, and get in by invitation link; staging serves demos.
         scans keeps fewer than 120 readings; a column that is gone keeps its page for 120
         scans.
 
+## Sprint 12 — platform, production, release 1.0 (R3)
+
+- [x] **S12-1 API tokens and score badges** — `docs/specs/046-api-tokens.md` (20 Dec)
+      - `api_tokens` (migration 0021, forced row-level security): an admin of a workspace
+        creates a read-only token (`POST /api/tokens`, shown once), lists them (name and the
+        first 12 characters, never the token or its hash) and revokes one
+        (`DELETE /api/tokens/{id}`; a second delete is 204 and writes no second audit entry).
+        Only the SHA-256 is stored; `token.created` and `token.revoked` are in the audit log
+        with the name and prefix.
+      - A token is a viewer of its one workspace: `Authorization: Bearer <token>` works on
+        every route a viewer may read (scans, `GET /api/scans/{id}/report`, findings, history)
+        and answers 403 `forbidden_role` on anything that needs editor or admin; another
+        workspace's rows are 404. Unknown, malformed or revoked tokens are 401
+        `invalid_token` in every auth mode; `last_used_at` is written at most once a minute.
+      - `GET /api/badges/{connection_id}.svg?token=…` is public (an `<img>` sends no header):
+        the overall of the connection's newest succeeded scan with one decimal, green at 80,
+        amber at 60, red below; `no scan` / `no score` in grey otherwise; 401 without a valid
+        token and 404 for a connection outside the token's workspace. `Cache-Control:
+        no-store`, the connection name and workspace are not in the badge, and the token is
+        redacted from the API's access log (`<redacted>`).
+      - Review follow-ups (CodeRabbit, head 4ca4e53): only an exact `Bearer` scheme claims
+        the request (`Basic` at the proxy's gate and other words keep the sign-in path, which
+        the quickstart's proxy-mode run needs); the badge token is redacted from
+        `uvicorn.access` records; a revocation locks the token row (`FOR UPDATE`) so two
+        concurrent deletes write one `token.revoked` entry.
+      - Review follow-ups (CodeRabbit, head 6e5300e → e663e35): a percent-encoded parameter
+        name (`?%74oken=…`, which FastAPI reads as `token`) is redacted too and a test asserts
+        the filter is on `uvicorn.access`; the token name is trimmed before the length and
+        pattern checks (`" CI job "` is accepted, `"   "` is not); deploy/README and spec 046
+        say that a `/api/badges/*` exemption at a basic-auth edge lets badges through only —
+        bearer requests to other paths still need `oidc` mode.
+      - No web page: the routes are the surface, as with the LLM gateway (spec 039).
+- [ ] **S12-1b Scheduled email or PDF reports** (the rest of S12-1): a report delivered on a
+      schedule needs SMTP configured on the install (`SAHIFA_SMTP_*`) or a PDF renderer; not
+      started. Owner: an SMTP account (or transactional mail service) for Sahifa's outgoing
+      mail, which email alert channels (spec 035) wait for too.
+
 ## Owner
 
 - [x] DNS `sahifa-stg.siralabs.org`; CapRover staging apps; GitHub `staging` environment

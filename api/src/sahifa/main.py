@@ -27,6 +27,7 @@ from .routers import (
     assets,
     audit,
     auth,
+    badges,
     checks,
     connections,
     contracts,
@@ -41,6 +42,7 @@ from .routers import (
     proposals,
     scans,
     schedules,
+    tokens,
     workspaces,
 )
 from .security import (
@@ -239,9 +241,11 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
             },
         )
 
-    # Public: health, version and the sign-in itself. Everything else acts for a user.
+    # Public: health, version, the sign-in itself and the score badge (its token is in the
+    # query, spec 046). Everything else acts for a user.
     app.include_router(health.router)
     app.include_router(auth.router)
+    app.include_router(badges.router)
     protected = [Depends(current_user)]
     app.include_router(connections.router, dependencies=protected)
     app.include_router(schedules.router, dependencies=protected)
@@ -258,6 +262,7 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
     app.include_router(history.router, dependencies=protected)
     app.include_router(measures.router, dependencies=protected)
     app.include_router(workspaces.router, dependencies=protected)
+    app.include_router(tokens.router, dependencies=protected)
     app.include_router(audit.router, dependencies=protected)
     app.include_router(invitations.router, dependencies=protected)
     # A signed-in person without a workspace looks up and accepts an invitation (spec 020).
