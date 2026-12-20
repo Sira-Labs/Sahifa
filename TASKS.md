@@ -999,6 +999,9 @@ databases and files, and get in by invitation link; staging serves demos.
         `generate` proposing no check stays the spec's decision (§5); the Major on
         duplicate-aware estimates is answered by `exact_duplicates` and `_scaled` of round 4.
         Spec 042 (behaviour 2 and 5, a criterion, test cases) and the catalogue row updated.
+      - CodeRabbit on `9bb9418` (1 minor): the finding's `sql` (`records_sql`) is now the query
+        `_rows` runs, `LIMIT MATCH_ROWS + 1` included, so the evidence shows the read that
+        excludes a cut group; the shop test asserts the limit.
 
 ## Sprint 11 — lineage root cause, store health (R3)
 

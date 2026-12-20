@@ -711,8 +711,11 @@ class NearDuplicates(Check):
 
     def records_sql(self, spec: CheckSpec, ctx: Context) -> str | None:
         # Through the relation's prefix: on Postgres the read is wrapped in the sample CTE the
-        # finding's `sql` must carry to run as shown (DeepSeek review of #103).
-        return ctx.rel.query(self._read_sql(ctx, tuple(sorted(spec.columns))))
+        # finding's `sql` must carry to run as shown (DeepSeek review of #103). The query is
+        # `_rows`' own read (`MATCH_ROWS + 1` rows, the extra one shows a cut group), not the
+        # shorter `LIMIT` the finding would otherwise carry (CodeRabbit review of #103).
+        limit = entity.MATCH_ROWS + 1
+        return ctx.rel.query(self._read_sql(ctx, tuple(sorted(spec.columns)), limit=limit))
 
     @staticmethod
     def _exact(ctx: Context) -> bool:

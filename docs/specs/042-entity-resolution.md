@@ -124,7 +124,7 @@ merge them or find the import that wrote them twice.
    smaller by `sample_rows/population`: `failed` is scaled by `population/sample_rows` (never
    above the rows read) and the interval follows. The read query is kept in the finding's
    `sql` (`records_sql`, through the relation's prefix so a Postgres finding carries its
-   sample CTE).
+   sample CTE) — the query `_rows` runs, `LIMIT MATCH_ROWS + 1` included.
 7. **Examples**: the strongest link of each of at most five clusters, strongest first, as the
    two rows' compared values and `(match weight w)` — or `(identical after normalisation)`
    above `MATCH_ROWS`; the example's count is the cluster's number of rows. Because the

@@ -248,6 +248,8 @@ def test_the_faulty_shop_reports_the_planted_duplicate_customers(shop_report: Sc
     assert finding.check_type == CHECK and finding.failed == 10
     # The finding carries the query that read the rows (spec 042).
     assert finding.sql and "md5" in finding.sql, finding.sql
+    # The finding's query is the read `_rows` runs: one row past the limit shows a cut group.
+    assert f"LIMIT {entity.MATCH_ROWS + 1}" in finding.sql, finding.sql
     assert BY_TYPE[CHECK].evaluation == "records" and BY_TYPE[CHECK].level == "asset"
 
 
