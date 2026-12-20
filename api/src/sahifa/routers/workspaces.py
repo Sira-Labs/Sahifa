@@ -31,7 +31,7 @@ from ..schemas import (
     WorkspaceOut,
 )
 from ..services import audit
-from ..services.uploads import delete_folder
+from ..services.uploads import delete_batch
 from ..services.workspaces import HasConnectionsError, ScanRunningError, delete_workspace, move_connection
 from ..settings import Settings
 from .connections import to_out as connection_out
@@ -229,7 +229,7 @@ async def remove_workspace(
     await db.commit()
     # Files after the commit: a rolled-back deletion keeps its uploads.
     for folder in done.folders:
-        delete_folder(cfg.uploads_dir, folder)
+        await delete_batch(cfg, folder)
     log.info(
         "workspace.deleted", workspace_id=str(workspace_id), name=name, actor=_actor(caller), **done.counts
     )

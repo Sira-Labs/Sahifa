@@ -148,7 +148,8 @@ The core alone needs no infrastructure: `sahifa scan <dir>` runs on DuckDB in me
   `SAHIFA_REAPER_STALE_MINUTES`, default 10, fail with "interrupted: the worker stopped";
   scans left queued without a job are queued again), the hourly upload clean-up and, every
   minute, the due schedules of connections (spec 010; inline, the api runs them). Api and
-  worker must share the uploads volume (`/data`).
+  worker must share the uploads volume (`/data`) unless `SAHIFA_UPLOADS_S3` puts uploads in a
+  bucket (spec 049).
 
 The worker names its database connections `sahifa-worker/<commit>`, and `GET /healthz` on the
 api lists them in its `workers` field as `{"commit", "connections"}`; the deploy workflows use
@@ -166,6 +167,20 @@ An upload that would leave less than `SAHIFA_MIN_FREE_DISK_MB` (1024) free is re
 days after their scan finished, by an hourly clean-up (in the worker, or in the api in inline
 mode); folders of queued or running scans are kept. They are disposable working copies: the scan report keeps what was found, so the volume
 needs no backup.
+
+With `SAHIFA_UPLOADS_S3=s3://bucket/prefix?credentials=SAHIFA_UPLOADS` uploads go to that
+bucket instead (spec 049), so an api and a worker on different nodes need no shared uploads
+volume: each file is staged in `SAHIFA_DATA_DIR/uploads/.staging/<batch>/`, PUT to the bucket
+with SigV4 and the staging folder is removed; the scan reads the objects like any S3 source
+of spec 032. The keys sit in `SAHIFA_UPLOADS_ACCESS_KEY_ID` and
+`SAHIFA_UPLOADS_SECRET_ACCESS_KEY` on the api **and** the worker (and the optional
+`SAHIFA_UPLOADS_SESSION_TOKEN`, `SAHIFA_UPLOADS_REGION`, `SAHIFA_UPLOADS_ENDPOINT_URL`), and
+the bucket needs `s3:PutObject`, `s3:GetObject`, `s3:ListBucket` and `s3:DeleteObject` on the
+prefix. The hourly clean-up lists the prefix and deletes old batches by the same rule; a
+deleted workspace removes its batches too. In Kubernetes the setting and the keys reach the
+pods through `existingSecret`; the chart's uploads volume is then only the staging space. A
+failed PUT answers 502 `uploads_failed`. A bucket cannot be created by Sahifa: create it and
+its policy first.
 
 ## Source connections
 

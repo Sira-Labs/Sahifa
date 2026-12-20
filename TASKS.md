@@ -1209,6 +1209,33 @@ databases and files, and get in by invitation link; staging serves demos.
         `api/tests/test_settings.py`. `deploy/README.md` links the chart; the chart README
         documents the Secret and install. Not installed on a cluster; uploads on S3 and the
         two-node story follow in the next spec of S12-2.
+- [x] **S12-2 Uploads in an S3 bucket** — `docs/specs/049-uploads-s3.md` (20 Dec)
+      - `SAHIFA_UPLOADS_S3` (`s3://bucket/prefix?credentials=…`, the options and `<PREFIX>_*`
+        variables of spec 032) moves uploads from `SAHIFA_DATA_DIR/uploads` to a bucket: blank
+        keeps the local folder. Validated at load (an s3 location without glob characters whose
+        keys are set; a public bucket is refused because it cannot be written to) and in prod a
+        placeholder secret is a start problem. In Kubernetes the setting and the keys reach the
+        pods through `existingSecret`; no ReadWriteMany claim is needed for uploads then.
+      - `POST /api/scans/upload` and the demo scan stage each file in
+        `uploads/.staging/<batch>/` (same size limit, content check and disk reserve), PUT it
+        with `Content-Length` and the SHA-256 as `x-amz-content-sha256`, signed with SigV4 by a
+        small client of the api's own (`services/s3.py`: PUT, ListObjectsV2 with continuation,
+        DELETE; path or virtual-host style, region endpoint or `endpoint=`; no key or signature
+        is logged). The connection's `paths` hold `s3://…?<options>`, `names` maps the location
+        without the options to the original stem, `files` and `demo` stay. A failed PUT answers
+        502 `uploads_failed`, stores no connection or scan and deletes what the batch already
+        PUT; the staging folder is always removed. The core applies `names` to remote objects
+        now, so the scan reports the upload under its own name.
+      - The hourly clean-up lists the prefix and deletes a batch's objects under the local
+        folder's rule (a batch with a queued or running scan is kept, finished ones after
+        `SAHIFA_UPLOAD_TTL_DAYS`, orphans by their newest object; objects directly under the
+        prefix are left alone). A workspace deletion removes the upload batches from the bucket
+        after its commit, recognised by the stored path (`stored_batch`), so local folders and
+        S3 prefixes stay deletable whichever store is configured now.
+      - Tests: `api/tests/test_uploads_s3.py` (9 tests over an in-process S3 test double in
+        `tests/fake_s3.py`; the SigV4 signing is compared with a reference signature made with
+        botocore), `api/tests/test_settings.py` (2), `core/tests/test_remote.py` (1). The
+        two-node install story of S12-2 and uploading existing local uploads are open.
 - [ ] **S12-1b Scheduled email or PDF reports** (the rest of S12-1): a report delivered on a
       schedule needs SMTP configured on the install (`SAHIFA_SMTP_*`) or a PDF renderer; not
       started. Owner: an SMTP account (or transactional mail service) for Sahifa's outgoing

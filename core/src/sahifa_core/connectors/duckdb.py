@@ -153,7 +153,7 @@ class DuckDBConnector(Connector):
         if files:
             self._register_files(files, names or {})
         for number, source in enumerate(self._remote):
-            self._register_remote(source, number)
+            self._register_remote(source, number, names or {})
 
     def _register_files(self, files: list[Path], names: dict[str, str]) -> None:
         for f in files:
@@ -242,7 +242,7 @@ class DuckDBConnector(Connector):
         self._scopes.append((source.scope, access))
         self._secret(access, source.scopes, number)
 
-    def _register_remote(self, source: RemoteSource, number: int) -> None:
+    def _register_remote(self, source: RemoteSource, number: int, names: dict[str, str]) -> None:
         if source.access is not None:
             self._extension("httpfs")
             self._reach(source, source.access, number)
@@ -256,7 +256,9 @@ class DuckDBConnector(Connector):
         for location in self._objects(source.location):
             leaf = location.rsplit("/", 1)[-1]
             suffix = _suffix(location)
-            self._view_of_file(leaf[: -len(suffix)], suffix, location, location)
+            # `names` maps a stored object's location to the name to show (spec 049: an upload
+            # on S3 keeps its original file name although the object is stored under a token).
+            self._view_of_file(names.get(location, leaf[: -len(suffix)]), suffix, location, location)
 
     def _metadata_file(self, location: str) -> str:
         """The metadata file an Iceberg source is read at: the one it names, else the newest
