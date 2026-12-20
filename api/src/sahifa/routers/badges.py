@@ -21,6 +21,10 @@ from ..services.tokens import badge_colour, badge_svg, badge_text, find_token, t
 router = APIRouter(prefix="/api/badges", tags=["badges"])
 
 NO_STORE = {"Cache-Control": "no-store"}
+# A badge is embedded from another origin (a README, a status page): a browser refuses an <img>
+# whose resource carries `same-origin`. The web image's edge sends its baseline
+# `Cross-Origin-Resource-Policy: same-origin` as a default only (`?`), so this value survives.
+EMBEDDABLE = {**NO_STORE, "Cross-Origin-Resource-Policy": "cross-origin"}
 
 
 @router.get("/{connection_id}.svg", response_class=Response)
@@ -51,7 +55,7 @@ async def connection_badge(
     return Response(
         content=badge_svg(value, colour),
         media_type="image/svg+xml; charset=utf-8",
-        headers=NO_STORE,
+        headers=EMBEDDABLE,
     )
 
 

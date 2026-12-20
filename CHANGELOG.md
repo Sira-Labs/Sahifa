@@ -196,7 +196,10 @@ All notable changes to this project are documented here. The format follows
   workspace — it reads the scans, a scan's report and findings and gets 403 on anything that
   changes something — and `GET /api/badges/{connection_id}.svg?token=…` returns an
   embeddable SVG badge with the newest succeeded scan's overall score. The badge's token is
-  redacted from the API's access log.
+  redacted from the API's access log. A badge URL carries the same workspace read token as a
+  `Bearer` request: whoever can read the README or dashboard can read every scan and report
+  of that workspace with it, so use a dedicated token for a badge and revoke it when the
+  badge goes away.
 - **Workspaces and roles** (spec 016). Connections belong to a workspace; people are viewers,
   editors or admins of workspaces. Viewers see a workspace's scans, checks, findings and
   history; editors also scan, upload and change checks, findings and schedules; admins rename

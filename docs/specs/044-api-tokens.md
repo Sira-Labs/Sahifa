@@ -77,7 +77,11 @@ is 404 under row-level security.
   header whose scheme is `Bearer` is a token; any other scheme (`Basic` at the proxy's gate, or
   a header a cookie client sends along) keeps the existing sign-in path. The token is compared
   by its SHA-256 digest in a system-scoped lookup, may be used in every auth mode (`oidc`,
-  `proxy`, `dev`), and is never written to a log.
+  `proxy`, `dev`), and is never written to a log. Behind an HTTP basic-auth gate at the edge
+  (`SAHIFA_EDGE_AUTH=basic`, or `SAHIFA_AUTH_MODE=proxy` with the basic-auth access gate) the
+  gate answers first: one request carries one `Authorization` header, so a `Bearer` request is
+  refused with 401 and an `<img>` cannot answer the prompt. Tokens and badges there need
+  `oidc` mode or an operator's exemption of `/api/badges/*` at the edge.
 - `last_used_at` is set on a successful authentication (at most once a minute per token).
 - Cookie sessions are unaffected: a request without an `Authorization` header follows the
   existing path. The CSRF guard still applies to unsafe methods; a token cannot profit from
@@ -98,6 +102,15 @@ needed (an `<img>` cannot send headers).
 - The answer is `image/svg+xml; charset=utf-8`, `Cache-Control: no-store`, a 130×20 badge with
   the label `sahifa` and the value; the connection name and the workspace are not in it. The
   `<title>` names the score for screen readers.
+- The answer carries `Cross-Origin-Resource-Policy: cross-origin`: a badge is embedded from
+  another origin (a README, a status page), and a browser refuses an `<img>` under the site's
+  `same-origin` policy. The web image's Caddyfile sends its baseline
+  `Cross-Origin-Resource-Policy: same-origin` as a default (`?Cross-Origin-Resource-Policy`), so
+  this value survives the edge; every other answer keeps the site policy.
+- A badge URL holds the same workspace read token `Authorization: Bearer` accepts. Whoever can
+  see the page source of the README or dashboard can therefore read every scan, report and
+  finding of that workspace with it. Create a dedicated token for a badge (and revoke it when
+  the badge goes away).
 - The token itself is not logged: `logging.TokenQueryFilter` (installed on `uvicorn.access` by
   `configure()`) replaces the `token` query value in the request line with `<redacted>`. The
   app's own request log writes the path only. (The Caddy edge of the web image enables no
@@ -134,19 +147,20 @@ needed (an `<img>` cannot send headers).
 
 ## Acceptance criteria
 
-- [ ] Migration 0020 creates `api_tokens` under forced row-level security;
+- [x] Migration 0020 creates `api_tokens` under forced row-level security;
       `test_tokens.py::test_the_token_table_is_scoped_by_workspace` shows it fails closed and
       sees only its session's workspace (as `test_alerts.py` does for the alert tables), and
       `tenancy.make_tree` writes a token row for the role matrix.
-- [ ] `POST /api/tokens` returns the token once; the table stores only its SHA-256.
-- [ ] `GET /api/tokens` never returns the token or the hash; an editor gets 403.
-- [ ] A bearer token reads a report of its workspace (200) and not of another (404); it
+- [x] `POST /api/tokens` returns the token once; the table stores only its SHA-256.
+- [x] `GET /api/tokens` never returns the token or the hash; an editor gets 403.
+- [x] A bearer token reads a report of its workspace (200) and not of another (404); it
       cannot change anything (403 `forbidden_role`).
-- [ ] Revoking a token makes it 401 `invalid_token` at once; the audit log holds
+- [x] Revoking a token makes it 401 `invalid_token` at once; the audit log holds
       `token.created` and `token.revoked` (no secret).
-- [ ] `GET /api/badges/{id}.svg?token=…` answers the score SVG (200), 401 without a valid
-      token, 404 for a connection outside the token's workspace.
-- [ ] `make lint` and `make test` clean; the role matrix test covers the new routes.
+- [x] `GET /api/badges/{id}.svg?token=…` answers the score SVG (200) with
+      `Cross-Origin-Resource-Policy: cross-origin` and the edge's policy as a default, 401
+      without a valid token, 404 for a connection outside the token's workspace.
+- [x] `make lint` and `make test` clean; the role matrix test covers the new routes.
 
 ## Test cases
 
@@ -158,8 +172,12 @@ decimal and the empty cases.
 
 Integration (`api/tests/test_tokens.py`, with the database): create/list/revoke as admin and
 as viewer; bearer read of a report, 404 across workspaces, 403 on writes; revoked and
-unknown tokens 401; `last_used_at`; audit entries; the badge end to end for a scan with a
-score, without a succeeded scan, across workspaces and with a revoked token.
+unknown tokens 401; `last_used_at` (written at most once a minute); audit entries (the
+revocation in `before`); the badge end to end for a scan with a score, without a succeeded
+scan, across workspaces and with a revoked token; the badge's
+`Cross-Origin-Resource-Policy: cross-origin` header; the newest succeeded scan winning over
+an older one and over one without `finished_at`. The edge's default resource policy
+(`test_security.py::test_caddyfile_sends_the_baseline_headers`) is a `?` default, not forced.
 
 ## Out of scope
 

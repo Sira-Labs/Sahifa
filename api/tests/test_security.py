@@ -346,7 +346,8 @@ def test_caddyfile_sends_the_baseline_headers() -> None:
         'Referrer-Policy "strict-origin-when-cross-origin"',
         'Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"',
         'Cross-Origin-Opener-Policy "same-origin"',
-        'Cross-Origin-Resource-Policy "same-origin"',
+        # A default only, so the badge's own cross-origin value survives at the edge (spec 044).
+        '?Cross-Origin-Resource-Policy "same-origin"',
         'X-Frame-Options "DENY"',
         'Strict-Transport-Security "max-age=31536000"',
         "-Server",
@@ -358,3 +359,6 @@ def test_caddyfile_sends_the_baseline_headers() -> None:
     # The CSP allows no inline or remote scripts.
     csp = text.split('Content-Security-Policy "', 1)[1].split('"', 1)[0]
     assert "script-src 'self';" in csp and "unsafe-eval" not in csp and "http" not in csp
+    # The resource policy must stay a default: a forced same-origin would block the badge <img>
+    # that another origin embeds, whatever the API answers.
+    assert '\n\t\tCross-Origin-Resource-Policy "same-origin"' not in text

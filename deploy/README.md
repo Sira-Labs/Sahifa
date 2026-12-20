@@ -68,7 +68,9 @@ refuses to start unless one of two things keeps strangers out (spec 006, ADR-001
   (`caprover.md`, section 4a, "Interim"); on a compose host it is your load balancer or
   reverse proxy. Set the variable only after the password prompt really appears on every
   path, including `/api/version`; the variable does not protect anything by itself, it
-  records a decision.
+  records a decision. An HTTP basic-auth gate answers on every path, so it also answers
+  before an API token (`Authorization: Bearer`) or an embedded badge can: tokens and badges
+  need `oidc` mode, or an exemption of `/api/badges/*` at the edge (spec 044).
 
 ## Continuous deployment from GitHub Actions
 

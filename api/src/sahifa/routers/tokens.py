@@ -112,7 +112,7 @@ async def revoke_token(
             object_type="api_token",
             object_id=row.id,
             summary=f"Revoked the API token “{row.name}”",
-            after={"name": row.name, "prefix": row.prefix},
+            before={"name": row.name, "prefix": row.prefix},
         )
         await db.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

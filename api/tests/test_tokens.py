@@ -269,7 +269,8 @@ async def test_unknown_malformed_and_revoked_tokens_are_401(world: World) -> Non
     assert listed[0]["revoked_at"] is not None
     entries = await audit_entries(world, action="token.", object_id=created["id"])
     assert [e["action"] for e in entries] == ["token.revoked", "token.created"]
-    assert entries[0]["after"] == {"name": created["name"], "prefix": created["prefix"]}
+    assert entries[0]["before"] == {"name": created["name"], "prefix": created["prefix"]}
+    assert entries[0]["after"] is None
     async with bearer(world.env.app, created["token"]) as c:
         r = await c.get(f"/api/scans/{world.tree['scan']}/report")
         assert r.status_code == 401 and r.json()["detail"] == "invalid_token"
@@ -291,6 +292,8 @@ async def test_the_badge_shows_the_newest_succeeded_scores_overall(world: World)
         assert r.status_code == 200, r.text
         assert r.headers["content-type"].startswith("image/svg+xml")
         assert r.headers["cache-control"] == "no-store"
+        # Embeddable from another origin: the <img> is refused under the site's same-origin policy.
+        assert r.headers["cross-origin-resource-policy"] == "cross-origin"
         assert ">sahifa<" in r.text and ">87.5<" in r.text and "#1a7f37" in r.text
         assert world.tree["connection"] not in r.text
         assert (await c.get(url)).status_code == 401
@@ -333,3 +336,58 @@ async def test_the_badge_shows_the_newest_succeeded_scores_overall(world: World)
         assert (await world.admin.delete(f"/api/tokens/{created['id']}")).status_code == 204
         gone = await c.get(url, params={"token": created["token"]})
         assert gone.status_code == 401 and gone.json()["detail"] == "invalid_token"
+
+
+async def test_last_used_at_is_written_at_most_once_a_minute(world: World) -> None:
+    created = await new_token(world, world.a)
+    url = f"/api/scans/{world.tree['scan']}"
+    async with bearer(world.env.app, created["token"]) as c:
+        assert (await c.get(url)).status_code == 200
+    first = sql(world.env.owner, "SELECT last_used_at FROM api_tokens WHERE id = :i", i=created["id"])
+    assert first[0][0] is not None
+    # A second request within the minute leaves the recorded use where it was.
+    async with bearer(world.env.app, created["token"]) as c:
+        assert (await c.get(url)).status_code == 200
+    again = sql(world.env.owner, "SELECT last_used_at FROM api_tokens WHERE id = :i", i=created["id"])
+    assert again[0][0] == first[0][0]
+    # Once the recorded use is older than a minute, the next request writes a new one.
+    sql(
+        world.env.owner,
+        "UPDATE api_tokens SET last_used_at = now() - interval '2 minutes' WHERE id = :i",
+        i=created["id"],
+    )
+    async with bearer(world.env.app, created["token"]) as c:
+        assert (await c.get(url)).status_code == 200
+    later = sql(world.env.owner, "SELECT last_used_at FROM api_tokens WHERE id = :i", i=created["id"])
+    assert later[0][0] > first[0][0]
+
+
+async def test_the_badge_shows_the_newest_succeeded_scan_not_an_older_one(world: World) -> None:
+    created = await new_token(world, world.a)
+    url = f"/api/badges/{world.tree['connection']}.svg"
+    sql(
+        world.env.owner,
+        "UPDATE scans SET score = '{\"overall\": 87.5}'::jsonb, status = 'succeeded',"
+        " finished_at = now() WHERE id = :s",
+        s=world.tree["scan"],
+    )
+    sql(
+        world.env.owner,
+        "INSERT INTO scans (id, connection_id, sample_rows, status, score, finished_at, created_at)"
+        " VALUES (:i, :c, 0, 'succeeded', '{\"overall\": 42.0}'::jsonb,"
+        " now() - interval '1 day', now() - interval '1 day')",
+        i=str(uuid.uuid4()),
+        c=world.tree["connection"],
+    )
+    # A succeeded scan without an end time sorts last, whatever its creation time: no 33.0.
+    sql(
+        world.env.owner,
+        "INSERT INTO scans (id, connection_id, sample_rows, status, score, finished_at, created_at)"
+        " VALUES (:i, :c, 0, 'succeeded', '{\"overall\": 33.0}'::jsonb, NULL, now())",
+        i=str(uuid.uuid4()),
+        c=world.tree["connection"],
+    )
+    async with badge_client(world.env.app) as c:
+        r = await c.get(url, params={"token": created["token"]})
+        assert r.status_code == 200, r.text
+        assert ">87.5<" in r.text and ">42.0<" not in r.text and ">33.0<" not in r.text
