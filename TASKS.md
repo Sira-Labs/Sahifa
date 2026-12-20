@@ -859,6 +859,48 @@ databases and files, and get in by invitation link; staging serves demos.
       - `proposals.personal_columns` now says in one place which columns are personal for a
         proposal; the route had the rule inline.
 
+## Sprint 11 — lineage root cause, store health (R3)
+
+- [x] **S11-2 Store health report: evidence, a next step and the R3 items** — `docs/specs/045-store-health-report.md` (20 Dec)
+      - Every `HealthItem` carries `evidence` (the measured fact) and `next_step` (the action);
+        both optional in the model, so an older report loads with `None`. `sahifa scan
+        --pretty` prints them and the console's "Store health" section shows them. Report
+        version stays 2: S11-1 bumps it to 3 for its `lineage` field.
+      - `sahifa_core/health.py` replaces `scan.health_items`: the profile-based items of specs
+        003 and 036 first (now with evidence and next step), then `store.unused_table` and
+        `store.missing_index` (Postgres), `store.duplicate_tables` (any source) and
+        `store.small_files` (Iceberg). No item changes a score.
+      - Unused tables rest on a snapshot taken **before the scan reads any table**
+        (`collect_facts`: `pg_stat_user_tables` and `pg_stat_database.stats_reset`, else
+        `pg_postmaster_start_time()`), so the scan's own reads do not make a table look used.
+        The window must cover `ScanOptions.unused_days` days (default 90); a younger window
+        reports nothing. Limitation: Postgres counts an index build as one sequential scan, so
+        a table created with a primary key shows one read and is not reported until its
+        counters are reset (`pg_stat_reset_single_table_counters`).
+      - Missing index: a foreign key whose columns are not the leading columns of a valid,
+        non-partial index on the same table (in any order; the index may have more columns
+        after them). Expression positions stay in the list (`(expression)`), so an index on
+        `lower(x)` does not cover `x`. The next step is the `CREATE INDEX` statement with
+        quoted identifiers, e.g. `CREATE INDEX ON "public"."orders" ("customer_id");`.
+      - Duplicate tables: pairs of tables with the same column names and logical types (in
+        any order); MinHash (64 permutations, BLAKE2b per row) over up to 200 rows read from
+        each; reported from an estimated Jaccard of 0.5. No value is kept or shown.
+      - Small files: DuckDB's `iceberg_metadata` rows with `content = 'DATA'` for the
+        metadata file the connector reads (the DuckDB connector remembers it per Iceberg
+        view); a partition is the path between the last `/data/` and the file name
+        (`(whole table)` for an unpartitioned table); more than four data files per
+        partition. An `file://` path under `/opt/data/` is not the table's own data folder.
+      - Postgres catalog queries: `pg_index.indkey::int2[]` is a 0-based array, so
+        `[1:indnkeyatts]` was empty; the leading columns are read with `unnest` and
+        `ord <= indnkeyatts`. System schemas are left out of both catalog queries.
+      - A failing health query is logged (`health.failed`) and its group left out; the scan
+        and the rest of the report stand.
+      - Tests: `core/tests/test_store_health.py` (14), `core/tests/test_postgres_health.py`
+        (3, Postgres 16/pgserver), `web/src/__tests__/Report.test.tsx`.
+- [ ] Follow-up of S11-2: `store.small_files` for Delta tables — blocked on a Delta reader
+      (spec 032 reads Iceberg only); also open: unused tables for DuckDB or from query logs,
+      index advice beyond the foreign key (Dexter, HypoPG).
+
 ## Maintenance (nightly runs)
 
 - [x] **`python core` red on `main`: the benchmark depended on the hour** (19 Dec)
