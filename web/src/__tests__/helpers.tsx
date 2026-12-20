@@ -257,7 +257,16 @@ export function makeReport(overrides: Partial<ScanReport> = {}): ScanReport {
       makeAsset("customers", { population: 2_100_000, sample_rows: 100_000, sampled: true }),
     ],
     findings,
-    health: [{ type: "store.numbers_as_text", asset: "orders", column: "amount", summary: "amount holds numbers stored as text." }],
+    health: [
+      {
+        type: "store.numbers_as_text",
+        asset: "orders",
+        column: "amount",
+        summary: "amount holds numbers stored as text.",
+        evidence: "8 of 8 non-null values are numbers without a leading zero.",
+        next_step: "Store the column as a number, and keep text only where leading zeros matter.",
+      },
+    ],
     proposed: [
       check({ type: "sah.range", column: "amount", passed: false }),
       check({ type: "sah.length", column: "city", passed: true }),
