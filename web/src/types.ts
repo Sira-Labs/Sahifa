@@ -294,7 +294,16 @@ export type Finding = {
   explanation?: Explanation | null;
 };
 
-export type HealthItem = { type: string; asset: string; column: string | null; summary: string };
+export type HealthItem = {
+  type: string;
+  asset: string;
+  column: string | null;
+  summary: string;
+  /** What the item was measured from (spec 045); absent in older reports. */
+  evidence?: string | null;
+  /** The step to take (spec 045); absent in older reports. */
+  next_step?: string | null;
+};
 
 export type DimensionScore = { value: number; low: number; high: number; checks: number };
 

@@ -86,6 +86,11 @@ class Connector(ABC):
         """What this login or process may do on the source (spec 021); `unknown` by default."""
         return SourceAccess(verdict="unknown", reason=f"no access check for {self.kind} sources")
 
+    def iceberg_metadata_file(self, ref: AssetRef) -> str | None:
+        """The metadata file an Iceberg table is read at (spec 032); None for any other asset
+        (spec 045: the store health item `store.small_files` lists its data files)."""
+        return None
+
     @abstractmethod
     def close(self) -> None: ...
 

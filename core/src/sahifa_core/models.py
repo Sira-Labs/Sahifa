@@ -317,6 +317,9 @@ class HealthItem(BaseModel):
     asset: str
     column: str | None = None
     summary: str
+    # Spec 045: the measured fact behind the item and the step to take; None in older reports.
+    evidence: str | None = None
+    next_step: str | None = None
 
 
 class DimensionScore(BaseModel):

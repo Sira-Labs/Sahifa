@@ -76,9 +76,10 @@ failed). The exact 25024 measure identifiers are added to the catalogue once the
 text has been bought and read (TASKS.md, R1 follow-up); until then the mapping above is the
 characteristic level only.
 
-Store health (empty tables, tables without a primary key, numbers stored as text, later
-unused tables and small files) is reported next to the scores but is not a quality
-dimension and does not change them.
+Store health (empty tables, tables without a primary key, numbers stored as text, unused
+tables, duplicate tables, missing indexes and small files — each with its evidence and a next
+step, spec 045) is reported next to the scores but is not a quality dimension and does not
+change them.
 
 ## Scoring (v1, ADR-0004)
 
