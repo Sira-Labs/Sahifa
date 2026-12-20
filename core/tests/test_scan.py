@@ -104,3 +104,15 @@ def test_tables_have_no_lineage(tmp_path: Path) -> None:
     """Files and tables are not views: their own columns start the chain."""
     report = run_scan(str(shop_database(tmp_path / "tables.duckdb")), ScanOptions(sample_rows=0))
     assert all(entry.asset.kind == "view" for entry in report.lineage)
+
+
+def test_scan_records_a_view_without_a_definition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A view whose SQL the source no longer gives is an entry with an error (spec 044)."""
+    from sahifa_core.connectors.duckdb import DuckDBConnector
+
+    monkeypatch.setattr(DuckDBConnector, "view_definition", lambda self, ref: None)
+    report = run_scan(str(shop_database(tmp_path / "nodef.duckdb")), ScanOptions(sample_rows=0))
+    assert len(report.lineage) == 1
+    entry = report.lineage[0]
+    assert entry.error is not None and "no view definition" in entry.error
+    assert entry.edges == []

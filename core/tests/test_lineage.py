@@ -9,6 +9,7 @@ from sahifa_core.lineage import (
     ColumnRef,
     LineageEdge,
     LineageError,
+    openlineage_datasets,
     openlineage_edges,
     parse_dbt,
     parse_view,
@@ -88,6 +89,14 @@ def test_star_unknown_table_is_a_wildcard() -> None:
     assert result.edges[0].upstream.column == "*"
 
 
+def test_star_unknown_table_over_a_known_view_column() -> None:
+    """The view's catalog names the column; the unknown upstream stays `*`."""
+    result = parse_view(
+        AssetRef(name="v", kind="view"), "SELECT * FROM public.orders", dialect="postgres", columns=["id"]
+    )
+    assert pairs(result) == {"v.id<-public.orders.*"}
+
+
 def test_cte_and_subquery() -> None:
     sql = """WITH recent AS (SELECT id, email AS mail FROM public.customers WHERE active),
         c2 AS (SELECT r.id, upper(r.mail) AS email_upper FROM recent r)
@@ -115,6 +124,51 @@ def test_union_by_position() -> None:
     }
 
 
+def test_union_keeps_each_branch_expression() -> None:
+    sql = "SELECT a AS x FROM public.t1 UNION ALL SELECT lower(b) FROM public.t2"
+    result = parse_view(VIEW, sql, dialect="postgres")
+    assert edge_of(result, "public.v_orders.x", "public.t1.a").expression is None
+    assert edge_of(result, "public.v_orders.x", "public.t2.b").expression == "LOWER(b)"
+
+
+def test_union_with_a_branch_of_unknown_width() -> None:
+    """`SELECT *` over a table the scan does not know applies to every column of the UNION."""
+    known = {"public.known_t": ["a", "b"]}
+    sql = "SELECT a, b FROM public.known_t UNION ALL SELECT * FROM public.unknown_t"
+    result = parse_view(VIEW, sql, dialect="postgres", columns=["a", "b"], known=known)
+    assert pairs(result) == {
+        "public.v_orders.a<-public.known_t.a",
+        "public.v_orders.a<-public.unknown_t.*",
+        "public.v_orders.b<-public.known_t.b",
+        "public.v_orders.b<-public.unknown_t.*",
+    }
+
+
+def test_cte_and_subquery_column_lists_rename_outputs() -> None:
+    cte = parse_view(
+        VIEW,
+        "WITH x(y) AS (SELECT id FROM public.orders) SELECT x.y AS order_id FROM x",
+        dialect="postgres",
+    )
+    assert pairs(cte) == {"public.v_orders.order_id<-public.orders.id"}
+    sub = parse_view(
+        VIEW,
+        "SELECT s.y AS order_id FROM (SELECT id FROM public.orders) AS s(y)",
+        dialect="postgres",
+    )
+    assert pairs(sub) == {"public.v_orders.order_id<-public.orders.id"}
+
+
+def test_cte_named_like_the_table_it_reads() -> None:
+    """`WITH orders AS (SELECT id FROM public.orders)` reads the real table, not itself."""
+    result = parse_view(
+        AssetRef(namespace="public", name="v", kind="view"),
+        "WITH orders AS (SELECT id FROM public.orders) SELECT id FROM orders",
+        dialect="postgres",
+    )
+    assert pairs(result) == {"public.v.id<-public.orders.id"}
+
+
 def test_view_columns_are_named_by_position() -> None:
     """An unaliased expression takes the view's column name, which only the catalog knows."""
     result = parse_view(
@@ -133,10 +187,31 @@ def test_unqualified_table_takes_the_view_namespace_when_known() -> None:
     result = parse_view(view, "SELECT id FROM orders", dialect="postgres", known=known)
     assert pairs(result) == {"analytics.v.id<-analytics.orders.id"}
 
+    # An unknown table is the empty namespace, not the view's schema.
+    unknown = parse_view(view, "SELECT id FROM orders", dialect="postgres")
+    assert pairs(unknown) == {"analytics.v.id<-orders.id"}
     nowhere = parse_view(
         AssetRef(namespace="", name="v", kind="view"), "SELECT id FROM orders", dialect="postgres"
     )
     assert pairs(nowhere) == {"v.id<-orders.id"}
+
+
+def test_explicit_duckdb_main_is_the_empty_namespace() -> None:
+    """`main.orders` stays the empty namespace even when the view's schema has an `orders`."""
+    view = AssetRef(namespace="analytics", name="v", kind="view")
+    known = {"analytics.orders": ["id"]}
+    result = parse_view(view, "SELECT id FROM main.orders", dialect="duckdb", known=known)
+    assert pairs(result) == {"analytics.v.id<-orders.id"}
+
+
+def test_qualified_column_resolves_by_the_visible_alias() -> None:
+    """`public.orders o JOIN public.backup orders`: `orders.id` is the backup table."""
+    result = parse_view(
+        VIEW,
+        "SELECT orders.id AS backup_id FROM public.orders o JOIN public.backup orders ON o.id = orders.id",
+        dialect="postgres",
+    )
+    assert pairs(result) == {"public.v_orders.backup_id<-public.backup.id"}
 
 
 def test_unqualified_column_among_joins() -> None:
@@ -163,7 +238,7 @@ def test_duckdb_rewrites_joins_as_a_parenthesised_group() -> None:
 
 
 def test_recursive_self_reference_is_dropped() -> None:
-    sql = "WITH r AS (SELECT id FROM t UNION ALL SELECT id FROM r) SELECT id FROM r"
+    sql = "WITH RECURSIVE r AS (SELECT id FROM t UNION ALL SELECT id FROM r) SELECT id FROM r"
     result = parse_view(AssetRef(name="v"), sql, dialect="postgres")
     assert pairs(result) == {"v.id<-t.id"}
 
@@ -205,6 +280,14 @@ def test_dbt_unknown_jinja_is_an_error() -> None:
         parse_dbt("m", "select {{ var('start') }} as x from t", dialect="postgres")
     with pytest.raises(LineageError):
         parse_dbt("m", "select x from {{ ref() }}", dialect="postgres")
+
+
+def test_dbt_dynamic_arguments_are_an_error() -> None:
+    """`ref(var('x'))` is not a model name: the string inside the call is not used as one."""
+    with pytest.raises(LineageError):
+        parse_dbt("m", "select x from {{ ref(var('target_model')) }}", dialect="postgres")
+    with pytest.raises(LineageError):
+        parse_dbt("m", "select x from {{ source('raw', var('target_table')) }}", dialect="postgres")
 
 
 def run_event(**fields: object) -> dict[str, object]:
@@ -251,11 +334,17 @@ def test_openlineage_missing_facets_is_empty() -> None:
     plain = {"namespace": "postgres://shop:5432", "name": "shopdb.public.v_orders"}
     assert openlineage_edges(run_event(outputs=[plain])) == []
     assert openlineage_edges({"eventType": "START"}) == []
+    # Only a dataset carrying the facet is an import target: one with empty fields clears its
+    # earlier edges; one without the facet changes nothing.
+    empty_fields = column_lineage({})
+    assert openlineage_datasets(run_event(outputs=[plain, empty_fields])) == [("public", "v_orders")]
 
 
 def test_openlineage_malformed_event_is_an_error() -> None:
     with pytest.raises(LineageError):
         openlineage_edges({"outputs": "not a list"})
+    with pytest.raises(LineageError):
+        openlineage_edges({"outputs": None})
     with pytest.raises(LineageError):
         openlineage_edges("not an event")  # type: ignore[arg-type]
     # A dataset without the facet is ignored, with or without a name.
@@ -319,7 +408,8 @@ def test_upstream_of_cycle_and_hop_limit() -> None:
         LineageEdge(upstream=col("", "a", "x"), downstream=col("", "b", "y")),
     ]
     ups = upstream_of([col("", "a", "x")], cycle)
-    assert [(u.column.label, u.depth, u.root) for u in ups] == [("b.y", 1, True)]
+    # `b.y` has an upstream edge (to `a.x`), so it is not a root; the cycle ends the walk.
+    assert [(u.column.label, u.depth, u.root) for u in ups] == [("b.y", 1, False)]
 
     chain = [
         LineageEdge(upstream=col("", f"t{i}", "c"), downstream=col("", f"t{i - 1}", "c"))
@@ -328,6 +418,18 @@ def test_upstream_of_cycle_and_hop_limit() -> None:
     short = upstream_of([col("", "t0", "c")], chain, max_hops=3)
     assert [u.column.asset for u in short] == ["t3", "t2", "t1"]
     assert [u.root for u in short] == [False, False, False]
+
+
+def test_root_does_not_depend_on_edge_order() -> None:
+    """A column reachable through another is not a root, whichever edge is seen first."""
+    base = [
+        LineageEdge(upstream=col("", "B", "x"), downstream=col("", "S", "x")),
+        LineageEdge(upstream=col("", "A", "x"), downstream=col("", "S", "x")),
+        LineageEdge(upstream=col("", "B", "x"), downstream=col("", "A", "x")),
+    ]
+    for order in ([0, 1, 2], [1, 0, 2]):
+        roots = {u.column.asset: u.root for u in upstream_of([col("", "S", "x")], [base[i] for i in order])}
+        assert roots == {"A": False, "B": True}
 
 
 def test_upstream_of_diamond_lists_a_column_once() -> None:

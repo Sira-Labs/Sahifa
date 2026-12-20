@@ -203,3 +203,27 @@ def test_postgres_view_lineage(loaded: str) -> None:
     }
     email = next(e for e in view.edges if e.downstream.column == "email")
     assert email.expression is not None and "c.email" in email.expression
+
+
+def test_postgres_view_definition_qualifies_its_relations(loaded: str) -> None:
+    """Deparsed under `search_path = pg_catalog`: a table in `public` is `public.x`, not `x`."""
+    assert URL
+    with psycopg.connect(URL, autocommit=True) as con:
+        con.execute("DROP VIEW IF EXISTS sahifa_test.v_public")
+        con.execute("DROP TABLE IF EXISTS public.sahifa_probe_orders")
+        con.execute("CREATE TABLE public.sahifa_probe_orders (id integer)")
+        con.execute("INSERT INTO public.sahifa_probe_orders VALUES (1)")
+        con.execute(
+            "CREATE VIEW sahifa_test.v_public AS SELECT id AS order_id FROM public.sahifa_probe_orders"
+        )
+    try:
+        report = run_scan(loaded, ScanOptions(sample_rows=0))
+        view = next(entry for entry in report.lineage if entry.asset.name == "v_public")
+        assert view.error is None
+        assert {(e.downstream.column, e.upstream.label) for e in view.edges} == {
+            ("order_id", "public.sahifa_probe_orders.id")
+        }
+    finally:
+        with psycopg.connect(URL, autocommit=True) as con:
+            con.execute("DROP VIEW IF EXISTS sahifa_test.v_public")
+            con.execute("DROP TABLE IF EXISTS public.sahifa_probe_orders")

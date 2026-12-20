@@ -98,11 +98,7 @@ class _Query:
         return [o.name for o in self.outputs]
 
     def origin_map(self) -> dict[str, list[ColumnRef]]:
-        out: dict[str, list[ColumnRef]] = {}
-        for o in self.outputs:
-            out.setdefault(o.name.lower(), [])
-            out[o.name.lower()] = _unique([*out[o.name.lower()], *o.origins])
-        return out
+        return _origin_map(self.outputs)
 
 
 def _unique(refs: Iterable[ColumnRef]) -> list[ColumnRef]:
@@ -115,8 +111,32 @@ def _unique(refs: Iterable[ColumnRef]) -> list[ColumnRef]:
     return out
 
 
+def _origin_map(outputs: Sequence[_Out]) -> dict[str, list[ColumnRef]]:
+    """Output column name (lower-case) → the upstream columns it derives from."""
+    out: dict[str, list[ColumnRef]] = {}
+    for o in outputs:
+        key = o.name.lower()
+        out[key] = _unique([*out.get(key, []), *o.origins])
+    return out
+
+
+def _renamed(outputs: list[_Out], alias: exp.Expression | None) -> list[_Out]:
+    """Apply an alias column list (`WITH x(y) AS …`, `(SELECT …) AS x(y)`) by position."""
+    columns = list(alias.args.get("columns") or []) if isinstance(alias, exp.TableAlias) else []
+    if not columns:
+        return outputs
+    names = [c.name for c in columns]
+    return [
+        _Out(names[i] if i < len(names) else o.name, o.origins, o.expression) for i, o in enumerate(outputs)
+    ]
+
+
 def _named(outputs: list[_Out], given: Sequence[str] | None) -> list[_Out]:
     """Name the outputs by position when the source told us the view's columns."""
+    if given and len(outputs) == 1 and outputs[0].name == STAR:
+        # `SELECT *` over a table the scan does not know: every known column of the view
+        # derives from that table's `*`.
+        return [_Out(name, list(outputs[0].origins), outputs[0].expression) for name in given]
     if given is not None and len(given) == len(outputs):
         return [
             _Out(name=name, origins=o.origins, expression=o.expression)
@@ -151,12 +171,14 @@ class _Parser:
         name = table.name
         namespace = ".".join(p for p in (table.catalog, table.db) if p)
         if self.dialect == "duckdb" and namespace == "main":
-            namespace = ""
+            # `main.orders` is explicitly the empty namespace's table, not the view's schema.
+            return AssetRef(namespace="", name=name)
         if not namespace:
             for candidate in dict.fromkeys((self.asset.namespace, "")):
                 if label_of(candidate, name).lower() in self.known:
                     return AssetRef(namespace=candidate, name=name)
-            namespace = self.asset.namespace
+            # Neither the view's schema nor the empty namespace has it: the empty one.
+            return AssetRef(namespace="", name=name)
         return AssetRef(namespace=namespace, name=name)
 
     def base_source(self, ref: AssetRef) -> _Source:
@@ -197,35 +219,45 @@ class _Parser:
         with_ = node.args.get("with_")
         if with_ is None:
             return local
+        recursive = bool(with_.args.get("recursive"))
         for cte in with_.expressions:
             name = cte.alias_or_name
-            result = self.query(cte.this, local)
-            # A recursive CTE reads itself: that is not an upstream asset.
-            kept = {
-                column: [
-                    r
-                    for r in origins
-                    if not (r.asset.lower() == name.lower() and r.namespace in (self.asset.namespace, ""))
-                ]
-                for column, origins in result.origin_map().items()
-            }
-            local[name.lower()] = _Source(outputs=kept, names=result.names())
+            if recursive:
+                # A recursive CTE reads itself: an empty binding of itself until it is defined.
+                local[name.lower()] = _Source()
+            outputs = _renamed(self.query(cte.this, local).outputs, cte.args.get("alias"))
+            local[name.lower()] = _Source(outputs=_origin_map(outputs), names=[o.name for o in outputs])
         return local
 
     def _union(self, node: exp.Union, ctes: dict[str, _Source], given: Sequence[str] | None) -> _Query:
+        """A UNION's columns are its branches' columns by position; a branch of unknown width
+        (`SELECT *` over a table the scan does not know) applies to every position."""
         local = self._with(node, ctes)
-        branches = list(_branches(node))
-        results = [self.query(branch, local) for branch in branches]
-        first = results[0].outputs
+        results = [self.query(branch, local) for branch in _branches(node)]
+
+        def unknown_width(result: _Query) -> bool:
+            return len(result.outputs) == 1 and result.outputs[0].name == STAR
+
+        known = [r for r in results if not unknown_width(r)]
+        lead = known[0] if known else results[0]
+        width = max((len(r.outputs) for r in known), default=1)
+        names = lead.names()
+        if given is not None and len(given) == width:
+            names = list(given)
         outputs: list[_Out] = []
-        for i, out in enumerate(first):
-            # A UNION's columns are its branches' columns by position.
-            origins: list[ColumnRef] = []
+        for i in range(width):
+            name = names[i] if i < len(names) and names[i] else f"column_{i + 1}"
             for result in results:
-                if i < len(result.outputs):
-                    origins.extend(result.outputs[i].origins)
-            outputs.append(_Out(out.name, _unique(origins), out.expression))
-        return _Query(_named(outputs, given))
+                if unknown_width(result):
+                    src = result.outputs[0]
+                elif i < len(result.outputs):
+                    src = result.outputs[i]
+                else:
+                    continue
+                # One output per branch: each edge keeps the expression of the branch it
+                # comes from (a plain copy is None, `lower(b)` stays `lower(b)`).
+                outputs.append(_Out(name, list(src.origins), src.expression))
+        return _Query(outputs)
 
     def _sources_of(self, node: exp.Select, ctes: dict[str, _Source]) -> list[tuple[str | None, _Source]]:
         items: list[exp.Expression] = []
@@ -248,9 +280,9 @@ class _Parser:
             if isinstance(inner, exp.Paren):
                 inner = inner.this
             if isinstance(inner, exp.Select | exp.Union):
-                result = self.query(inner, ctes)
+                outputs = _renamed(self.query(inner, ctes).outputs, item.args.get("alias"))
                 alias = item.alias_or_name.lower() or None
-                return [(alias, _Source(outputs=result.origin_map(), names=result.names()))]
+                return [(alias, _Source(outputs=_origin_map(outputs), names=[o.name for o in outputs]))]
             return self._from_item(inner, ctes)
         if isinstance(item, exp.Table):
             name = item.name
@@ -277,7 +309,7 @@ class _Parser:
         if isinstance(projection, exp.Column) and isinstance(projection.this, exp.Star):
             key = projection.table.lower()
             for alias, source in sources:
-                if alias == key or (source.base is not None and source.base.name.lower() == key):
+                if alias == key:
                     return [_Out(name, origins) for name, origins in source.star()]
             return [_Out(STAR, [])]
         if isinstance(projection, exp.Column):
@@ -295,7 +327,7 @@ class _Parser:
         if column.table:
             key = column.table.lower()
             for alias, source in sources:
-                if alias == key or (source.base is not None and source.base.name.lower() == key):
+                if alias == key:
                     return source.origin_of(column.name)
             return []
         name = column.name
@@ -399,15 +431,26 @@ _JINJA_REF = re.compile(r"\{\{\s*ref\s*\((.*?)\)\s*\}\}", re.DOTALL)
 _JINJA_SOURCE = re.compile(r"\{\{\s*source\s*\((.*?)\)\s*\}\}", re.DOTALL)
 _JINJA_THIS = re.compile(r"\{\{\s*this\s*\}\}")
 _JINJA_ANY = re.compile(r"\{\{.*?\}\}", re.DOTALL)
-_STRING = re.compile(r"'([^']*)'|\"([^\"]*)\"")
+_STRING_LITERAL = re.compile(r"'([^']*)'|\"([^\"]*)\"")
 
 
 def _quoted(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
-def _string_args(inner: str) -> list[str]:
-    return [a or b for a, b in _STRING.findall(inner)]
+def _literal_args(inner: str, call: str) -> list[str]:
+    """The arguments of `ref(...)`/`source(...)`, each a quoted string literal.
+
+    `ref(var('x'))` or any other expression is a LineageError: the string inside it is not a
+    table name, and an edge guessed from it would be wrong."""
+    args: list[str] = []
+    for raw in inner.split(","):
+        part = raw.strip()
+        literal = _STRING_LITERAL.fullmatch(part)
+        if literal is None:
+            raise LineageError(f"{call}() takes string literals only, not {_short(part)[:60]}")
+        args.append(literal.group(1) if literal.group(1) is not None else literal.group(2))
+    return args
 
 
 def dbt_sql(sql: str, model: str, namespace: str = "") -> str:
@@ -428,13 +471,13 @@ def dbt_sql(sql: str, model: str, namespace: str = "") -> str:
     out = _JINJA_BLOCK.sub("", out)
 
     def ref(match: re.Match[str]) -> str:
-        args = _string_args(match.group(1))
+        args = _literal_args(match.group(1), "ref")
         if not args:
             raise LineageError("ref() needs a model name")
         return table(args[-1])  # ref('package', 'model')
 
     def source(match: re.Match[str]) -> str:
-        args = _string_args(match.group(1))
+        args = _literal_args(match.group(1), "source")
         if len(args) < 2:
             raise LineageError("source() needs a source name and a table")
         return f"{_quoted(args[0])}.{_quoted(args[1])}"
@@ -485,42 +528,46 @@ def _ol_name(dataset: Mapping[str, Any]) -> str:
     return name.strip()
 
 
-def openlineage_edges(events: Mapping[str, Any] | Sequence[Mapping[str, Any]]) -> list[LineageEdge]:
-    """Edges from OpenLineage RunEvents' `columnLineage` facets on their output datasets.
+def _openlineage(
+    events: Mapping[str, Any] | Sequence[Mapping[str, Any]],
+) -> tuple[list[LineageEdge], list[tuple[str, str]]]:
+    """Edges from OpenLineage RunEvents' `columnLineage` facets on their output datasets, and
+    the (namespace, asset) of every output dataset that carries the facet — with or without
+    fields, so a facet with no fields clears the dataset's earlier edges.
 
     Datasets without the facet are ignored; a field without `inputFields` adds nothing."""
     items: Sequence[Any] = [events] if isinstance(events, Mapping) else list(events)
     if len(items) > MAX_OPENLINEAGE_EVENTS:
         raise LineageError(f"at most {MAX_OPENLINEAGE_EVENTS} OpenLineage events at once")
     edges: list[LineageEdge] = []
+    datasets: list[tuple[str, str]] = []
     seen: set[tuple[str, str, str, str, str, str]] = set()
     for event in items:
         if not isinstance(event, Mapping):
             raise LineageError("an OpenLineage event must be an object")
-        outputs = event.get("outputs")
-        if outputs is None:
-            outputs = []
+        outputs = event.get("outputs", [])
         if not isinstance(outputs, list):
             raise LineageError("an OpenLineage event's outputs must be a list")
         for dataset in outputs:
             if not isinstance(dataset, Mapping):
                 raise LineageError("an OpenLineage dataset must be an object")
-            facets = dataset.get("facets") or {}
+            facets = dataset.get("facets", {})
             if not isinstance(facets, Mapping):
                 continue
             facet = facets.get("columnLineage")
             if not isinstance(facet, Mapping):
                 continue
-            fields = facet.get("fields")
-            if fields is None:
-                fields = {}
+            fields = facet.get("fields", {})
             if not isinstance(fields, Mapping):
                 raise LineageError("columnLineage.fields must be an object")
             downstream_name = _ol_name(dataset)
+            target = _dataset_parts(downstream_name)
+            if target not in datasets:
+                datasets.append(target)
             for out_column, spec in fields.items():
                 if not isinstance(spec, Mapping):
                     raise LineageError("a columnLineage field must be an object")
-                inputs = spec.get("inputFields") or []
+                inputs = spec.get("inputFields", [])
                 if not isinstance(inputs, list):
                     raise LineageError("inputFields must be a list")
                 raw_expression = spec.get("transformationDescription")
@@ -546,7 +593,17 @@ def openlineage_edges(events: Mapping[str, Any] | Sequence[Mapping[str, Any]]) -
                         continue
                     seen.add(edge.key)
                     edges.append(edge)
-    return edges
+    return edges, datasets
+
+
+def openlineage_edges(events: Mapping[str, Any] | Sequence[Mapping[str, Any]]) -> list[LineageEdge]:
+    return _openlineage(events)[0]
+
+
+def openlineage_datasets(events: Mapping[str, Any] | Sequence[Mapping[str, Any]]) -> list[tuple[str, str]]:
+    """The (namespace, asset) of every output dataset an event carries a `columnLineage`
+    facet for — also one whose fields are empty, whose earlier edges an import clears."""
+    return _openlineage(events)[1]
 
 
 # -- following the chain upstream ---------------------------------------------------------------
@@ -600,14 +657,10 @@ def upstream_of(
             if up.key in visited:
                 continue
             visited.add(up.key)
-            further = (
-                []
-                if up.column == STAR
-                else [u for u in _upstreams(by_column, by_star, up) if u.key not in visited]
-            )
-            more = bool(further)
-            entry = UpstreamColumn(column=up, depth=depth + 1, path=[*path, up.label], root=not more)
+            # A root is a column no edge leaves; the walk only continues along unvisited ones.
+            above = [] if up.column == STAR else _upstreams(by_column, by_star, up)
+            entry = UpstreamColumn(column=up, depth=depth + 1, path=[*path, up.label], root=not above)
             found[up.key] = entry
-            if more:
+            if any(u.key not in visited for u in above):
                 queue.append((up, depth + 1, entry.path))
     return sorted(found.values(), key=lambda u: (not u.root, -u.depth, u.column.label))

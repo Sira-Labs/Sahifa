@@ -313,6 +313,7 @@ def view_lineage(
             out.append(AssetLineage(asset=ref, source="view", error=str(e)[:300]))
             continue
         if not sql:
+            out.append(AssetLineage(asset=ref, source="view", error="the source gave no view definition"))
             continue
         profile = profiles.get(ref.label)
         columns = [c.name for c in profile.columns] if profile is not None and not profile.error else None
