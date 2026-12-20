@@ -132,3 +132,20 @@ def test_duplicate_tables_with_rows_in_another_order_are_found(schema: str) -> N
     assert items[0].summary == (
         f"{schema}.orders and {schema}.orders_copy overlap: an estimated 100.0 % of their rows are shared."
     )
+
+
+def test_duplicate_tables_with_close_row_counts_are_still_found(schema: str) -> None:
+    """A copy with one extra row still overlaps: the sample is not a per-table bucket (spec 047)."""
+    with psycopg.connect(URL, autocommit=True) as con:
+        con.execute(
+            f"CREATE TABLE {schema}.orders AS "
+            "SELECT i AS id, 'p' || i AS place FROM generate_series(0, 479) i"
+        )
+        con.execute(
+            f"CREATE TABLE {schema}.orders_copy AS SELECT * FROM {schema}.orders UNION ALL SELECT 480, 'p480'"
+        )
+    report = run_scan(_url(schema), ScanOptions(sample_rows=0, workers=1))
+    items = [h for h in report.health if h.type == "store.duplicate_tables"]
+    assert [h.asset for h in items] == [f"{schema}.orders"], report.health
+    share = float(items[0].summary.split("an estimated ")[1].split(" %")[0])
+    assert share >= 95.0, items[0].summary

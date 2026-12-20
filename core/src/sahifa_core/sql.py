@@ -89,10 +89,9 @@ class Dialect:
     def median(self, expr: str) -> str:
         raise NotImplementedError
 
-    def row_hash_mod(self, columns: Sequence[str], modulus: int) -> str:
-        """A predicate that holds when the engine's 64-bit hash of a row's `columns` is a
-        multiple of `modulus` (spec 047). The hash comes from the values inside the engine, so
-        the rows kept depend on what they contain, not on their order in the table."""
+    def row_hash(self, columns: Sequence[str]) -> str:
+        """The engine's 64-bit hash of a row's `columns` (spec 047): an expression that depends
+        only on the values, so ordering by it picks the same rows in any physical order."""
         raise NotImplementedError
 
     def is_blank(self, expr: str) -> str:
@@ -124,8 +123,8 @@ class DuckDBDialect(Dialect):
     def median(self, expr: str) -> str:
         return f"median({expr})"
 
-    def row_hash_mod(self, columns: Sequence[str], modulus: int) -> str:
-        return f"(hash({', '.join(columns)}) % {int(modulus)}) = 0"
+    def row_hash(self, columns: Sequence[str]) -> str:
+        return f"hash({', '.join(columns)})"
 
 
 class PostgresDialect(Dialect):
@@ -148,10 +147,10 @@ class PostgresDialect(Dialect):
     def median(self, expr: str) -> str:
         return f"percentile_cont(0.5) WITHIN GROUP (ORDER BY {expr})"
 
-    def row_hash_mod(self, columns: Sequence[str], modulus: int) -> str:
+    def row_hash(self, columns: Sequence[str]) -> str:
         # hashtextextended: Postgres' 64-bit hash of the row's values as text. The text form
         # of a row comes from the values alone, not from where the row is stored.
-        return f"(hashtextextended(ROW({', '.join(columns)})::text, 0) % {int(modulus)}) = 0"
+        return f"hashtextextended(ROW({', '.join(columns)})::text, 0)"
 
 
 DIALECTS: dict[str, Dialect] = {"duckdb": DuckDBDialect(), "postgres": PostgresDialect()}

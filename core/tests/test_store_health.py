@@ -14,6 +14,7 @@ from pyiceberg.transforms import IdentityTransform
 
 from sahifa_core import health
 from sahifa_core.cli import pretty
+from sahifa_core.errors import SourceError
 from sahifa_core.health import StoreFacts, health_items
 from sahifa_core.models import AssetProfile, AssetRef, ColumnProfile, HealthItem, LogicalType
 from sahifa_core.scan import ScanOptions, run_scan
@@ -240,8 +241,8 @@ def test_duplicate_tables_with_rows_in_another_order_are_found(tmp_path: Path) -
     ]
 
 
-def test_the_duplicate_sample_reads_a_hash_bucket(tmp_path: Path) -> None:
-    """More than 200 rows: about 160 of them are read, chosen by the row hash (spec 047)."""
+def test_the_duplicate_sample_reads_the_lowest_row_hashes(tmp_path: Path) -> None:
+    """More than 200 rows: exactly 200 are read, the ones with the lowest row hash (spec 047)."""
     db = _scan_db(
         tmp_path,
         [
@@ -254,16 +255,99 @@ def test_the_duplicate_sample_reads_a_hash_bucket(tmp_path: Path) -> None:
     assert [h.asset for h in items] == ["big"]
     evidence = items[0].evidence or ""
     read = int(evidence.split("MinHash over ")[1].split(" rows")[0].replace(",", ""))
-    assert 100 <= read <= 200, evidence
+    assert read == 200, evidence
     assert "big and big_copy" in items[0].summary
 
 
-def test_the_row_hash_predicate_is_rendered_per_dialect() -> None:
-    columns = ['"a"', '"b"']
-    assert DuckDBDialect().row_hash_mod(columns, 8) == '(hash("a", "b") % 8) = 0'
-    assert PostgresDialect().row_hash_mod(columns, 8) == (
-        '(hashtextextended(ROW("a", "b")::text, 0) % 8) = 0'
+def test_duplicate_tables_with_close_row_counts_are_still_found(tmp_path: Path) -> None:
+    """A copy that has picked up a row is still a duplicate: the sample is not a per-table bucket.
+
+    Before, each table took its own step (480 rows -> 3, 481 rows -> 4), the two buckets
+    barely overlapped and the pair went unreported (both reviews of spec 047).
+    """
+    db = _scan_db(
+        tmp_path,
+        [
+            "CREATE TABLE orders AS SELECT i AS id, 'p' || i AS place FROM range(480) t(i)",
+            "CREATE TABLE orders_copy AS SELECT * FROM orders UNION ALL SELECT 480 AS id, 'p480' AS place",
+        ],
     )
+    report = run_scan(str(db), ScanOptions(sample_rows=0, now=NOW))
+    items = [h for h in report.health if h.type == "store.duplicate_tables"]
+    assert [h.asset for h in items] == ["orders"], report.health
+    share = float(items[0].summary.split("an estimated ")[1].split(" %")[0])
+    assert share >= 95.0, items[0].summary
+
+
+def _duplicate_source(rows: dict[str, list[tuple[Any, ...]]], failing: frozenset[str] = frozenset()) -> Any:
+    """A source that answers the duplicate sample from fixed rows, optionally timing out on tables."""
+
+    class _Source:
+        kind = "duckdb"
+        dialect = DuckDBDialect()
+
+        def __init__(self) -> None:
+            self.queries: list[str] = []
+
+        def full_ref(self, ref: AssetRef) -> str:
+            return ref.name
+
+        def query(self, sql: str) -> list[tuple[Any, ...]]:
+            self.queries.append(sql)
+            table = sql.split(" FROM ")[1].split(" ORDER BY ")[0].split(" LIMIT ")[0]
+            if table in failing:
+                raise SourceError(f"canceled: statement timeout on {table}")
+            return rows.get(table, [])
+
+    return _Source()
+
+
+def _table_profile(name: str, population: int) -> AssetProfile:
+    column = ColumnProfile(name="id", position=0, physical_type="BIGINT", logical_type=LogicalType.INTEGER)
+    return AssetProfile(ref=AssetRef(name=name, kind="table"), population=population, columns=[column])
+
+
+def test_duplicate_tables_are_found_when_populations_differ() -> None:
+    """Two identical tables with different row-count estimates still read the same 200 rows."""
+    same = [(i,) for i in range(400)]
+    src = _duplicate_source({"a": same, "b": same})
+    items = health._duplicate_tables([_table_profile("a", 500_000), _table_profile("b", 500_001)], src)
+    assert [(h.asset, h.summary) for h in items] == [
+        ("a", "a and b overlap: an estimated 100.0 % of their rows are shared.")
+    ]
+    assert all(" ORDER BY hash(" in sql for sql in src.queries), src.queries
+
+
+def test_a_timeout_on_one_table_keeps_the_other_duplicate_findings() -> None:
+    """One table that runs into the statement timeout loses its pairs, not the whole group."""
+    rows = {"a": [(1,), (2,)], "a_copy": [(1,), (2,)], "b": [(3,), (4,)], "b_copy": [(3,), (4,)]}
+    rows["slow"] = [(1,), (2,)]
+    src = _duplicate_source(rows, failing=frozenset({"slow"}))
+    profiles = [_table_profile(n, 2) for n in ("a", "a_copy", "b", "b_copy", "slow")]
+    items = health._duplicate_tables(profiles, src)
+    assert sorted(h.asset for h in items) == ["a", "b"], items
+
+
+def test_the_row_hash_expression_is_rendered_per_dialect() -> None:
+    columns = ['"a"', '"b"']
+    assert DuckDBDialect().row_hash(columns) == 'hash("a", "b")'
+    assert PostgresDialect().row_hash(columns) == 'hashtextextended(ROW("a", "b")::text, 0)'
+
+
+def test_a_table_above_the_ordered_sample_limit_keeps_the_plain_limit() -> None:
+    """A full pass over a very large table is not made: above the cap the old LIMIT 200 stands."""
+    src = _duplicate_source({})
+    columns = [ColumnProfile(name="id", position=0, physical_type="BIGINT", logical_type=LogicalType.INTEGER)]
+    profile = AssetProfile(
+        ref=AssetRef(name="huge", kind="table"),
+        population=health.DUPLICATE_ORDERED_ROWS + 1,
+        columns=columns,
+    )
+    health._minhash(src, profile)
+    assert src.queries == [f'SELECT "id" FROM huge LIMIT {health.DUPLICATE_ROWS}']
+    profile.population = health.DUPLICATE_ORDERED_ROWS
+    health._minhash(src, profile)
+    assert src.queries[-1] == (f'SELECT "id" FROM huge ORDER BY hash("id") LIMIT {health.DUPLICATE_ROWS}')
 
 
 # -- store.small_files -------------------------------------------------------------------------

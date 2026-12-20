@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -28,9 +27,11 @@ log = logging.getLogger("sahifa_core.health")
 UNUSED_DAYS = 90
 #: Rows read from each table for the MinHash estimate of shared rows.
 DUPLICATE_ROWS = 200
-#: Share of `DUPLICATE_ROWS` a content-hash bucket is expected to hold; the rest is headroom
-#: for a bucket that comes out large and for a planner estimate that is low (spec 047).
-DUPLICATE_BUCKET_SHARE = 0.8
+#: A table up to this many rows is ordered by its row hash to pick the duplicate sample (spec
+#: 047; that reads the table once). Above it the plain `LIMIT` stands, so a very large table is
+#: never read in full: 5 million wide rows took about 2 s on Postgres 16, and the session's
+#: `statement_timeout` is 60 s (ADR-0006, ADR-0020).
+DUPLICATE_ORDERED_ROWS = 2_000_000
 #: MinHash permutations; the estimate is the matching positions out of these.
 DUPLICATE_HASHES = 64
 #: Estimated share of shared rows from which two tables are reported.
@@ -347,7 +348,12 @@ def _duplicate_tables(profiles: list[AssetProfile], src: Connector) -> list[Heal
 
     def signature_of(p: AssetProfile) -> tuple[list[int], int]:
         if p.ref.label not in sigs:
-            sigs[p.ref.label] = _minhash(src, p)
+            try:
+                sigs[p.ref.label] = _minhash(src, p)
+            except SourceError as e:
+                # One table that times out or is refused loses its pairs, not the whole group.
+                log.warning("health.duplicate_tables.failed %s: %s", p.ref.label, e)
+                sigs[p.ref.label] = ([], 0)
         return sigs[p.ref.label]
 
     out: list[HealthItem] = []
@@ -379,25 +385,19 @@ def _duplicate_tables(profiles: list[AssetProfile], src: Connector) -> list[Heal
     return _sorted(out)
 
 
-def _sample_step(population: int) -> int:
-    """One row in this many is kept by the content-hash sample of spec 047.
-
-    1 for a table of at most `DUPLICATE_ROWS` rows (read whole); otherwise
-    `ceil(population / (DUPLICATE_ROWS * DUPLICATE_BUCKET_SHARE))`, so the bucket holds about
-    160 rows and `LIMIT DUPLICATE_ROWS` has headroom.
-    """
-    if population <= DUPLICATE_ROWS:
-        return 1
-    return max(2, math.ceil(population / (DUPLICATE_ROWS * DUPLICATE_BUCKET_SHARE)))
-
-
 def _minhash(src: Connector, p: AssetProfile) -> tuple[list[int], int]:
-    """The MinHash signature of a content-hash sample of `DUPLICATE_ROWS` rows of one table,
-    and how many it read (spec 045; the sample by content, spec 047)."""
+    """The MinHash signature of a content-ordered sample of at most `DUPLICATE_ROWS` rows of one
+    table, and how many it read (spec 045; the sample by content, spec 047)."""
     cols = [src.dialect.ident(c.name) for c in sorted(p.columns, key=lambda c: c.name)]
-    step = _sample_step(p.population)
-    where = f" WHERE {src.dialect.row_hash_mod(cols, step)}" if step > 1 else ""
-    rows = src.query(f"SELECT {', '.join(cols)} FROM {src.full_ref(p.ref)}{where} LIMIT {DUPLICATE_ROWS}")
+    table = src.full_ref(p.ref)
+    if p.population <= DUPLICATE_ORDERED_ROWS:
+        # The rows with the lowest row hash: the same rows whatever the order or row count.
+        rows = src.query(
+            f"SELECT {', '.join(cols)} FROM {table} ORDER BY {src.dialect.row_hash(cols)} "
+            f"LIMIT {DUPLICATE_ROWS}"
+        )
+    else:
+        rows = src.query(f"SELECT {', '.join(cols)} FROM {table} LIMIT {DUPLICATE_ROWS}")
     sig: list[int] | None = None
     for row in rows:
         digest = hashlib.blake2b(repr(tuple(row)).encode("utf-8", "surrogatepass"), digest_size=8).digest()
