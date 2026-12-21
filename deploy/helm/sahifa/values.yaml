@@ -52,6 +52,30 @@ uploads:
   existingClaim: ""
   sizeLimit: 10Gi
 
+backup:
+  # A CronJob runs `python -m sahifa.backup dump` on a schedule (spec 051, spec 054): the
+  # Secret needs SAHIFA_BACKUP_KEY and one target — SAHIFA_BACKUP_S3, or SAHIFA_BACKUP_DIR
+  # pointing at the directory mounted from `existingClaim` below. Without a target the job
+  # exits with a usage error, and the last backups stay the operator's copy.
+  enabled: false
+  # A five-field cron expression; in UTC unless timeZone names an IANA zone.
+  schedule: "0 2 * * *"
+  # IANA time zone of the schedule, e.g. Europe/Berlin (Kubernetes 1.27+); empty: UTC.
+  timeZone: ""
+  # Finished jobs kept, with their pods and logs.
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  # A dump that has not finished within this many seconds is stopped (0: no limit).
+  activeDeadlineSeconds: 3600
+  # Retries of a failed pod before the job counts as failed.
+  backoffLimit: 2
+  # A PersistentVolumeClaim mounted at mountPath for backups written to SAHIFA_BACKUP_DIR
+  # (/backup unless mountPath says otherwise; keep the two equal). Empty: write to a bucket
+  # (SAHIFA_BACKUP_S3) — a local directory then lives in the pod and is lost with it.
+  existingClaim: ""
+  mountPath: /backup
+  resources: {}
+
 postgres:
   enabled: true
   # The same image as deploy/compose.yaml (a test keeps the two equal).

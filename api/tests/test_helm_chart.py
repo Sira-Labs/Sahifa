@@ -78,6 +78,7 @@ def test_chart_files_exist() -> None:
     assert "statefulset-postgres.yaml" in templates
     assert "service-postgres.yaml" in templates
     assert "ingress.yaml" in templates
+    assert "cronjob-backup.yaml" in templates
     assert "configmap.yaml" in templates
     assert "_helpers.tpl" in templates
     assert "NOTES.txt" in templates
@@ -355,3 +356,125 @@ def test_chart_worker_grace_period() -> None:
     assert spec["terminationGracePeriodSeconds"] == 300
     longer = by_name(docs(render("worker.terminationGracePeriodSeconds=900")), "-worker")
     assert longer["spec"]["template"]["spec"]["terminationGracePeriodSeconds"] == 900
+
+
+def backup_container(rendered: list[dict[str, Any]]) -> dict[str, Any]:
+    pod = by_name(rendered, "-backup", "CronJob")["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    container: dict[str, Any] = pod["containers"][0]
+    return container
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_renders_no_backup_cronjob_by_default() -> None:
+    rendered = docs(render())
+    assert not any(d["kind"] == "CronJob" for d in rendered)
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_renders_the_backup_cronjob_when_enabled() -> None:
+    rendered = docs(render("backup.enabled=true"))
+    job = by_name(rendered, "-backup", "CronJob")
+    assert job["apiVersion"] == "batch/v1"
+    assert job["metadata"]["labels"]["app.kubernetes.io/component"] == "backup"
+    spec = job["spec"]
+    assert spec["schedule"] == "0 2 * * *"
+    assert "timeZone" not in spec
+    assert spec["concurrencyPolicy"] == "Forbid"
+    assert spec["successfulJobsHistoryLimit"] == 3
+    assert spec["failedJobsHistoryLimit"] == 3
+    job_spec = spec["jobTemplate"]["spec"]
+    assert job_spec["backoffLimit"] == 2
+    assert job_spec["activeDeadlineSeconds"] == 3600
+    pod_labels = job_spec["template"]["metadata"]["labels"]
+    assert pod_labels["app.kubernetes.io/component"] == "backup"
+    pod = job_spec["template"]["spec"]
+    assert pod["restartPolicy"] == "OnFailure"
+    assert pod["securityContext"]["fsGroup"] == 10001
+    assert "volumes" not in pod
+    container = pod["containers"][0]
+    assert container["name"] == "backup"
+    assert container["image"] == "ghcr.io/sira-labs/sahifa-api:0.2.0"
+    # CMD is replaced, so the entrypoint's migrate-and-serve never runs: the backup module
+    # dumps the database straight from the api image (which carries pg_dump 17, spec 051).
+    assert container["command"] == ["python", "-m", "sahifa.backup", "dump"]
+    assert "args" not in container
+    assert [list(ref) for ref in container["envFrom"]] == [["configMapRef"], ["secretRef"]]
+    assert container["envFrom"][0]["configMapRef"]["name"] == "t-sahifa-config"
+    assert container["envFrom"][1]["secretRef"]["name"] == "sahifa-env"
+    env = {e["name"]: e for e in container["env"]}
+    assert env["SAHIFA_ENV"]["value"] == "prod"
+    assert env["SAHIFA_DATABASE_PASSWORD"]["valueFrom"]["secretKeyRef"] == {
+        "name": "sahifa-env",
+        "key": "POSTGRES_PASSWORD",
+    }
+    assert env["SAHIFA_DATABASE_URL"]["value"] == "postgresql+psycopg://sahifa@t-sahifa-postgres:5432/sahifa"
+    assert "volumeMounts" not in container
+    assert container["resources"] == {}
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_backup_schedule_timezone_history_and_deadline() -> None:
+    rendered = docs(
+        render(
+            "backup.enabled=true",
+            "backup.schedule=30 3 * * *",
+            "backup.timeZone=Europe/Berlin",
+            "backup.successfulJobsHistoryLimit=7",
+            "backup.failedJobsHistoryLimit=1",
+            "backup.backoffLimit=0",
+            "backup.activeDeadlineSeconds=0",
+        )
+    )
+    spec = by_name(rendered, "-backup", "CronJob")["spec"]
+    assert spec["schedule"] == "30 3 * * *"
+    assert spec["timeZone"] == "Europe/Berlin"
+    assert spec["successfulJobsHistoryLimit"] == 7
+    assert spec["failedJobsHistoryLimit"] == 1
+    assert spec["jobTemplate"]["spec"]["backoffLimit"] == 0
+    assert "activeDeadlineSeconds" not in spec["jobTemplate"]["spec"]
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_backup_requires_a_schedule() -> None:
+    stderr = render("backup.enabled=true", "backup.schedule=", expect_ok=False)
+    assert "backup.schedule" in stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_backup_mounts_the_claim_for_a_directory() -> None:
+    rendered = docs(render("backup.enabled=true", "backup.existingClaim=sahifa-backups"))
+    pod = by_name(rendered, "-backup", "CronJob")["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    assert pod["volumes"] == [{"name": "backup", "persistentVolumeClaim": {"claimName": "sahifa-backups"}}]
+    assert pod["containers"][0]["volumeMounts"] == [{"name": "backup", "mountPath": "/backup"}]
+    custom = docs(
+        render("backup.enabled=true", "backup.existingClaim=sahifa-backups", "backup.mountPath=/mnt/backups")
+    )
+    pod = by_name(custom, "-backup", "CronJob")["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    assert pod["containers"][0]["volumeMounts"] == [{"name": "backup", "mountPath": "/mnt/backups"}]
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_backup_without_the_bundled_database_leaves_the_urls_to_the_secret() -> None:
+    rendered = docs(render("backup.enabled=true", "postgres.enabled=false"))
+    container = backup_container(rendered)
+    env = {e["name"]: e for e in container["env"]}
+    assert "SAHIFA_DATABASE_URL" not in env
+    assert "SAHIFA_DATABASE_PASSWORD" not in env
+    assert container["envFrom"][1]["secretRef"]["name"] == "sahifa-env"
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_backup_resources_and_lint() -> None:
+    container = backup_container(
+        docs(
+            render(
+                "backup.enabled=true",
+                "backup.resources.requests.cpu=100m",
+                "backup.resources.limits.memory=512Mi",
+            )
+        )
+    )
+    assert container["resources"] == {"requests": {"cpu": "100m"}, "limits": {"memory": "512Mi"}}
+    result = helm("lint", str(CHART), "--set", "backup.enabled=true")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "0 chart(s) failed" in result.stdout

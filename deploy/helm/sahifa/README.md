@@ -66,3 +66,34 @@ helm install sahifa deploy/helm/sahifa --namespace sahifa --create-namespace \
   `uploads.existingClaim`. The `emptyDir` of the default install is private to each pod.
 - Which node ran a scan: the scan's `worker` field, `<commit>@<pod>` (`GET /api/scans/{id}`);
   inline scans show `api@<pod>`. `/healthz` lists the workers' connections by commit.
+
+## Nightly backups
+
+`backup.enabled=true` adds a CronJob (`<fullname>-backup`, spec 054) that runs
+`python -m sahifa.backup dump` in the api image — the encrypted backup of spec 051, no host
+cron entry needed:
+
+```sh
+helm install sahifa deploy/helm/sahifa --namespace sahifa --create-namespace \
+  --set existingSecret=sahifa-env \
+  --set api.tag=<release> --set web.tag=<release> \
+  --set backup.enabled=true
+```
+
+The Secret chooses the target; the chart does not verify it (a missing target or key makes the
+dump exit 2 and leaves a failed job in the history):
+
+- `SAHIFA_BACKUP_S3` (with its `<PREFIX>_ACCESS_KEY_ID` / `<PREFIX>_SECRET_ACCESS_KEY`):
+  leave `backup.existingClaim` empty; nothing is mounted.
+- `SAHIFA_BACKUP_DIR`: name a claim in `backup.existingClaim`. The chart mounts it at
+  `backup.mountPath` (default `/backup`); set `SAHIFA_BACKUP_DIR` in the Secret to that path.
+  The pod sets `fsGroup: 10001`, so the image's user can write the claim.
+
+- `backup.schedule` (default `0 2 * * *`) is a five-field cron expression; `backup.timeZone`
+  (e.g. `Europe/Berlin`, Kubernetes 1.27+) sets its zone, empty means UTC.
+- `concurrencyPolicy: Forbid`: a run never starts while the previous dump is still running.
+- `backup.activeDeadlineSeconds` (3600; `0` = no limit) stops a stuck dump; `backup.backoffLimit`
+  (2) retries a failed pod; `successfulJobsHistoryLimit`/`failedJobsHistoryLimit` (3 each) keep
+  the recent jobs and their logs: `kubectl -n sahifa get cronjobs,jobs` and
+  `kubectl -n sahifa logs job/<name>`.
+- Restoring and the drill stay commands in a pod: `docs/guides/backup-and-restore.md`.

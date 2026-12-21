@@ -1435,11 +1435,38 @@ databases and files, and get in by invitation link; staging serves demos.
         `deploy/.env.example`, `deploy/README.md`.
       - Owner: a bucket or disk outside the production machine, `SAHIFA_BACKUP_KEY` in the
         production Secret, then the first timed drill on production with its date and seconds
-        recorded (gate G4). A backup CronJob in the Helm chart, error tracking and uptime
-        alerts are open (rest of S12-3), as is WAL archiving (ADR-0012).
+        recorded (gate G4). Error tracking and uptime alerts were spec 052, the backup CronJob
+        of the Helm chart is spec 054 below; WAL archiving (ADR-0012) is open.
       - Owner (workflow change, not editable from here): the CI `python api` runner has
         `pg_dump` 16 against the `postgres:17` service, so the drill test is skipped there;
         install `postgresql-client-17` on the runner (or use a 17 image for the job) to run it.
+- [x] **S12-3 A backup CronJob in the Helm chart** — `docs/specs/054-backup-cronjob.md` (21 Dec)
+      - Values block `backup`: `enabled` (false; off, the chart renders no CronJob), `schedule`
+        (`0 2 * * *`; an empty one fails the render naming `backup.schedule`), `timeZone`
+        (empty = UTC, else an IANA name rendered as `timeZone`), `successfulJobsHistoryLimit`
+        and `failedJobsHistoryLimit` (3), `activeDeadlineSeconds` (3600; 0 = none),
+        `backoffLimit` (2), `existingClaim` and `mountPath` (`/backup`), `resources`.
+      - `templates/cronjob-backup.yaml` (`batch/v1`, `<fullname>-backup`, component `backup`):
+        `concurrencyPolicy: Forbid`, the api image with `command: ["python", "-m",
+        "sahifa.backup", "dump"]` (replaces `CMD` `sahifa-api`: no migration, no uvicorn, the
+        image's `pg_dump` 17 does the dump), `envFrom` the ConfigMap and the existing Secret
+        (`SAHIFA_BACKUP_S3`, `SAHIFA_BACKUP_KEY`, `SAHIFA_BACKUP_KEEP` reach the job), `env`
+        `SAHIFA_ENV=prod` and `sahifa.databaseEnv` when `postgres.enabled` (none without the
+        bundled database; the Secret's `SAHIFA_DATABASE_URL` comes through `envFrom`), pod
+        `restartPolicy: OnFailure` and `fsGroup: 10001`; `backup.existingClaim` adds a `backup`
+        claim volume mounted at `backup.mountPath` for `SAHIFA_BACKUP_DIR`, without it neither
+        is rendered (a local directory in the pod would be lost, NOTES.txt says so).
+      - The chart does not inspect the Secret (a missing target or key makes the dump exit 2
+        and leaves a failed job); NOTES.txt names the CronJob and the Secret's needs when
+        enabled and says that no nightly backup runs when disabled. The README's *Nightly
+        backups* and `docs/guides/backup-and-restore.md` describe the claim or bucket target.
+      - Tests: `api/tests/test_helm_chart.py` (7 new: default renders no CronJob; enabled
+        renders it with schedule, `Forbid`, history limits, backoff, deadline, restart policy,
+        fsGroup, command, envFrom, `SAHIFA_ENV`, database env, no volumes; schedule, timeZone
+        and `0` deadline; empty schedule fails; the claim mount and a custom `mountPath`;
+        `postgres.enabled=false`; resources and `helm lint --set backup.enabled=true`), plus
+        `cronjob-backup.yaml` in `test_chart_files_exist`. Red before the template (7 failed),
+        green after (25 passed); `helm lint` and `helm template` clean.
 - [ ] **S12-1b Scheduled email or PDF reports** (the rest of S12-1): a report delivered on a
       schedule needs SMTP configured on the install (`SAHIFA_SMTP_*`) or a PDF renderer; not
       started. Owner: an SMTP account (or transactional mail service) for Sahifa's outgoing
