@@ -1,0 +1,178 @@
+"""Uptime alerts (spec 052): the install probes its own `/healthz` and tells the operator.
+
+`check_uptime` runs every minute (the worker's periodic task, or the inline API's loop) and
+probes `<SAHIFA_PUBLIC_URL>/healthz` once per `SAHIFA_UPTIME_INTERVAL_MINUTES`. After
+`SAHIFA_UPTIME_FAILURES` failed probes in a row one `uptime_down` webhook is sent to
+`SAHIFA_OPS_WEBHOOK`; when a probe answers healthy again one `uptime_recovered` follows. The
+state lives in the single `uptime_state` row; a webhook that fails to send is tried again at
+the next probe.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from ..db.models import UptimeState
+from ..logging import get_logger
+from ..settings import Settings
+from .alerts import _post_webhook, sign
+
+log = get_logger("sahifa.uptime")
+
+PROBE_TIMEOUT_S = 5.0
+DETAIL_CHARS = 300
+STATE_ID = 1
+
+
+@dataclass
+class UptimeRun:
+    """What one run of `check_uptime` did."""
+
+    checked: bool = False
+    ok: bool | None = None
+    alerts: int = 0
+
+
+def configured(settings: Settings) -> bool:
+    """The probe runs only when the webhook and the install's public URL are both set."""
+    return bool(settings.ops_webhook and settings.public_url)
+
+
+async def probe(public_url: str, timeout_s: float = PROBE_TIMEOUT_S) -> tuple[bool, str]:
+    """GET `<public_url>/healthz`: healthy when it answers 200 with status and database `ok`."""
+    url = f"{public_url.rstrip('/')}/healthz"
+    try:
+        async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=False, trust_env=False) as client:
+            response = await client.get(url)
+    except httpx.HTTPError as e:
+        return False, f"healthz unreachable: {e.__class__.__name__}"
+    if response.status_code != 200:
+        return False, f"healthz answered HTTP {response.status_code}"
+    try:
+        body = response.json()
+    except ValueError:
+        return False, "healthz did not answer JSON"
+    if not isinstance(body, dict) or body.get("status") != "ok" or body.get("database") != "ok":
+        detail = body.get("detail") if isinstance(body, dict) else "not a JSON object"
+        return False, f"healthz reported status {detail or 'degraded'}"
+    return True, "ok"
+
+
+def payload_for(
+    event: str,
+    *,
+    since: datetime | None,
+    failures: int,
+    detail: str | None,
+    link: str,
+) -> dict[str, Any]:
+    """The webhook body of an `uptime_down` or `uptime_recovered` alert."""
+    return {
+        "event": event,
+        "since": since.astimezone(UTC).isoformat() if since is not None else None,
+        "failures": failures,
+        "detail": detail,
+        "link": link,
+    }
+
+
+def webhook_headers(settings: Settings, event: str, body: bytes) -> dict[str, str]:
+    headers = {
+        "Content-Type": "application/json",
+        "User-Agent": f"sahifa-ops/{settings.commit}",
+        "X-Sahifa-Event": event,
+    }
+    if settings.ops_secret is not None:
+        headers["X-Sahifa-Signature"] = sign(body, settings.ops_secret.get_secret_value())
+    return headers
+
+
+async def send_ops(settings: Settings, payload: dict[str, Any]) -> None:
+    """POST the alert to `SAHIFA_OPS_WEBHOOK` (public hosts only, spec 035)."""
+    if not settings.ops_webhook:
+        raise RuntimeError("SAHIFA_OPS_WEBHOOK is not set")
+    body = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    headers = webhook_headers(settings, str(payload.get("event")), body)
+    await _post_webhook(settings.ops_webhook, headers, body, PROBE_TIMEOUT_S)
+
+
+async def check_uptime(
+    sessions: async_sessionmaker[AsyncSession],
+    settings: Settings,
+    *,
+    now: datetime | None = None,
+    probe_fn: Any = None,
+) -> UptimeRun:
+    """One check: probe when due, update the state, alert once down and once recovered."""
+    if not configured(settings):
+        return UptimeRun()
+    now = now or datetime.now(UTC)
+    run = UptimeRun()
+    checker = probe_fn or probe
+    async with sessions() as db:
+        state = await db.get(UptimeState, STATE_ID)
+        if state is None:
+            state = UptimeState(id=STATE_ID, consecutive_failures=0)
+            db.add(state)
+            await db.flush()
+        if state.last_check_at is not None:
+            due = state.last_check_at + timedelta(minutes=settings.uptime_interval_minutes)
+            if now < due:
+                return run
+        ok, detail = await checker(settings.public_url or "")
+        detail = (detail or "")[:DETAIL_CHARS]
+        run.checked, run.ok = True, ok
+        link = (settings.public_url or "").rstrip("/")
+        if ok:
+            streak = state.consecutive_failures
+            since = state.down_since
+            state.consecutive_failures = 0
+            state.last_check_at = now
+            state.last_ok_at = now
+            if state.alerted_at is not None:
+                payload = payload_for(
+                    "uptime_recovered", since=since, failures=streak, detail=detail, link=link
+                )
+                try:
+                    await send_ops(settings, payload)
+                except Exception as e:
+                    log.warning("uptime.alert_failed", kind="uptime_recovered", error=str(e)[:DETAIL_CHARS])
+                else:
+                    state.down_since, state.alerted_at, state.detail = None, None, None
+                    run.alerts += 1
+                    log.info("uptime.recovered", since=since.isoformat() if since else None)
+        else:
+            state.consecutive_failures += 1
+            if state.down_since is None:
+                state.down_since = now
+            state.last_check_at = now
+            state.detail = detail
+            if state.consecutive_failures >= settings.uptime_failures and state.alerted_at is None:
+                payload = payload_for(
+                    "uptime_down",
+                    since=state.down_since,
+                    failures=state.consecutive_failures,
+                    detail=detail,
+                    link=link,
+                )
+                try:
+                    await send_ops(settings, payload)
+                except Exception as e:
+                    log.warning("uptime.alert_failed", kind="uptime_down", error=str(e)[:DETAIL_CHARS])
+                else:
+                    state.alerted_at = now
+                    run.alerts += 1
+                    log.warning(
+                        "uptime.down",
+                        failures=state.consecutive_failures,
+                        since=state.down_since.isoformat() if state.down_since else None,
+                        detail=detail,
+                    )
+        await db.commit()
+    return run

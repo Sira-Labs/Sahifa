@@ -7,6 +7,18 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Error tracking and uptime alerts** (spec 052). `error_events` (migration 0023,
+  instance-wide) keeps one row per cause of an unexpected API error or a failed job task —
+  source, exception class, location, redacted message, frames (file and line only), method,
+  normalised path, request reference, commit — with a count and the last time it was seen,
+  pruned to `SAHIFA_ERROR_KEEP` (200); `GET /api/errors` lists them for a workspace admin
+  (`source`, `limit`), newest first. Secret-looking `name=value` pairs in a message are
+  `<redacted>`; no body, header, query string or scanned value is stored. `check_uptime` probes
+  `<SAHIFA_PUBLIC_URL>/healthz` every `SAHIFA_UPTIME_INTERVAL_MINUTES` (5) from the worker or
+  the inline API loop and posts `uptime_down` after `SAHIFA_UPTIME_FAILURES` (3) failed probes
+  and `uptime_recovered` when healthy again to `SAHIFA_OPS_WEBHOOK`, signed with
+  `SAHIFA_OPS_SECRET` when set (`X-Sahifa-Signature`); a failed send is retried at the next
+  probe. The new settings are documented in `deploy/.env.example`.
 - **Two nodes: a worker on each node, and a scan names the node that ran it** (spec 050).
   `scans.worker` (migration 0022) records the process that claimed the scan: `<commit>@<pod>`
   of the worker, or `api@<pod>` when the api runs it inline (the hostname is the pod name in

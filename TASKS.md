@@ -1356,6 +1356,30 @@ databases and files, and get in by invitation link; staging serves demos.
         four chart tests `test_chart_spreads_workers_over_nodes_when_replicas_exceed_one`,
         `test_chart_worker_spread_hard_and_off`, `test_chart_refuses_an_unknown_worker_spread`,
         `test_chart_worker_grace_period`.
+- [x] **S12-3 Error tracking and uptime alerts** — `docs/specs/052-error-tracking-uptime.md`
+      (21 Dec)
+      - `error_events` (migration 0023, instance-wide, no workspace, no row-level security):
+        one row per cause — source (`api` or `job`), exception class, task, location
+        (`services/x.py:123`), redacted first line of the message, up to 20 frames (file and
+        line only), method, normalised path, request reference, commit — with `count`,
+        `first_seen_at` and `last_seen_at`; `fingerprint` is unique. The API's last guard
+        (spec 023) records the 500 it answers; `run_scan`, `reap`, `clean_uploads`,
+        `run_due_schedules`, `deliver_alerts` and `check_uptime` record what they raise and
+        raise again. `GET /api/errors` (workspace admin; `source`, `limit`) lists them.
+        Nothing from a body, header, query string or scanned data is stored; secret-looking
+        `name=value` pairs in a message are `<redacted>`. Rows beyond `SAHIFA_ERROR_KEEP`
+        (200) are pruned by `last_seen_at` after each write.
+      - `uptime_state` (migration 0023, one row) and `check_uptime` (worker task every minute,
+        inline API loop): probes `<SAHIFA_PUBLIC_URL>/healthz` every
+        `SAHIFA_UPTIME_INTERVAL_MINUTES` (5); after `SAHIFA_UPTIME_FAILURES` (3) in a row one
+        `uptime_down` webhook goes to `SAHIFA_OPS_WEBHOOK` (signed with `SAHIFA_OPS_SECRET` in
+        `X-Sahifa-Signature`), and one `uptime_recovered` when it answers healthy again. A
+        failed send is retried at the next probe. Inline mode cannot alert on its own API
+        being down; queue mode (the worker probes) can — an external monitor stays the
+        backstop.
+      - Tests: `api/tests/test_errors_unit.py` (redaction, path normalisation, frames,
+        fingerprints), `api/tests/test_errors.py`, `api/tests/test_uptime.py`,
+        `api/tests/test_settings.py`, and the route in the role matrix (`test_matrix.py`).
 - [ ] **S12-1b Scheduled email or PDF reports** (the rest of S12-1): a report delivered on a
       schedule needs SMTP configured on the install (`SAHIFA_SMTP_*`) or a PDF renderer; not
       started. Owner: an SMTP account (or transactional mail service) for Sahifa's outgoing

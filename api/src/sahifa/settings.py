@@ -30,6 +30,8 @@ ScanExecution = Literal["inline", "queue"]
 SESSION_SECRET_MIN = 32
 CLIENT_SECRET_MIN = 16
 S3_SECRET_MIN = 16
+# Spec 052: the ops webhook's signing secret, like the other secrets in prod.
+OPS_SECRET_MIN = 16
 
 
 class Settings(BaseSettings):
@@ -94,6 +96,13 @@ class Settings(BaseSettings):
     llm_api_key: SecretStr | None = None
     llm_timeout_s: int = Field(default=30, ge=1, le=300)
     llm_max_output_tokens: int = Field(default=1024, ge=1, le=32768)
+    # Spec 052: the install's own alerts webhook (uptime down and recovered) and its signing
+    # secret; the health probe's interval and failure threshold; how many error events to keep.
+    ops_webhook: str | None = None
+    ops_secret: SecretStr | None = None
+    uptime_interval_minutes: int = Field(default=5, ge=1, le=1440)
+    uptime_failures: int = Field(default=3, ge=1, le=100)
+    error_keep: int = Field(default=200, ge=10, le=10000)
 
     # Sign-in (spec 006). Unset `auth_mode` resolves to oidc in prod (proxy when the basic-auth
     # gate is declared) and dev elsewhere; see `resolved_auth_mode`.
@@ -127,6 +136,8 @@ class Settings(BaseSettings):
         "llm_base_url",
         "llm_model",
         "llm_api_key",
+        "ops_webhook",
+        "ops_secret",
         mode="before",
     )
     @classmethod
@@ -157,6 +168,19 @@ class Settings(BaseSettings):
         ):
             raise ValueError("llm_base_url must be an http(s) URL without credentials, query or fragment")
         return text
+
+    @field_validator("ops_webhook")
+    @classmethod
+    def _ops_webhook(cls, value: str | None) -> str | None:
+        """Spec 052: one http(s) URL, not localhost or a private address literal (spec 035)."""
+        if value is None:
+            return None
+        from .services.alerts import AlertError, check_webhook
+
+        try:
+            return check_webhook(value)
+        except AlertError as e:
+            raise ValueError(f"ops_webhook: {e}") from e
 
     @field_validator("uploads_s3")
     @classmethod
@@ -342,7 +366,16 @@ def prod_problems(settings: Settings) -> list[str]:
         problems += _s3_problems(name, url)
     if settings.uploads_s3:
         problems += _uploads_s3_problems(settings.uploads_s3)
+    problems += _ops_problems(settings)
     return problems
+
+
+def _ops_problems(settings: Settings) -> list[str]:
+    """Spec 052: the ops webhook's signing secret, when set in prod, must not be a placeholder."""
+    secret = settings.ops_secret.get_secret_value() if settings.ops_secret else None
+    if secret is not None and _placeholder_secret(secret, OPS_SECRET_MIN):
+        return [f"SAHIFA_OPS_SECRET (missing, placeholder or under {OPS_SECRET_MIN} chars)"]
+    return []
 
 
 def _uploads_s3_problems(url: str) -> list[str]:

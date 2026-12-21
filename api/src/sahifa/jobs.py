@@ -7,6 +7,7 @@
 | `clean_uploads()` | `maintenance` | hourly |
 | `run_due_schedules()` | `maintenance` | every minute (spec 010) |
 | `deliver_alerts()` | `maintenance` | every minute (spec 035) |
+| `check_uptime()` | `maintenance` | every minute (spec 052; probes every `SAHIFA_UPTIME_INTERVAL_MINUTES`) |
 
 The app is defined at import, so the tasks can be declared on it; `opened()` gives it a
 connection pool for one process, with the connections named `sahifa-<role>/<commit>` so that
@@ -22,11 +23,11 @@ from __future__ import annotations
 import asyncio
 import re
 import uuid
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Literal, TypeVar
 from zoneinfo import ZoneInfoNotFoundError
 
 from croniter import CroniterError
@@ -41,9 +42,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from .db.models import Connection, Scan, ScanSchedule
 from .logging import get_logger
 from .services.alerts import deliver_pending
+from .services.errors import record_job_error
 from .services.scans import ScanRunner, execute_scan, worker_identity
 from .services.schedules import next_run
 from .services.uploads import clean_uploads as clean_upload_folders
+from .services.uptime import check_uptime
 from .settings import Settings
 
 log = get_logger("sahifa.jobs")
@@ -58,6 +61,7 @@ RUNTIME = "sahifa"
 # Due schedules handled per run of `run_due_schedules`; the rest wait for the next minute.
 DUE_BATCH = 20
 Role = Literal["api", "worker"]
+T = TypeVar("T")
 
 # Procrastinate's jobs table, for the reaper's "queued without a live job" query; it is not a
 # model (Procrastinate owns it), only a name for SQLAlchemy.
@@ -331,6 +335,15 @@ def _runtime(context: JobContext) -> Runtime:
     return runtime
 
 
+async def _tracked(runtime: Runtime, task: str, job: Callable[[], Awaitable[T]]) -> T:
+    """Run a periodic job; an error it raises is recorded (spec 052) and raised again."""
+    try:
+        return await job()
+    except Exception as e:
+        await record_job_error(runtime.sessions, runtime.settings, task, e)
+        raise
+
+
 @app.task(name=RUN_SCAN, queue=SCANS, pass_context=True)
 async def run_scan(context: JobContext, scan_id: str) -> None:
     """Run one scan exactly as the inline runner does (`execute_scan`)."""
@@ -344,34 +357,44 @@ async def run_scan(context: JobContext, scan_id: str) -> None:
         await interrupt_scans(rt.sessions, [sid])
         log.warning("scan.failed", scan_id=scan_id, error=INTERRUPTED, worker=identity)
         raise
+    except Exception as e:
+        await record_job_error(rt.sessions, rt.settings, RUN_SCAN, e)
+        raise
 
 
 @app.periodic(cron="*/5 * * * *")
 @app.task(name="reap", queue=MAINTENANCE, pass_context=True, queueing_lock="reap")
 async def reap_task(context: JobContext, timestamp: int) -> None:
     rt = _runtime(context)
-    await reap(rt.sessions, rt.settings)
+    await _tracked(rt, "reap", lambda: reap(rt.sessions, rt.settings))
 
 
 @app.periodic(cron="17 * * * *")
 @app.task(name="clean_uploads", queue=MAINTENANCE, pass_context=True, queueing_lock="clean_uploads")
 async def clean_uploads_task(context: JobContext, timestamp: int) -> None:
     rt = _runtime(context)
-    await clean_upload_folders(rt.sessions, rt.settings)
+    await _tracked(rt, "clean_uploads", lambda: clean_upload_folders(rt.sessions, rt.settings))
 
 
 @app.periodic(cron="* * * * *")
 @app.task(name="run_due_schedules", queue=MAINTENANCE, pass_context=True, queueing_lock="run_due_schedules")
 async def run_due_schedules_task(context: JobContext, timestamp: int) -> None:
     rt = _runtime(context)
-    await run_due_schedules(rt.sessions, rt.settings)
+    await _tracked(rt, "run_due_schedules", lambda: run_due_schedules(rt.sessions, rt.settings))
 
 
 @app.periodic(cron="* * * * *")
 @app.task(name="deliver_alerts", queue=MAINTENANCE, pass_context=True, queueing_lock="deliver_alerts")
 async def deliver_alerts_task(context: JobContext, timestamp: int) -> None:
     rt = _runtime(context)
-    await deliver_pending(rt.sessions, rt.settings)
+    await _tracked(rt, "deliver_alerts", lambda: deliver_pending(rt.sessions, rt.settings))
+
+
+@app.periodic(cron="* * * * *")
+@app.task(name="check_uptime", queue=MAINTENANCE, pass_context=True, queueing_lock="check_uptime")
+async def check_uptime_task(context: JobContext, timestamp: int) -> None:
+    rt = _runtime(context)
+    await _tracked(rt, "check_uptime", lambda: check_uptime(rt.sessions, rt.settings))
 
 
 async def work(

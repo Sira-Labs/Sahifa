@@ -571,6 +571,25 @@ class AlertDeliveryOut(InWorkspace):
     error: str | None
 
 
+class ErrorEventOut(BaseModel):
+    """One cause of an error with its count (spec 052): instance-wide, no workspace."""
+
+    id: uuid.UUID
+    source: str
+    error_type: str
+    task: str | None
+    location: str
+    message: str
+    frames: str
+    method: str | None
+    path: str | None
+    request_id: str | None
+    commit: str | None
+    count: int
+    first_seen_at: datetime
+    last_seen_at: datetime
+
+
 # --- The LLM gateway (spec 039) ------------------------------------------------------------
 
 
