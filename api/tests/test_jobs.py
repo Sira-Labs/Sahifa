@@ -7,6 +7,7 @@ import importlib.metadata
 import os
 import re
 import shutil
+import socket
 import subprocess
 import time
 import uuid
@@ -30,7 +31,8 @@ from sahifa import worker as worker_main
 from sahifa.db import Database
 from sahifa.db.migrate import MIGRATIONS_DIR, build_config, downgrade, upgrade
 from sahifa.main import create_app
-from sahifa.services.scans import execute_scan
+from sahifa.services import scans as scan_service
+from sahifa.services.scans import execute_scan, worker_identity
 from sahifa.services.uploads import clean_uploads, delete_folder
 from sahifa.settings import Settings
 
@@ -140,6 +142,34 @@ async def test_queue_mode_runs_in_the_worker_like_inline(
     b = (await client.get(f"/api/scans/{inline['id']}/report")).json()
     assert a["score"] == b["score"] and outcome(a) == outcome(b) and a["findings"]
     assert done["findings"] == inline["findings"]
+
+
+@needs_db
+async def test_a_scan_records_the_worker_and_node_that_ran_it(
+    queue_client: AsyncClient, client: AsyncClient, db: Database, owner: Engine, tmp_path: Path
+) -> None:
+    files = write_shop(tmp_path / "shop", clean=True, rows=50)
+    queued = await upload(queue_client, files)
+    await jobs.work(queue_settings(tmp_path), db.system, queues=(jobs.SCANS,), wait=False)
+    done = await finished(queue_client, queued["id"])
+    assert done["status"] == "succeeded", done["error"]
+    assert done["worker"] == f"test@{socket.gethostname()}"
+
+    inline = await finished(client, (await upload(client, files))["id"])
+    assert inline["status"] == "succeeded", inline["error"]
+    assert inline["worker"] == f"api@{socket.gethostname()}"
+
+    # A second worker that finds the scan claimed changes neither its status nor its worker.
+    await execute_scan(db.system, queue_settings(tmp_path), uuid.UUID(queued["id"]), worker="other@node-b")
+    row = sql(owner, "SELECT status::text, worker FROM scans WHERE id = :s", s=queued["id"])
+    assert row == [("succeeded", done["worker"])]
+    assert (await queue_client.get(f"/api/scans/{queued['id']}")).json()["worker"] == done["worker"]
+
+
+def test_worker_identity_names_the_commit_and_node(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(scan_service, "node_name", lambda: "node-a")
+    assert worker_identity("abc123") == "abc123@node-a"
+    assert worker_identity("") == "unknown@node-a"
 
 
 @needs_db

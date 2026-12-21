@@ -114,6 +114,9 @@ class ScanOut(InWorkspace):
     files: list[str] | None = None
     # The scan reads the demo shop (spec 022).
     demo: bool = False
+    # The process that ran the scan: `<commit>@<node>` of a worker, `api@<node>` inline; null
+    # while queued and on scans from before migration 0022 (spec 050).
+    worker: str | None = None
 
 
 class DemoScanIn(BaseModel):

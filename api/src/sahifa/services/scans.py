@@ -11,6 +11,7 @@ function and the reaper owns interrupted scans.
 from __future__ import annotations
 
 import asyncio
+import socket
 import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -37,6 +38,16 @@ log = get_logger("sahifa.scans")
 INTERRUPTED = "interrupted by a restart"
 # How long shutdown waits for cancelled scans to stop (see `ScanRunner.drain`).
 DRAIN_TIMEOUT_S = 10.0
+
+
+def node_name() -> str:
+    """The node a scan runs on: the pod name in Kubernetes, the host name elsewhere (spec 050)."""
+    return socket.gethostname() or "unknown"
+
+
+def worker_identity(commit: str) -> str:
+    """`<commit>@<node>`: the worker that ran a scan, as `scans.worker` records it (spec 050)."""
+    return f"{commit or 'unknown'}@{node_name()}"
 
 
 class ScanRunner:
@@ -88,7 +99,9 @@ async def execute_scan(
     worker: str | None = None,
 ) -> None:
     """Run a `queued` scan and record its outcome; any other scan is left as it is, so running
-    a job twice is harmless. `worker` (the worker's commit) is added to the log lines."""
+    a job twice is harmless. `worker` (the worker's identity, `<commit>@<node>`) is recorded on
+    the scan and added to the log lines; without it the API itself runs the scan (inline,
+    `api@<node>`)."""
     where = {"worker": worker} if worker else {}
     try:
         # Inside the failure boundary: a database error while loading the saved checks
@@ -109,6 +122,7 @@ async def execute_scan(
                 db, specs=saved.specs, asset_ids=saved.asset_ids, now=datetime.now(UTC)
             )
             scan.status, scan.started_at = "running", datetime.now(UTC)
+            scan.worker = worker or f"api@{node_name()}"
             await db.commit()
         log.info("scan.started", scan_id=str(scan_id), connection=conn.name, **where)
         if source is None:
