@@ -1159,7 +1159,7 @@ databases and files, and get in by invitation link; staging serves demos.
         on the same runner image as the green ones and with no change to the bundle in
         between: the runner, not a commit, held the port.
       - The check now waits up to two minutes for ports 80 and 443 before the start and prints
-        what listens there (with the process, through `sudo ss`), before the wait and again
+        what listens there on TCP (with the process, through `sudo ss`), before the wait and again
         when the job fails. The bundle still publishes 80 and 443 as the quick start says; a
         check on other ports would not test the file a reader downloads.
       - What holds the port is not known yet: the failing logs do not show it. The next red

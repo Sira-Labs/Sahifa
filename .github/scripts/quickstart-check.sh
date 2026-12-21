@@ -23,13 +23,14 @@ cp "$repo/deploy/.env.example" .env
 cp "$repo/deploy/compose.override.example.yaml" compose.override.yaml
 compose=(docker compose -p sahifa-quickstart -f compose.yaml -f compose.override.yaml -f "$here/quickstart/source.yaml")
 
-# What listens on the ports the bundle publishes (80, 443), one line per socket; empty when
-# both are free. With sudo the lines name the process, which a plain user may not see.
+# What listens on the TCP ports the bundle publishes (80, 443), one line per socket; empty
+# when both are free. With sudo the lines name the process, which a plain user may not see.
 listeners() {
   local ss=(ss)
   sudo -n true 2>/dev/null && ss=(sudo -n ss)
-  # Column 5 of `ss` is the local address, such as 0.0.0.0:443 or [::]:80.
-  "${ss[@]}" -H -lntup 2>/dev/null | awk '$5 ~ /:(80|443)$/' || true
+  # The local address (0.0.0.0:443, [::]:80) is column 4 of `ss`, or column 5 when it prints
+  # the protocol first.
+  "${ss[@]}" -H -lntp 2>/dev/null | awk '$4 ~ /:(80|443)$/ || $5 ~ /:(80|443)$/' || true
 }
 
 # A hosted runner sometimes still holds port 443 when the job starts, and Docker then refuses
@@ -42,6 +43,9 @@ wait_for_ports() {
     [[ -z $held ]] && return 0
     sleep 2
   done
+  # Once more after the last sleep, so a port freed during it still counts.
+  held=$(listeners)
+  [[ -z $held ]] && return 0
   echo "quickstart: FAIL, ports 80 and 443 are not free after two minutes:" >&2
   echo "$held" >&2
   return 1
