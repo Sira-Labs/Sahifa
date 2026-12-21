@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..db.models import UptimeState
@@ -102,6 +103,19 @@ async def send_ops(settings: Settings, payload: dict[str, Any]) -> None:
     await _post_webhook(settings.ops_webhook, headers, body, PROBE_TIMEOUT_S)
 
 
+LOCK_KEY = 0x75707469  # one check at a time across processes (worker and inline api)
+
+
+async def _deliver(settings: Settings, payload: dict[str, Any], kind: str) -> bool:
+    """Send one webhook; a failed send is logged and returns False so the caller retries it."""
+    try:
+        await send_ops(settings, payload)
+    except Exception as e:
+        log.warning("uptime.alert_failed", kind=kind, error=str(e)[:DETAIL_CHARS])
+        return False
+    return True
+
+
 async def check_uptime(
     sessions: async_sessionmaker[AsyncSession],
     settings: Settings,
@@ -116,14 +130,18 @@ async def check_uptime(
     run = UptimeRun()
     checker = probe_fn or probe
     async with sessions() as db:
+        # Two API processes can probe at once: the transaction-level lock serialises the
+        # check (state read to commit), so only the first sends the alert.
+        await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": LOCK_KEY})
         state = await db.get(UptimeState, STATE_ID)
         if state is None:
-            state = UptimeState(id=STATE_ID, consecutive_failures=0)
+            state = UptimeState(id=STATE_ID, consecutive_failures=0, down_owed=False)
             db.add(state)
             await db.flush()
         if state.last_check_at is not None:
             due = state.last_check_at + timedelta(minutes=settings.uptime_interval_minutes)
             if now < due:
+                await db.rollback()
                 return run
         ok, detail = await checker(settings.public_url or "")
         detail = (detail or "")[:DETAIL_CHARS]
@@ -131,22 +149,45 @@ async def check_uptime(
         link = (settings.public_url or "").rstrip("/")
         if ok:
             streak = state.consecutive_failures
-            since = state.down_since
+            if state.down_owed and state.alerted_at is None:
+                # The outage ended before its down alert went out: deliver it now, first.
+                failures = max(state.alert_failures or 0, streak)
+                payload = payload_for(
+                    "uptime_down",
+                    since=state.down_since,
+                    failures=failures,
+                    detail=state.detail,
+                    link=link,
+                )
+                if await _deliver(settings, payload, "uptime_down"):
+                    state.alerted_at, state.down_owed, state.alert_failures = now, False, failures
+                    run.alerts += 1
+                    log.warning(
+                        "uptime.down",
+                        failures=failures,
+                        since=state.down_since.isoformat() if state.down_since else None,
+                        detail=state.detail,
+                    )
+            if state.alerted_at is not None:
+                since = state.down_since
+                payload = payload_for(
+                    "uptime_recovered",
+                    since=since,
+                    failures=max(state.alert_failures or 0, streak),
+                    detail=detail,
+                    link=link,
+                )
+                if await _deliver(settings, payload, "uptime_recovered"):
+                    state.down_since, state.alerted_at, state.detail = None, None, None
+                    state.down_owed, state.alert_failures = False, None
+                    run.alerts += 1
+                    log.info("uptime.recovered", since=since.isoformat() if since else None)
+            elif not state.down_owed:
+                # Healthy before the alert threshold: the transient streak leaves nothing behind.
+                state.down_since, state.detail, state.alert_failures = None, None, None
             state.consecutive_failures = 0
             state.last_check_at = now
             state.last_ok_at = now
-            if state.alerted_at is not None:
-                payload = payload_for(
-                    "uptime_recovered", since=since, failures=streak, detail=detail, link=link
-                )
-                try:
-                    await send_ops(settings, payload)
-                except Exception as e:
-                    log.warning("uptime.alert_failed", kind="uptime_recovered", error=str(e)[:DETAIL_CHARS])
-                else:
-                    state.down_since, state.alerted_at, state.detail = None, None, None
-                    run.alerts += 1
-                    log.info("uptime.recovered", since=since.isoformat() if since else None)
         else:
             state.consecutive_failures += 1
             if state.down_since is None:
@@ -154,25 +195,27 @@ async def check_uptime(
             state.last_check_at = now
             state.detail = detail
             if state.consecutive_failures >= settings.uptime_failures and state.alerted_at is None:
+                state.down_owed = True
+            if state.down_owed and state.alerted_at is None:
+                failures = max(state.alert_failures or 0, state.consecutive_failures)
+                state.alert_failures = failures
                 payload = payload_for(
                     "uptime_down",
                     since=state.down_since,
-                    failures=state.consecutive_failures,
+                    failures=failures,
                     detail=detail,
                     link=link,
                 )
-                try:
-                    await send_ops(settings, payload)
-                except Exception as e:
-                    log.warning("uptime.alert_failed", kind="uptime_down", error=str(e)[:DETAIL_CHARS])
-                else:
-                    state.alerted_at = now
+                if await _deliver(settings, payload, "uptime_down"):
+                    state.alerted_at, state.down_owed = now, False
                     run.alerts += 1
                     log.warning(
                         "uptime.down",
-                        failures=state.consecutive_failures,
+                        failures=failures,
                         since=state.down_since.isoformat() if state.down_since else None,
                         detail=detail,
                     )
+            elif state.alerted_at is not None:
+                state.alert_failures = max(state.alert_failures or 0, state.consecutive_failures)
         await db.commit()
     return run

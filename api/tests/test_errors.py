@@ -165,6 +165,7 @@ async def test_errors_route_is_admin_only(env: Env) -> None:
         assert seen.status_code == 200, seen.text
         items = seen.json()["items"]
         assert {i["error_type"] for i in items} == {"ValueError", "KeyError"}
+        assert all("created_at" in i and "fingerprint" not in i for i in items)
         only_jobs = await admin.get("/api/errors", params={"source": "job"})
         assert [i["error_type"] for i in only_jobs.json()["items"]] == ["ValueError"]
         bad = await admin.get("/api/errors", params={"source": "other"})

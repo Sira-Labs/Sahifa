@@ -53,15 +53,16 @@ One row per fingerprint: the error's cause. Columns: `id`, `source` (`api` or `j
 `error_type` (the exception class name), `task` (the job's task name; null for `api`),
 `location` (`<module file>:<line>` of the innermost frame in Sahifa's own code, e.g.
 `services/scans.py:123`), `message` (first line of the exception text, redacted, at most 300
-characters), `frames` (up to 20 frames, `<file>:<line>` each, innermost first), `method`,
+characters), `frames` (the 20 innermost frames, `<file>:<line>` each, innermost first), `method`,
 `path` (the request path with UUIDs and long hex ids written as `{id}`; no query string),
 `request_id`, `commit`, `count`, `first_seen_at`, `last_seen_at`, `created_at`.
 `fingerprint` is unique: `sha256` over `source`, `error_type`, `location` and `task`.
 
 What is never stored: a request body, a header, a cookie, a query string, a token, the SQL,
 or a value from scanned data. The message is redacted for `token=`, `key=`, `secret=` and
-`password=` values (including percent-encoded parameter names, as spec 046) before it is
-written; the frames carry file and line only, never source lines or local variables.
+`password=` values (quoted or not, including percent-encoded parameter names, as spec 046)
+before it is written; the frames carry file and line only, never source lines or local
+variables.
 
 ### Capturing errors
 
@@ -90,27 +91,35 @@ written; the frames carry file and line only, never source lines or local variab
 
 `consecutive_failures`, `down_since` (first failure of the current streak), `last_check_at`,
 `last_ok_at`, `alerted_at` (when the `uptime_down` webhook was delivered; null while up or
-not yet delivered), `detail` (the last failure's reason, at most 300 characters).
+not yet delivered), `detail` (the last failure's reason, at most 300 characters), `down_owed`
+(a down alert is owed and not yet delivered) and `alert_failures` (the failure count to
+report in the owed or delivered down alert, kept for the recovery payload).
 
 ### The probe and the alerts
 
 `check_uptime(sessions, settings)` runs every minute from the worker (`check_uptime` periodic
-task) and, in inline mode, from the api's own loop:
+task) and, in inline mode, from the api's own loop. Two processes never probe or alert at the
+same time: a transaction-level advisory lock around the whole check serialises them, so the
+second finds the state the first committed.
 1. Off unless `SAHIFA_OPS_WEBHOOK` and `SAHIFA_PUBLIC_URL` are set. A check less than
    `SAHIFA_UPTIME_INTERVAL_MINUTES` after `last_check_at` does nothing.
 2. Probes `GET <public_url>/healthz` with a 5 s timeout, no redirects and no proxy from the
    environment. Healthy when it answers 200 with JSON `status == "ok"` and
    `database == "ok"`; anything else (a non-200, another status, a timeout, a refused
    connection) is a failure whose reason becomes `detail` (no body or header is kept).
-3. Healthy: `consecutive_failures` 0, `last_ok_at` and `last_check_at` now. If a down alert was
-   delivered (`alerted_at` set), one `uptime_recovered` webhook is sent; delivered clears
-   `down_since`, `alerted_at` and `detail` — a send that fails keeps them and is retried at
-   the next probe.
+3. Healthy: `consecutive_failures` 0, `last_ok_at` and `last_check_at` now. If a down alert
+   is owed (`down_owed`), it is sent first with `since`, `alert_failures` and `detail` —
+   delivered sets `alerted_at`. If a down alert was delivered (`alerted_at` set), one
+   `uptime_recovered` webhook is sent with `since` and the outage's failure count; delivered
+   clears `down_since`, `alerted_at`, `detail`, `down_owed` and `alert_failures` — a send
+   that fails keeps them and is retried at the next probe. A healthy probe with no alert owed
+   clears `down_since`, `detail` and `alert_failures`.
 4. Failed: `consecutive_failures` + 1 (`down_since` set at the first failure of the streak),
-   `last_check_at` and `detail` now. At `SAHIFA_UPTIME_FAILURES` in a row, and while
-   `alerted_at` is null, one `uptime_down` webhook is sent; delivered sets `alerted_at`. A
-   failed send leaves `alerted_at` null so the next probe tries again. Later failures do not
-   alert again.
+   `last_check_at` and `detail` now. At `SAHIFA_UPTIME_FAILURES` in a row `down_owed` is set,
+   and while `alerted_at` is null one `uptime_down` webhook is sent; delivered sets
+   `alerted_at` and clears `down_owed`. A failed send leaves `down_owed` set so the next
+   probe, failed or healthy, tries again. Later failures do not alert again and update
+   `alert_failures`.
 5. The webhook is a JSON `POST` with `{"event": "uptime_down" | "uptime_recovered",
    "since": …, "failures": n, "detail": …, "link": "<public_url>"}`, `Content-Type:
    application/json`, `User-Agent: sahifa-ops/<commit>`, `X-Sahifa-Event`, and
@@ -146,9 +155,10 @@ task) and, in inline mode, from the api's own loop:
    set), and further failures send nothing more.
 8. A healthy probe after a delivered down alert sends one `uptime_recovered` and clears the
    state; another healthy probe sends nothing.
-9. A webhook that fails to send (an exception or a non-2xx) leaves `alerted_at` null so the
-   next probe after one interval tries again; one failed probe in between resets the streak
-   only when it was healthy.
+9. A webhook that fails to send (an exception or a non-2xx) leaves `down_owed` set (down) or
+   `alerted_at` set with `alert_failures` (recovery), so the next probe after one interval
+   tries again — the pending down alert goes out first, then the recovery; a healthy probe
+   before the threshold clears `down_since` and `detail` so a later outage starts fresh.
 10. A check within `SAHIFA_UPTIME_INTERVAL_MINUTES` of the last one probes nothing and sends
     nothing; without `SAHIFA_OPS_WEBHOOK` or `SAHIFA_PUBLIC_URL` the job does nothing and
     writes no state.
@@ -174,9 +184,11 @@ task) and, in inline mode, from the api's own loop:
 ## Test cases
 
 Unit (`api/tests/test_errors_unit.py`): `test_message_is_redacted` (token, key, secret and
-password values including `?%74oken=`), `test_path_is_normalised` (UUIDs and long hex ids
-become `{id}`, the query is dropped), `test_location_and_frames_name_the_app_frames`
-(innermost first, no source line), `test_fingerprint_groups_one_cause` (same cause equal,
+password values including `?%74oken=`), `test_quoted_secret_values_are_redacted` (double and
+single quotes, an unclosed quote), `test_path_is_normalised` (UUIDs and long hex ids become
+`{id}`, the query is dropped), `test_location_and_frames_name_the_app_frames` (innermost
+first, no source line), `test_frames_keep_the_innermost_twenty` (a deeper traceback keeps the
+raise site and drops the outer frames), `test_fingerprint_groups_one_cause` (same cause equal,
 another location or task different).
 
 Integration (`api/tests/test_errors.py`, `@needs_db`): `test_an_api_error_is_recorded_once_per_cause`
@@ -187,9 +199,13 @@ sees them; a viewer gets 403; the source filter and order apply),
 (a recorder that raises: the answer is still the 500 with its reference).
 
 Integration (`api/tests/test_uptime.py`, `@needs_db`):
-`test_a_failing_probe_alerts_once_at_the_threshold`, `test_recovery_alerts_once_and_clears`
+`test_a_failing_probe_alerts_once_at_the_threshold`, `test_recovery_alerts_once_and_clears`,
 `test_a_failed_send_is_retried_at_the_next_probe`, `test_the_interval_skips_a_check`,
-`test_no_webhook_or_no_public_url_does_nothing`, `test_the_webhook_is_signed`.
+`test_no_webhook_or_no_public_url_does_nothing`, `test_the_webhook_is_signed`,
+`test_a_pending_down_is_sent_before_recovery_on_a_healthy_probe`,
+`test_a_failed_recovery_keeps_the_failure_count`,
+`test_a_healthy_probe_before_the_threshold_clears_the_streak`,
+`test_concurrent_checks_probe_once_and_alert_once`.
 Settings (`api/tests/test_settings.py`): the webhook validation, defaults, and the placeholder
 secret in `prod_problems`.
 

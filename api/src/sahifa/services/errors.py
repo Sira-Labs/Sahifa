@@ -32,7 +32,7 @@ FRAMES_MAX = 20
 FRAME_CHARS = 200
 # Query-like pairs (`name=value`, also after `?` or `&`) whose value is replaced when the name
 # says it is a secret. The name is percent-decoded before it is judged (spec 046).
-_PAIR = re.compile(r"([?&]?)([A-Za-z0-9_.%\-]+)=([^\s&;,\"']+)")
+_PAIR = re.compile(r"""([?&]?)([A-Za-z0-9_.%\-]+)=("[^"]*"?|'[^']*'?|[^\s&;,]+)""")
 _SECRET_WORDS = ("token", "secret", "password", "passwd", "key")
 _ID_SEGMENT = re.compile(
     r"^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{8,})$"
@@ -74,14 +74,15 @@ def _app_relative(filename: str) -> str | None:
 
 
 def frames_of(exc: BaseException) -> list[str]:
-    """Up to `FRAMES_MAX` frames, innermost first, as `<file>:<line>` (no source line)."""
+    """The innermost `FRAMES_MAX` frames, innermost first, as `<file>:<line>` (no source line)."""
     frames: list[str] = []
     tb = exc.__traceback__
-    while tb is not None and len(frames) < FRAMES_MAX:
+    while tb is not None:
         frame = tb.tb_frame
         relative = _app_relative(frame.f_code.co_filename) or os.path.basename(frame.f_code.co_filename)
         frames.append(f"{relative}:{tb.tb_lineno}"[:FRAME_CHARS])
         tb = tb.tb_next
+    frames = frames[-FRAMES_MAX:]
     frames.reverse()
     return frames
 
@@ -250,4 +251,5 @@ def event_fields(event: ErrorEvent) -> dict[str, Any]:
         "count": event.count,
         "first_seen_at": event.first_seen_at,
         "last_seen_at": event.last_seen_at,
+        "created_at": event.created_at,
     }

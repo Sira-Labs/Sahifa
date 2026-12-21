@@ -885,3 +885,5 @@ class UptimeState(Base):
     last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     detail: Mapped[str | None] = mapped_column(Text)
+    down_owed: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    alert_failures: Mapped[int | None] = mapped_column(Integer)

@@ -23,6 +23,15 @@ def test_message_is_redacted() -> None:
     assert redact("GET /api/badges/x.svg?%74oken=abc123") == "GET /api/badges/x.svg?%74oken=<redacted>"
 
 
+def test_quoted_secret_values_are_redacted() -> None:
+    text = """connect failed password="hunter2" token='abc123' secret="unclosed phrase other=kept"""
+    red = redact(text)
+    for leaked in ("hunter2", "abc123", "unclosed phrase"):
+        assert leaked not in red
+    assert red.count("<redacted>") == 3
+    assert red == "connect failed password=<redacted> token=<redacted> secret=<redacted>"
+
+
 def test_path_is_normalised() -> None:
     ident = "3f2c1a9e-2b44-4d7a-9a1e-2c3d4e5f6a7b"
     assert normalise_path(f"/api/scans/{ident}/report?token=abc#frag") == "/api/scans/{id}/report"
@@ -58,6 +67,25 @@ def test_location_and_frames_name_the_app_frames() -> None:
     assert location.startswith("services/errors.py:")
     assert described["error_type"] == "AttributeError"
     assert described["frames"].splitlines()[0].startswith("services/errors.py:")
+
+
+def _deep(depth: int) -> None:
+    if depth == 0:
+        raise ValueError("deep")
+    _deep(depth - 1)
+
+
+def test_frames_keep_the_innermost_twenty() -> None:
+    raise_line = _deep.__code__.co_firstlineno + 2
+    call_line = raise_line + 1
+    try:
+        _deep(30)
+    except ValueError as e:
+        frames = frames_of(e)
+    assert len(frames) == 20
+    # Innermost first: the raise site is kept, the outermost recursion frames are dropped.
+    assert frames[0].endswith(f":{raise_line}")
+    assert frames[-1].endswith(f":{call_line}")
 
 
 def test_fingerprint_groups_one_cause() -> None:

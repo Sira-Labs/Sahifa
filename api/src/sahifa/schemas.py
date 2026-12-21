@@ -588,6 +588,7 @@ class ErrorEventOut(BaseModel):
     count: int
     first_seen_at: datetime
     last_seen_at: datetime
+    created_at: datetime
 
 
 # --- The LLM gateway (spec 039) ------------------------------------------------------------

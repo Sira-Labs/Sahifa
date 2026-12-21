@@ -56,6 +56,8 @@ def upgrade() -> None:
         sa.Column("last_ok_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("alerted_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("detail", sa.Text(), nullable=True),
+        sa.Column("down_owed", sa.Boolean(), server_default=sa.text("false"), nullable=False),
+        sa.Column("alert_failures", sa.Integer(), nullable=True),
     )
 
 

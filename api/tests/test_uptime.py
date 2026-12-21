@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -203,5 +204,106 @@ async def test_the_webhook_is_unsigned_without_a_secret(owner: Engine, posted: P
             await check_uptime(db.system, settings, now=T0 + timedelta(minutes=6 * k), probe_fn=probe)
         assert len(posted.calls) == 1
         assert "X-Sahifa-Signature" not in posted.calls[0][1]
+    finally:
+        await db.dispose()
+
+
+async def test_a_pending_down_is_sent_before_recovery_on_a_healthy_probe(
+    owner: Engine, posted: Posted
+) -> None:
+    db = database()
+    settings = settings_for()
+    failing, _ = fake_probe(False)
+    healthy, _ = fake_probe(True, "ok")
+    posted.fail = True
+    try:
+        for k in range(3):
+            await check_uptime(db.system, settings, now=T0 + timedelta(minutes=6 * k), probe_fn=failing)
+        row = sql(owner, "SELECT down_owed, alerted_at FROM uptime_state")
+        assert row[0] == (True, None)
+        posted.fail = False
+        t_ok = T0 + timedelta(minutes=18)
+        run = await check_uptime(db.system, settings, now=t_ok, probe_fn=healthy)
+        assert run.checked and run.alerts == 2
+        assert [p["event"] for p in posted.payloads()] == ["uptime_down", "uptime_recovered"]
+        down, recovered = posted.payloads()
+        assert down["failures"] == 3 and down["since"] == T0.isoformat()
+        assert down["detail"] == "healthz answered HTTP 503"
+        assert recovered["failures"] == 3 and recovered["since"] == T0.isoformat()
+        row = sql(
+            owner,
+            "SELECT consecutive_failures, alerted_at, down_since, detail, down_owed, alert_failures"
+            " FROM uptime_state",
+        )
+        assert row[0] == (0, None, None, None, False, None)
+    finally:
+        await db.dispose()
+
+
+async def test_a_failed_recovery_keeps_the_failure_count(owner: Engine, posted: Posted) -> None:
+    db = database()
+    settings = settings_for()
+    failing, _ = fake_probe(False)
+    healthy, _ = fake_probe(True, "ok")
+    try:
+        for k in range(3):
+            await check_uptime(db.system, settings, now=T0 + timedelta(minutes=6 * k), probe_fn=failing)
+        assert len(posted.calls) == 1
+        posted.fail = True
+        t_ok = T0 + timedelta(minutes=18)
+        run = await check_uptime(db.system, settings, now=t_ok, probe_fn=healthy)
+        assert run.alerts == 0
+        row = sql(owner, "SELECT consecutive_failures, alerted_at IS NOT NULL, down_since FROM uptime_state")
+        assert row[0] == (0, True, T0)
+        posted.fail = False
+        run = await check_uptime(db.system, settings, now=t_ok + timedelta(minutes=6), probe_fn=healthy)
+        assert run.alerts == 1
+        payload = posted.payloads()[1]
+        assert payload["event"] == "uptime_recovered"
+        assert payload["failures"] == 3 and payload["since"] == T0.isoformat()
+    finally:
+        await db.dispose()
+
+
+async def test_a_healthy_probe_before_the_threshold_clears_the_streak(owner: Engine, posted: Posted) -> None:
+    db = database()
+    settings = settings_for()
+    failing, _ = fake_probe(False)
+    healthy, _ = fake_probe(True, "ok")
+    try:
+        for k in range(2):
+            await check_uptime(db.system, settings, now=T0 + timedelta(minutes=6 * k), probe_fn=failing)
+        row = sql(owner, "SELECT consecutive_failures, down_since FROM uptime_state")
+        assert row[0] == (2, T0)
+        await check_uptime(db.system, settings, now=T0 + timedelta(minutes=12), probe_fn=healthy)
+        row = sql(owner, "SELECT consecutive_failures, down_since, detail FROM uptime_state")
+        assert row[0] == (0, None, None)
+        assert not posted.calls
+        start = T0 + timedelta(minutes=18)
+        for k in range(3):
+            await check_uptime(db.system, settings, now=start + timedelta(minutes=6 * k), probe_fn=failing)
+        payload = posted.payloads()[0]
+        assert payload["event"] == "uptime_down"
+        assert payload["failures"] == 3 and payload["since"] == start.isoformat()
+    finally:
+        await db.dispose()
+
+
+async def test_concurrent_checks_probe_once_and_alert_once(owner: Engine, posted: Posted) -> None:
+    db = database()
+    settings = settings_for()
+    probe, calls = fake_probe(False)
+    try:
+        for k in range(2):
+            await check_uptime(db.system, settings, now=T0 + timedelta(minutes=6 * k), probe_fn=probe)
+        due = T0 + timedelta(minutes=18)
+        runs = await asyncio.gather(
+            check_uptime(db.system, settings, now=due, probe_fn=probe),
+            check_uptime(db.system, settings, now=due, probe_fn=probe),
+        )
+        assert sum(r.checked for r in runs) == 1
+        assert len(calls) == 3
+        assert len(posted.calls) == 1
+        assert posted.payloads()[0]["event"] == "uptime_down"
     finally:
         await db.dispose()
