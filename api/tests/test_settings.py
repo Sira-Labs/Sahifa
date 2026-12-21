@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from sahifa.settings import Settings, prod_problems
 
@@ -226,3 +227,33 @@ def test_prod_judges_the_database_password_it_puts_into_the_url() -> None:
         access_gate="basic-auth-at-proxy",
     )
     assert any("SAHIFA_DATABASE_URL" in p for p in prod_problems(weak))
+
+
+def test_uploads_s3_must_be_a_signed_location(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SAHIFA_UPLOADS_ACCESS_KEY_ID", "AKIASAHIFATESTKEY")
+    monkeypatch.setenv("SAHIFA_UPLOADS_SECRET_ACCESS_KEY", "a-real-looking-secret-value")
+    url = "s3://lake/uploads?credentials=SAHIFA_UPLOADS"
+    assert Settings(uploads_s3=url).uploads_s3 == url
+    assert Settings(uploads_s3="  ").uploads_s3 == ""
+    with pytest.raises(ValidationError):
+        Settings(uploads_s3="https://s3.example.org/uploads")
+    with pytest.raises(ValidationError):
+        Settings(uploads_s3="s3://lake/uploads?credentials=SAHIFA_UPLOADS&bogus=1")
+    with pytest.raises(ValidationError):
+        Settings(uploads_s3="s3://lake/uploads/*.csv?credentials=SAHIFA_UPLOADS")
+    monkeypatch.delenv("SAHIFA_UPLOADS_SECRET_ACCESS_KEY")
+    with pytest.raises(ValidationError):
+        Settings(uploads_s3=url)
+
+
+def test_prod_refuses_placeholder_uploads_s3_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SAHIFA_UPLOADS_ACCESS_KEY_ID", "AKIASAHIFATESTKEY")
+    monkeypatch.setenv("SAHIFA_UPLOADS_SECRET_ACCESS_KEY", "changeme")
+    url = "s3://lake/uploads?credentials=SAHIFA_UPLOADS"
+    settings = Settings(env="prod", database_url=STRONG, access_gate="basic-auth-at-proxy", uploads_s3=url)
+    assert prod_problems(settings) == [
+        "SAHIFA_UPLOADS_SECRET_ACCESS_KEY of SAHIFA_UPLOADS_S3 (short or placeholder)"
+    ]
+    monkeypatch.setenv("SAHIFA_UPLOADS_SECRET_ACCESS_KEY", "a-real-looking-secret-value")
+    good = Settings(env="prod", database_url=STRONG, access_gate="basic-auth-at-proxy", uploads_s3=url)
+    assert prod_problems(good) == []

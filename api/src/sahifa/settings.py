@@ -52,6 +52,9 @@ class Settings(BaseSettings):
     # Spec 012: the whole upload request, all files together, and the free disk it must leave.
     max_upload_total_mb: int = Field(default=1024, ge=1)
     min_free_disk_mb: int = Field(default=1024, ge=0)
+    # Spec 049: uploads go to this S3 location (`s3://bucket/prefix?credentials=…`) instead of
+    # the local `data_dir/uploads`; blank keeps the local folder.
+    uploads_s3: str = ""
     # Spec 012: token buckets per session or address; `rate_scans_per_hour` per user.
     rate_limits: bool = True
     rate_scans_per_hour: int = Field(default=60, ge=1)
@@ -153,6 +156,23 @@ class Settings(BaseSettings):
             or (port is not None and not 1 <= port <= 65535)
         ):
             raise ValueError("llm_base_url must be an http(s) URL without credentials, query or fragment")
+        return text
+
+    @field_validator("uploads_s3")
+    @classmethod
+    def _uploads_s3(cls, value: str) -> str:
+        """Spec 049: blank, or an s3:// location the api can write to, its keys in the env."""
+        text = value.strip()
+        if not text:
+            return ""
+        from sahifa_core.errors import UsageError
+
+        from .services.s3 import S3Uploads
+
+        try:
+            S3Uploads.from_url(text)
+        except UsageError as e:
+            raise ValueError(f"uploads_s3: {e}") from e
         return text
 
     @field_validator("session_idle", "session_absolute", mode="before")
@@ -320,7 +340,27 @@ def prod_problems(settings: Settings) -> list[str]:
         if url.startswith(("postgres://", "postgresql://")) and _placeholder_password(url):
             problems.append(f"{name} (missing, short or placeholder password)")
         problems += _s3_problems(name, url)
+    if settings.uploads_s3:
+        problems += _uploads_s3_problems(settings.uploads_s3)
     return problems
+
+
+def _uploads_s3_problems(url: str) -> list[str]:
+    """Spec 049: the upload bucket set in prod must be usable, with a real secret key."""
+    from sahifa_core.connectors.remote import DEFAULT_CREDENTIALS
+    from sahifa_core.connectors.remote import parse as parse_remote
+    from sahifa_core.errors import UsageError
+
+    try:
+        access = parse_remote(url).access
+    except UsageError as e:
+        return [f"SAHIFA_UPLOADS_S3 ({e})"]
+    if access is None or access.key_id is None or access.secret is None:
+        return ["SAHIFA_UPLOADS_S3 (needs S3 credentials: <PREFIX>_ACCESS_KEY_ID and _SECRET_ACCESS_KEY)"]
+    if _placeholder_secret(access.secret, S3_SECRET_MIN):
+        prefix = dict(parse_qsl(urlsplit(url).query)).get("credentials", DEFAULT_CREDENTIALS)
+        return [f"{prefix}_SECRET_ACCESS_KEY of SAHIFA_UPLOADS_S3 (short or placeholder)"]
+    return []
 
 
 def _llm_problems(settings: Settings) -> list[str]:

@@ -1,13 +1,17 @@
-"""Uploaded files: checking what arrives (spec 012) and deleting old upload folders (spec 008).
+"""Uploaded files: checking what arrives (spec 012), deleting old upload folders (spec 008),
+and the same with the files in an S3 bucket (spec 049).
 
 An upload lives in `uploads_dir/<batch>/` and belongs to the connection `upload-<batch>`
-(`routers/scans.py`). A folder goes once every scan of its connection has finished more than
-`upload_ttl_days` ago, or, without a connection or scan, once the folder itself is that
-old. A folder whose scan is `queued` or `running` is never touched. The reports, findings and
+(`routers/scans.py`); with `SAHIFA_UPLOADS_S3` set, in `<bucket>/<prefix>/<batch>/` instead.
+A batch goes once every scan of its connection has finished more than `upload_ttl_days` ago,
+or, without a connection or scan, once the folder (or the batch's newest object) is that old.
+A batch whose scan is `queued` or `running` is never touched. The reports, findings and
 checks stay in the database.
 
 Only plain folders directly inside the resolved `uploads_dir` are deleted. A symlink is never
 followed: a symlinked folder is refused, and a symlink inside a folder is removed as a link.
+In the bucket only objects under a batch folder are deleted; an object directly under the
+prefix is left alone.
 """
 
 from __future__ import annotations
@@ -20,12 +24,14 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import anyio
+from sahifa_core.errors import UsageError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..db.models import Connection, Scan
 from ..logging import get_logger
 from ..settings import Settings
+from .s3 import S3Object, S3Uploads, StorageError
 
 log = get_logger("sahifa.uploads")
 
@@ -63,6 +69,7 @@ def content_matches(path: Path, suffix: str) -> bool:
 
 
 UPLOAD_PREFIX = "upload-"
+STAGING = ".staging"
 ACTIVE = ("queued", "running")
 
 
@@ -146,6 +153,9 @@ def _sweep(root: Path, known: dict[str, Folder], cutoff: datetime) -> Cleaned:
         return Cleaned(0, 0)
     for entry in os.scandir(root):
         path = Path(entry.path)
+        if entry.name == STAGING:
+            # Staging folders of uploads in flight have no connection yet; never sweep them.
+            continue
         if entry.is_symlink():
             log.warning("uploads.refused", folder=entry.name, reason="symlink")
             continue
@@ -168,10 +178,121 @@ def _sweep(root: Path, known: dict[str, Folder], cutoff: datetime) -> Cleaned:
 
 
 async def clean_uploads(sessions: async_sessionmaker[AsyncSession], settings: Settings) -> Cleaned:
-    """Delete the upload folders older than `upload_ttl_days`."""
+    """Delete the upload folders and bucket batches older than `upload_ttl_days`.
+
+    Both stores are swept, whichever `SAHIFA_UPLOADS_S3` names now: a bucket setting must not
+    leave older local folders behind (spec 049), and the local sweep skips `.staging`.
+    """
     cutoff = datetime.now(UTC) - timedelta(days=settings.upload_ttl_days)
     known = await _folders(sessions)
     root = settings.uploads_dir.resolve()
-    cleaned = await anyio.to_thread.run_sync(lambda: _sweep(root, known, cutoff))
+    local = await anyio.to_thread.run_sync(lambda: _sweep(root, known, cutoff))
+    store = s3_store(settings)
+    if store is not None:
+        remote = await _clean_s3(store, known, cutoff)
+        cleaned = Cleaned(folders=local.folders + remote.folders, bytes=local.bytes + remote.bytes)
+    else:
+        cleaned = local
     log.info("uploads.cleaned", folders=cleaned.folders, bytes=cleaned.bytes)
     return cleaned
+
+
+# -- uploads in an S3 bucket (spec 049) ---------------------------------------------------------
+
+
+def s3_store(settings: Settings) -> S3Uploads | None:
+    """The upload bucket `SAHIFA_UPLOADS_S3` names, or None for the local uploads folder."""
+    return S3Uploads.from_url(settings.uploads_s3) if settings.uploads_s3 else None
+
+
+def upload_staging(settings: Settings, batch: str) -> Path:
+    """Where an upload is staged locally before it is stored (and removed right after)."""
+    return settings.uploads_dir / STAGING / batch
+
+
+def stored_batch(path: str) -> str:
+    """The batch one stored upload path belongs to: its parent folder (spec 049).
+
+    A local path's folder, or an `s3://` location's parent with its options kept, so the
+    batch of an upload written to the bucket can still be deleted after the setting changes.
+    """
+    if path.startswith("s3://"):
+        location, _sep, query = path.partition("?")
+        return location.rsplit("/", 1)[0] + (f"?{query}" if query else "")
+    return str(Path(path).parent)
+
+
+def _batch_store(settings: Settings, batch: str) -> tuple[S3Uploads, str] | None:
+    """The bucket client and folder of one stored S3 batch, or None when it cannot be deleted.
+
+    The configured `SAHIFA_UPLOADS_S3` store wins; otherwise the batch carries the options of
+    the upload's own setting (its credentials, region and endpoint, resolved from the same
+    environment), so a batch stays deletable when the operator switches the upload store back
+    to the local folder. The path comes from a connection's config, written by the api.
+    """
+    location, _sep, query = batch.partition("?")
+    store = s3_store(settings)
+    if store is not None and location.startswith(store.base + "/"):
+        return store, location[len(store.base) + 1 :]
+    if not query:
+        return None
+    try:
+        own = S3Uploads.from_url(batch)
+    except UsageError:
+        return None
+    if own.base != location:
+        return None
+    return own, ""
+
+
+async def delete_batch(settings: Settings, batch: str) -> int | None:
+    """Delete one upload batch, in the local folder or the bucket; returns the bytes freed,
+    or None when the batch is refused or the bucket cannot be reached (logged, not raised)."""
+    if batch.startswith("s3://"):
+        resolved = _batch_store(settings, batch)
+        if resolved is None:
+            log.warning(
+                "uploads.refused",
+                folder=batch.partition("?")[0],
+                reason="not inside the uploads bucket",
+            )
+            return None
+        store, folder = resolved
+        try:
+            objects = await store.list_objects(folder)
+            freed = sum(obj.size for obj in objects)
+            if objects:
+                await store.delete_objects([obj.key for obj in objects])
+        except StorageError as e:
+            log.warning("uploads.refused", folder=folder, reason=str(e)[:200])
+            return None
+        return freed
+    return await anyio.to_thread.run_sync(lambda: delete_folder(settings.uploads_dir, Path(batch)))
+
+
+async def _clean_s3(store: S3Uploads, known: dict[str, Folder], cutoff: datetime) -> Cleaned:
+    """The sweep of spec 008 over the bucket: batches grouped by folder, the same rule."""
+    objects = await store.list_objects()
+    batches: dict[str, list[S3Object]] = {}
+    for obj in objects:
+        batch, sep, _leaf = obj.key.partition("/")
+        if sep and batch:
+            batches.setdefault(batch, []).append(obj)
+    folders = freed = 0
+    for batch, items in sorted(batches.items()):
+        state = known.get(batch)
+        if state is not None:
+            if state.active or state.finished_at is None or state.finished_at >= cutoff:
+                continue
+        else:
+            stamps = [obj.modified for obj in items if obj.modified is not None]
+            if not stamps or max(stamps) >= cutoff:
+                continue
+        try:
+            await store.delete_objects([obj.key for obj in items])
+        except StorageError as e:
+            log.warning("uploads.refused", folder=batch, reason=str(e)[:200])
+            continue
+        folders += 1
+        freed += sum(obj.size for obj in items)
+    return Cleaned(folders, freed)
