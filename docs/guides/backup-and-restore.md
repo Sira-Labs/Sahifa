@@ -107,10 +107,12 @@ A backup that was never restored is a hope. `restore` (spec 051) loads the newes
 `--name sahifa-2026-12-21T020000Z.dump.enc` — into a scratch database and times the restore.
 It is the drill of gate G4: write down the date, the backup name and the seconds.
 
+`PGPASSWORD` must be exported in the host shell first (`export PGPASSWORD=…`); `.env` does not export variables to the shell. `-e PGPASSWORD` passes the shell's value into the container, so the password does not appear in the URL or in shell history.
+
 ```bash
 docker compose exec -T db createdb -U sahifa sahifa_drill
-docker compose exec -T api python -m sahifa.backup restore \
-  --into 'postgresql://sahifa:THE_DB_PASSWORD@db:5432/sahifa_drill'
+docker compose exec -T -e PGPASSWORD api python -m sahifa.backup restore \
+  --into 'postgresql://sahifa@db:5432/sahifa_drill'
 docker compose exec -T db dropdb -U sahifa sahifa_drill
 ```
 
@@ -121,8 +123,11 @@ docker compose exec -T db dropdb -U sahifa sahifa_drill
 - It refuses `--into` the application's own database (by host, port, database and user) and a
   database that already holds tables, unless `--force` is given. With `--force` the restore
   runs `pg_restore --clean --if-exists` in the same single transaction: the objects the backup
-  holds are replaced, others stay. A wrong passphrase, a short file or a changed byte stops it
-  before the database is touched.
+  holds are replaced and objects it does not hold stay; a table kept outside the backup that
+  has a foreign key to a table in the backup makes the drop fail without `CASCADE`, and the
+  transaction rolls back so the database keeps its current state (see *Restoring an encrypted
+  backup* for the route that replaces the whole database). A wrong passphrase, a short file or
+  a changed byte stops it before the database is touched.
 - Restoring for real is the *Restore* section below (for an encrypted backup, *Restoring an
   encrypted backup*); the drill only adds the timing and the checks.
 
@@ -164,12 +169,14 @@ docker compose exec -T db pg_restore --list < "$dump" > /dev/null &&
 
 A backup from `python -m sahifa.backup dump` is a `sahifa-*.dump.enc` file; `pg_restore`
 cannot read it. The `restore` command decrypts it and loads it straight into the application's
-database. `--force` passes the two safety refusals and replaces the objects the backup holds:
+database. `--force` passes the two safety refusals and replaces the objects the backup holds.
+`PGPASSWORD` must be exported in the host shell first (`export PGPASSWORD=…`); `.env` does not
+export variables to the shell:
 
 ```bash
 docker compose stop api worker
-docker compose run --rm --no-deps api python -m sahifa.backup restore \
-  --into 'postgresql://sahifa:***@db:5432/sahifa' --force
+docker compose run --rm --no-deps -e PGPASSWORD api python -m sahifa.backup restore \
+  --into 'postgresql://sahifa@db:5432/sahifa' --force
 docker compose up -d
 ```
 
@@ -178,6 +185,24 @@ docker compose up -d
 - With `--force`, `pg_restore` runs with `--clean --if-exists` inside the one transaction: the
   tables and other objects the backup contains are dropped and recreated, and tables created
   after the backup stay. A failure rolls the whole restore back; the database is as it was.
+- The drop does not use `CASCADE`. When a table kept outside the backup has a foreign key to a
+  table in the backup (for example a migration after the dump added one that references
+  `workspaces`), PostgreSQL refuses the drop, the transaction rolls back and the database keeps
+  its current state, but the restore does not complete. That case needs a clean database: stop
+  `api` and `worker`, replace the whole application database and restore into the empty one:
+
+  ```bash
+  docker compose stop api worker
+  docker compose exec -T db dropdb -U sahifa --force --if-exists sahifa
+  docker compose exec -T db createdb -U sahifa sahifa
+  docker compose run --rm --no-deps -e PGPASSWORD api python -m sahifa.backup restore \
+    --into 'postgresql://sahifa@db:5432/sahifa' --force
+  docker compose up -d
+  ```
+
+  The database is dropped before anything is restored, so a wrong passphrase or a damaged
+  backup now leaves it empty: check the passphrase and the backup name first, and keep the
+  database dump of the current state if you may need it back.
 - `SAHIFA_BACKUP_KEY` must hold the passphrase the backup was written with, and the image
   must be as new as the backup (the rules above).
 
@@ -185,7 +210,11 @@ docker compose up -d
 
 An update may change the database, and an older image does not start on a newer database. To
 go back to the version before, restore the dump taken before the update with `SAHIFA_TAG` set
-to that version.
+to that version. A plain dump goes through the *Restore* block (it drops and recreates the
+database first). An encrypted backup goes through *Restoring an encrypted backup*: `--force`
+alone is not a complete rollback, because a table added after the backup that references an
+archived table makes `--clean` fail (and roll back); in that case use the replace-the-database
+route there.
 
 ## Test it once
 

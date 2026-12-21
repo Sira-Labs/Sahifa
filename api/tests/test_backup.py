@@ -35,7 +35,7 @@ from sahifa.backup import (
     run_restore,
 )
 from sahifa.db.migrate import head_revision
-from sahifa.services.s3 import S3Uploads
+from sahifa.services.s3 import S3Uploads, StorageError
 from sahifa.settings import Settings
 
 from .conftest import DB_URL, needs_db
@@ -303,6 +303,26 @@ def test_main_exit_codes(
     )
     assert main(["dump"]) == 3
     assert "pg_dump failed" in capsys.readouterr().err
+
+
+def test_main_reports_an_os_error_or_a_storage_error_as_failed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    monkeypatch.setattr("sahifa.backup.get_settings", lambda: _settings(backup_dir=str(tmp_path / "out")))
+
+    async def full_disk(settings: Settings) -> Any:
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr("sahifa.backup.run_dump", full_disk)
+    assert main(["dump"]) == 3
+    assert "No space left on device" in capsys.readouterr().err
+
+    async def unreachable(settings: Settings) -> Any:
+        raise StorageError("bucket unreachable")
+
+    monkeypatch.setattr("sahifa.backup.run_list", unreachable)
+    assert main(["list"]) == 3
+    assert "bucket unreachable" in capsys.readouterr().err
 
 
 # -- the pg_dump/pg_restore connection (review of spec 051) ------------------------------------

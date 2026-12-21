@@ -96,7 +96,9 @@ modified time. No target: exit 2. An empty target prints `no backups` and exits 
    `--clean --if-exists` is added, so the objects the archive holds are dropped and recreated
    in the same transaction (objects it does not hold stay); a restore that
    fails partway rolls back, so the target stays as it was (empty for a drill) and can be
-   retried. Both commands get the URL as a libpq URI in `--dbname` with every query option
+   retried. The drop does not use `CASCADE`: when a table kept outside the archive has a
+   foreign key to an archived table, `pg_restore` fails, the transaction rolls back and the
+   command exits 3 (the guide's replace-the-database route drops the database first). Both commands get the URL as a libpq URI in `--dbname` with every query option
    kept (`sslmode`, `sslrootcert`, `host`, `connect_timeout`, …); `postgres://` is accepted
    as the scheme as well; a password in the URL or a `?password=` goes to `PGPASSWORD` and
    is removed from the URI, never on the command line.
@@ -158,7 +160,10 @@ set for the api.
    and the seconds; exit 0. `--name` selects another backup; an unknown name exits 2.
 9. `restore --into` the application's own database, or into a non-empty database, exits 2
    without touching it; `--force` overrides both and restores over the existing objects
-   (`--clean --if-exists`), which the guide's *Restoring an encrypted backup* uses.
+   (`--clean --if-exists`), which the guide's *Restoring an encrypted backup* uses. The
+   guide's examples keep the password in `PGPASSWORD` (exported in the host shell and passed
+   with `-e PGPASSWORD`), never in the `--into` URL. An `OSError` or `StorageError` that
+   escapes a command exits 3, invalid settings exit 2.
 10. A wrong `SAHIFA_BACKUP_KEY`, a truncated file or one changed byte exits 3 before the
     target database is changed (it stays empty).
 11. `list` prints the backups in the target newest first; an empty target says `no backups`.
@@ -198,7 +203,7 @@ string does not occur in the file, the header is the magic), `test_roundtrip_spa
 `test_dump_to_a_directory_writes_an_encrypted_backup` (a shim script as `SAHIFA_PG_DUMP`
 that writes a fixed payload), `test_dump_prunes_the_oldest_backups`,
 `test_dump_fails_cleanly_when_pg_dump_fails`, `test_dump_without_a_target_or_key_is_usage`,
-`test_main_exit_codes`, `test_libpq_keeps_the_query_options_and_the_password_out_of_the_arguments`,
+`test_main_exit_codes`, `test_main_reports_an_os_error_or_a_storage_error_as_failed`, `test_libpq_keeps_the_query_options_and_the_password_out_of_the_arguments`,
 `test_same_database_sees_a_host_given_as_a_query_option`,
 `test_read_back_sets_system_mode_and_counts_a_missing_table_as_zero`,
 `test_force_bypasses_the_safety_refusals`, `test_a_forced_restore_replaces_the_archive_s_objects`

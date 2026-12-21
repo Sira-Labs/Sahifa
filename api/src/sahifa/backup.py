@@ -644,7 +644,7 @@ def main(argv: list[str] | None = None) -> int:
     except UsageError as e:
         print(f"sahifa backup: {e}", file=sys.stderr)  # noqa: T201
         return EXIT_USAGE
-    except BackupError as e:
+    except (BackupError, StorageError, OSError) as e:
         print(f"sahifa backup: {e}", file=sys.stderr)  # noqa: T201
         return EXIT_FAILED
     except ValidationError as e:
