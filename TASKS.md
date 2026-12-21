@@ -1169,22 +1169,25 @@ databases and files, and get in by invitation link; staging serves demos.
         quick start gives a reader is what is exercised; the check and its `check_api.py` use
         `127.0.0.1` instead of `localhost`, which on the runner also resolves to `::1`. The
         wait is gone; a failed job still lists what listens on 80 and 443.
-- [x] **Staging down: the api did not start with cryptography 51.0.1** (22 Dec)
-      - After Dependabot PR #117 (cryptography 50.0.2 to 51.0.1, only the api lock) the deploys
-        of `8dfe5e0` and `d9bb397` failed: the web app served the new commit, `/api/version`
-        answered 502 for more than ten minutes, no worker connected. The deploy of `978dd20`
-        twenty minutes earlier, without the bump, was live.
-      - The same image starts in CI (`quickstart` scanned with it, Python 3.15.3, amd64) and
-        the api suite passes on 51.0.1, so the fault needs something staging has and CI does
-        not. The container's log is in CapRover, which a nightly run cannot read. The 51.0.0
-        changelog names one change at that level: wheels are now built with OpenSSL 4.1.1.
-        Not confirmed as the cause.
-      - `cryptography>=44,<51` in `api/pyproject.toml` and 50.0.2 in the lock again; the cap
-        also keeps Dependabot from proposing 51 again. Remove it when the start on staging is
-        understood.
-      - Owner: the api container's log on staging from 21 Dec, 21:23 to 21:45 UTC (CapRover,
-        `sahifa-api`) would name the cause; it blocks cryptography 51 and later, nothing else.
-        Until then the cap stays.
+- [ ] **Staging down since 21 Dec, 21:23 UTC: the api app does not start** (22 Dec)
+      - The deploys of `8dfe5e0`, `d9bb397` and `71f36bb` each failed after ten minutes: the
+        web app serves the new commit, `/api/version` and `/healthz` answer 502 (an empty
+        answer from CapRover's nginx), no worker connects. The deploy of `978dd20` at 21:04 UTC
+        was live.
+      - Not the image, as far as a run can tell. `8dfe5e0` differs from `978dd20` only by
+        cryptography 51.0.1 (Dependabot PR #117), so PR #124 put 50.0.2 back as a test: the
+        api stayed down with it. Each of these images starts and scans in the CI job
+        `quickstart`, and the api suite passes on both versions.
+      - PR #124's cap (`cryptography<51`) is taken out again, since the test cleared the bump;
+        the lock stays at 50.0.2 until Dependabot proposes 51 again, so that the bump meets a
+        staging that works and its effect can be seen.
+      - What a run cannot see: the api app's log and state in CapRover, the database app, the
+        host's disk. The entrypoint migrates before it serves, so a database that does not
+        answer, a failed image pull or a full disk would all look like this from outside.
+      - Owner: staging's api app needs a look in CapRover (`sahifa-api`: deployment and app
+        logs since 21 Dec, 21:23 UTC; the database app; free disk on the host). It blocks
+        confirming any deploy on staging. Until it is back, runs merge on green CI and report
+        staging as not confirmed.
 - [x] **`python core` red on `main`: the benchmark depended on the hour** (19 Dec)
       - `test_benchmark_small_run` ran `run_benchmark` on the real clock. The events feed ends
         at `now`, so the partial newest day decided which rows the day before it held; that
