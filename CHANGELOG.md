@@ -7,6 +7,13 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Column lineage in the console** (spec 053). A finding's page (`/findings/{id}`) follows
+  the stored lineage upstream: a **Root cause upstream** panel lists each upstream column with
+  its depth, path and `root` tag and links an open finding on it (`Open {severity} finding`),
+  or shows the API's message when there is none. A view's table report shows **Where the
+  columns come from**: the connection's edges for that view with the upstream column, the SQL
+  expression (`copied unchanged` when null) and its source (`view`, `dbt`, `openlineage`).
+  Read-only, web only; no API change.
 - **Error tracking and uptime alerts** (spec 052). `error_events` (migration 0023,
   instance-wide) keeps one row per cause of an unexpected API error or a failed job task —
   source, exception class, location, redacted message, frames (file and line only), method,

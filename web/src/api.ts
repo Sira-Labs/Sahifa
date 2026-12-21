@@ -15,12 +15,14 @@ import type {
   CustomRule,
   Connection,
   ConnectionCreate,
+  ConnectionLineage,
   ConnectionTest,
   Explanation,
   Finding,
   FindingAction,
   FindingChange,
   FindingFilters,
+  FindingLineage,
   FindingsSearch,
   Health,
   HistoryPoint,
@@ -380,6 +382,17 @@ export const api = {
   listStoredFindings: (search: FindingsSearch, cursor?: string, limit = 50, workspaceId?: string) =>
     apiGet<Page<StoredFinding>>(`/api/findings${findingsQuery(search, cursor, limit, workspaceId)}`),
   getStoredFinding: (id: string) => apiGet<StoredFindingDetail>(`/api/findings/${enc(id)}`),
+  /** Where a finding's columns come from, followed upstream (API spec 044, console spec 053). */
+  getFindingLineage: (findingId: string) => apiGet<FindingLineage>(`/api/findings/${enc(findingId)}/lineage`),
+  /** A connection's stored lineage edges; an upload connection (404) has none, so null (spec 053). */
+  connectionLineage: async (connectionId: string): Promise<ConnectionLineage | null> => {
+    try {
+      return await apiGet<ConnectionLineage>(`/api/connections/${enc(connectionId)}/lineage`);
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) return null;
+      throw error;
+    }
+  },
   changeFinding: (finding: Pick<StoredFinding, "id" | "version">, action: FindingAction, change: FindingChange = {}) =>
     apiSend<StoredFinding>("POST", `/api/findings/${enc(finding.id)}/${action}`, { version: finding.version, ...change }),
 

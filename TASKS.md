@@ -1064,6 +1064,24 @@ databases and files, and get in by invitation link; staging serves demos.
         model's namespace and the self-reference check folds case; `RecursionError` becomes a
         `LineageError`; `{% else %}`/`{% elif %}`/`{% for %}` blocks and `{{- … -}}` are
         handled (error / accepted).
+- [x] **S11-1b Column lineage in the console** — `docs/specs/053-lineage-console.md` (21 Dec)
+      - The finding page (`/findings/{id}`) has a **Root cause upstream** panel
+        (`FindingLineagePanel`, `web/src/components/LineagePanel.tsx`): the finding's
+        `GET /api/findings/{id}/lineage` upstream columns in API order with label, depth, the
+        path joined by ` → `, a `root` tag, and a link `Open {severity} finding` to an open
+        finding on an upstream column; the API's `message` when there is none (whole-table
+        check, no lineage). Read-only.
+      - A view's table report (`/scans/{scanId}/assets/{asset}`, `ref.kind === "view"` only)
+        has **Where the columns come from**: the connection's `GET /api/connections/{id}/lineage`
+        edges whose downstream asset is this view, with upstream label, the SQL expression (or
+        `copied unchanged`) and the source (`view`, `dbt`, `openlineage`); "No column lineage
+        recorded for this view." when empty. A table or file report reads no lineage.
+      - Both panels load on their own (own query key), show an `ErrorPanel` with Retry on
+        failure beside the rest of the page, and cap the table at 200 rows (`+ N more`). An
+        upload connection's 404 is no lineage (`api.connectionLineage` returns null). No API
+        change, no migration.
+      - Tests: `web/src/__tests__/Lineage.test.tsx` (3), `Report.test.tsx` (+3),
+        `api.test.ts` (+3); `FindingsAcross.test.tsx` serves the finding's lineage.
 - [x] **S11-2 Store health report: evidence, a next step and the R3 items** — `docs/specs/045-store-health-report.md` (20 Dec)
       - Every `HealthItem` carries `evidence` (the measured fact) and `next_step` (the action);
         both optional in the model, so an older report loads with `None`. `sahifa scan

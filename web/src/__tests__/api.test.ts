@@ -150,3 +150,29 @@ describe("normalizeFinding", () => {
     expect(out.sql).toBe("SELECT 2");
   });
 });
+
+describe("lineage reads (spec 044 routes, console spec 053)", () => {
+  it("asks for a finding's lineage and a connection's edges, encoding ids", async () => {
+    const fetchFn = stubFetch((url) => {
+      if (url === "/api/findings/f%201/lineage") return { finding_id: "f 1", connection_id: "c1", asset: "v", columns: [], upstream: [], message: null };
+      if (url === "/api/connections/c%201/lineage") return { connection_id: "c 1", edges: [] };
+      throw new Error(`unexpected ${url}`);
+    });
+    const finding = await api.getFindingLineage("f 1");
+    expect(finding.finding_id).toBe("f 1");
+    const lineage = await api.connectionLineage("c 1");
+    expect(lineage?.edges).toEqual([]);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
+  });
+
+  it("treats an upload connection's 404 as no lineage", async () => {
+    stubFetch(() => json({ detail: "connection not found" }, 404));
+    expect(await api.connectionLineage("c-upload")).toBeNull();
+  });
+
+  it("still fails on other errors of the lineage read", async () => {
+    stubFetch(() => json({ detail: "lineage unavailable" }, 503));
+    const err = await failure(api.connectionLineage("c1"));
+    expect(err.status).toBe(503);
+  });
+});
