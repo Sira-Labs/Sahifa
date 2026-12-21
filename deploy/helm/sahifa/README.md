@@ -90,7 +90,8 @@ dump exit 2 and leaves a failed job in the history):
   The pod sets `fsGroup: 10001`, so the image's user can write the claim.
 
 - `backup.schedule` (default `0 2 * * *`) is a five-field cron expression; `backup.timeZone`
-  (e.g. `Europe/Berlin`, Kubernetes 1.27+) sets its zone, empty means UTC.
+  (default `UTC`, e.g. `Europe/Berlin`; Kubernetes 1.27+) is rendered as `timeZone` so the
+  schedule does not follow the controller's local zone — set it to `""` on older clusters.
 - `concurrencyPolicy: Forbid`: a run never starts while the previous dump is still running.
 - `backup.activeDeadlineSeconds` (3600; `0` = no limit) stops a stuck dump; `backup.backoffLimit`
   (2) retries a failed pod; `successfulJobsHistoryLimit`/`failedJobsHistoryLimit` (3 each) keep

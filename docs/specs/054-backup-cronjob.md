@@ -30,7 +30,7 @@ the previous night's encrypted backup without a separate cron job on a host.
 |---|---|---|
 | `backup.enabled` | `false` | render the CronJob; off, the chart is unchanged (no CronJob) |
 | `backup.schedule` | `"0 2 * * *"` | a five-field cron expression; required (empty fails the render, naming `backup.schedule`) |
-| `backup.timeZone` | `""` | an IANA time zone name for the schedule (Kubernetes 1.27+); empty renders no `timeZone` (UTC) |
+| `backup.timeZone` | `"UTC"` | an IANA time zone name for the schedule (Kubernetes 1.27+), rendered as `timeZone`; `""` renders none and follows the controller's local zone (clusters before 1.27) |
 | `backup.successfulJobsHistoryLimit` | `3` | finished jobs kept (with their pods and logs) |
 | `backup.failedJobsHistoryLimit` | `3` | failed jobs kept |
 | `backup.activeDeadlineSeconds` | `3600` | a dump not finished in this many seconds is stopped; `0` renders no limit |
@@ -41,9 +41,12 @@ the previous night's encrypted backup without a separate cron job on a host.
 
 ### CronJob (`templates/cronjob-backup.yaml`, `batch/v1`)
 
-- Metadata name `<fullname>-backup`, labels `sahifa.labels` plus
-  `app.kubernetes.io/component: backup`; the pod template carries the same component label.
-- `schedule` from `backup.schedule` (quoted), `timeZone` only when `backup.timeZone` is set,
+- Metadata name `<fullname>-backup` with the fullname cut to 45 characters before the suffix:
+  Kubernetes limits a CronJob's name to 52 (its Jobs add a timestamp),
+  labels `sahifa.labels` plus `app.kubernetes.io/component: backup`; the pod template carries
+  the same component label.
+- `schedule` from `backup.schedule` (quoted), `timeZone` when `backup.timeZone` is not empty
+  (the default `UTC` is rendered, so the schedule does not follow the controller's local zone),
   `concurrencyPolicy: Forbid` (never two dumps at once: the second would prune the first's file
   and both would run `pg_dump`), the two history limits.
 - `jobTemplate.spec`: `backoffLimit`, `activeDeadlineSeconds` only when greater than 0;
@@ -77,8 +80,9 @@ the previous night's encrypted backup without a separate cron job on a host.
 - [x] `backup.existingClaim` mounts the claim at `backup.mountPath` (default `/backup`); without
   it no volume or mount is rendered.
 - [x] An empty `backup.schedule` with `backup.enabled=true` fails the render naming
-  `backup.schedule`; `backup.timeZone` renders `timeZone` only when set; `0`
-  `activeDeadlineSeconds` renders no limit.
+  `backup.schedule`; `backup.timeZone` renders `timeZone` (`UTC` by default) unless it is `""`;
+  `0` `activeDeadlineSeconds` renders no limit; the CronJob name stays within 52 characters
+  with a long release name and keeps its `-backup` suffix.
 - [x] `helm lint` is clean with the backup enabled; the chart README and
   `docs/guides/backup-and-restore.md` describe the CronJob and the claim or bucket target.
 
@@ -90,8 +94,11 @@ tests): `test_chart_renders_no_backup_cronjob_by_default`,
 `test_chart_backup_schedule_timezone_history_and_deadline`,
 `test_chart_backup_requires_a_schedule`, `test_chart_backup_mounts_the_claim_for_a_directory`,
 `test_chart_backup_without_the_bundled_database_leaves_the_urls_to_the_secret`,
+`test_chart_backup_name_stays_within_the_cronjob_limit`,
 `test_chart_backup_resources_and_lint`; `test_chart_files_exist` names
-`cronjob-backup.yaml`. The chart tests were red before the template (7 failed) and green after.
+`cronjob-backup.yaml`. The chart tests were red before the template (7 failed) and green after
+(25 passed; 26 with the name limit added from the CodeRabbit review of #122, which also made
+`backup.timeZone` default to `UTC` instead of following the controller's zone).
 
 ## Out of scope
 

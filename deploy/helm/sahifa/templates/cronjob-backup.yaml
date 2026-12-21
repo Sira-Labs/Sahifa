@@ -5,7 +5,9 @@
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  name: {{ include "sahifa.fullname" . }}-backup
+  # Kubernetes limits a CronJob name to 52 characters (the Jobs it creates add a timestamp
+  # to it); the fullname is cut to 45 before the suffix when it is longer (spec 054).
+  name: {{ printf "%s-backup" (include "sahifa.fullname" . | trunc 45 | trimSuffix "-") }}
   labels:
     {{- include "sahifa.labels" . | nindent 4 }}
     app.kubernetes.io/component: backup

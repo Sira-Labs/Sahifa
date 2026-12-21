@@ -1443,10 +1443,13 @@ databases and files, and get in by invitation link; staging serves demos.
 - [x] **S12-3 A backup CronJob in the Helm chart** — `docs/specs/054-backup-cronjob.md` (21 Dec)
       - Values block `backup`: `enabled` (false; off, the chart renders no CronJob), `schedule`
         (`0 2 * * *`; an empty one fails the render naming `backup.schedule`), `timeZone`
-        (empty = UTC, else an IANA name rendered as `timeZone`), `successfulJobsHistoryLimit`
+        (`UTC`; an IANA name rendered as `timeZone` every time so the schedule is not the
+        controller's local zone, `""` renders none), `successfulJobsHistoryLimit`
         and `failedJobsHistoryLimit` (3), `activeDeadlineSeconds` (3600; 0 = none),
         `backoffLimit` (2), `existingClaim` and `mountPath` (`/backup`), `resources`.
-      - `templates/cronjob-backup.yaml` (`batch/v1`, `<fullname>-backup`, component `backup`):
+      - `templates/cronjob-backup.yaml` (`batch/v1`, `<fullname>-backup` with the fullname cut
+        to 45 characters so the name stays within Kubernetes' 52 for a CronJob, component
+        `backup`):
         `concurrencyPolicy: Forbid`, the api image with `command: ["python", "-m",
         "sahifa.backup", "dump"]` (replaces `CMD` `sahifa-api`: no migration, no uvicorn, the
         image's `pg_dump` 17 does the dump), `envFrom` the ConfigMap and the existing Secret
@@ -1460,13 +1463,16 @@ databases and files, and get in by invitation link; staging serves demos.
         and leaves a failed job); NOTES.txt names the CronJob and the Secret's needs when
         enabled and says that no nightly backup runs when disabled. The README's *Nightly
         backups* and `docs/guides/backup-and-restore.md` describe the claim or bucket target.
-      - Tests: `api/tests/test_helm_chart.py` (7 new: default renders no CronJob; enabled
-        renders it with schedule, `Forbid`, history limits, backoff, deadline, restart policy,
-        fsGroup, command, envFrom, `SAHIFA_ENV`, database env, no volumes; schedule, timeZone
-        and `0` deadline; empty schedule fails; the claim mount and a custom `mountPath`;
-        `postgres.enabled=false`; resources and `helm lint --set backup.enabled=true`), plus
+      - Tests: `api/tests/test_helm_chart.py` (8 new: default renders no CronJob; enabled
+        renders it with schedule, `timeZone: UTC`, `Forbid`, history limits, backoff, deadline,
+        restart policy, fsGroup, command, envFrom, `SAHIFA_ENV`, database env, no volumes;
+        schedule, `Europe/Berlin`, `""` and `0` deadline; empty schedule fails; the claim mount
+        and a custom `mountPath`; `postgres.enabled=false`; the name within 52 characters with
+        a 45-character release name; resources and `helm lint --set backup.enabled=true`), plus
         `cronjob-backup.yaml` in `test_chart_files_exist`. Red before the template (7 failed),
-        green after (25 passed); `helm lint` and `helm template` clean.
+        green after; CodeRabbit's review of PR #122 found the name limit and the controller's
+        local zone as `timeZone` default, fixed in the second commit (26 passed);
+        `helm lint` and `helm template` clean.
 - [ ] **S12-1b Scheduled email or PDF reports** (the rest of S12-1): a report delivered on a
       schedule needs SMTP configured on the install (`SAHIFA_SMTP_*`) or a PDF renderer; not
       started. Owner: an SMTP account (or transactional mail service) for Sahifa's outgoing

@@ -378,7 +378,8 @@ def test_chart_renders_the_backup_cronjob_when_enabled() -> None:
     assert job["metadata"]["labels"]["app.kubernetes.io/component"] == "backup"
     spec = job["spec"]
     assert spec["schedule"] == "0 2 * * *"
-    assert "timeZone" not in spec
+    # Rendered, so the schedule is UTC and not the controller's local zone.
+    assert spec["timeZone"] == "UTC"
     assert spec["concurrencyPolicy"] == "Forbid"
     assert spec["successfulJobsHistoryLimit"] == 3
     assert spec["failedJobsHistoryLimit"] == 3
@@ -432,6 +433,35 @@ def test_chart_backup_schedule_timezone_history_and_deadline() -> None:
     assert spec["failedJobsHistoryLimit"] == 1
     assert spec["jobTemplate"]["spec"]["backoffLimit"] == 0
     assert "activeDeadlineSeconds" not in spec["jobTemplate"]["spec"]
+    # Empty timeZone renders none: the cluster's controller zone (before Kubernetes 1.27).
+    plain = by_name(docs(render("backup.enabled=true", "backup.timeZone=")), "-backup", "CronJob")
+    assert "timeZone" not in plain["spec"]
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_backup_name_stays_within_the_cronjob_limit() -> None:
+    # Kubernetes limits a CronJob's name to 52 characters (the Jobs add a timestamp to it).
+    release = "r" * 45
+    result = helm(
+        "template",
+        release,
+        str(CHART),
+        "--set",
+        "existingSecret=sahifa-env",
+        "--set",
+        "api.tag=0.2.0",
+        "--set",
+        "web.tag=0.2.0",
+        "--set",
+        "backup.enabled=true",
+    )
+    assert result.returncode == 0, result.stderr
+    job = next(d for d in docs(result.stdout) if d["kind"] == "CronJob")
+    assert len(job["metadata"]["name"]) <= 52
+    assert job["metadata"]["name"].endswith("-backup")
+    assert by_name(docs(render("backup.enabled=true")), "-backup", "CronJob")["metadata"]["name"] == (
+        "t-sahifa-backup"
+    )
 
 
 @pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")

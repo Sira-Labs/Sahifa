@@ -58,10 +58,12 @@ backup:
   # pointing at the directory mounted from `existingClaim` below. Without a target the job
   # exits with a usage error, and the last backups stay the operator's copy.
   enabled: false
-  # A five-field cron expression; in UTC unless timeZone names an IANA zone.
+  # A five-field cron expression; in the zone of `timeZone`.
   schedule: "0 2 * * *"
-  # IANA time zone of the schedule, e.g. Europe/Berlin (Kubernetes 1.27+); empty: UTC.
-  timeZone: ""
+  # IANA time zone of the schedule, e.g. Europe/Berlin (Kubernetes 1.27+); rendered every
+  # time, so the job does not silently follow the controller's local zone. "" renders no
+  # timeZone (the controller's zone; for clusters before 1.27).
+  timeZone: "UTC"
   # Finished jobs kept, with their pods and logs.
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
