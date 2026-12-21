@@ -4,6 +4,7 @@ list, read, report, findings."""
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import secrets
 import shutil
@@ -26,7 +27,8 @@ from ..logging import get_logger
 from ..schemas import DemoScanIn, Items, Page, ScanIn, ScanOut, ScanScore
 from ..services import audit
 from ..services.findings import explanation_of
-from ..services.uploads import clean_file_name, content_matches
+from ..services.s3 import S3Uploads, StorageError
+from ..services.uploads import clean_file_name, content_matches, s3_store, upload_staging
 from ..settings import Settings
 
 router = APIRouter(prefix="/api/scans", tags=["scans"])
@@ -142,39 +144,11 @@ async def upload_scan(
         if Path(original).suffix.lower() not in UPLOAD_EXTENSIONS:
             raise HTTPException(415, f"{original}: only CSV, TSV, Parquet and JSON files are accepted")
     batch = uuid.uuid4().hex
-    folder = cfg.uploads_dir / batch
-    folder.mkdir(parents=True, exist_ok=True)
-    limit = cfg.max_upload_mb * 1024 * 1024
-    paths: list[str] = []
-    names: dict[str, str] = {}
-    try:
-        for f, original in zip(files, originals, strict=True):
-            suffix = Path(original).suffix.lower()
-            target = folder / f"{secrets.token_hex(8)}{suffix}"
-            size = 0
-            with target.open("wb") as out:
-                while chunk := await f.read(CHUNK):
-                    size += len(chunk)
-                    if size > limit:
-                        raise HTTPException(413, f"{original} is larger than {cfg.max_upload_mb} MB")
-                    out.write(chunk)
-            if not content_matches(target, suffix):
-                raise HTTPException(
-                    415,
-                    {
-                        "code": "content_mismatch",
-                        "file": original,
-                        "message": f"{original} does not look like a {suffix[1:].upper()} file. "
-                        "Text files must be UTF-8.",
-                    },
-                )
-            paths.append(str(target))
-            names[str(target)] = Path(original).stem
-    except HTTPException:
-        for p in folder.iterdir():
-            p.unlink(missing_ok=True)
-        folder.rmdir()
-        raise
+    store = s3_store(cfg)
+    if store is not None:
+        paths, names = await _store_s3(cfg, store, files, originals, batch)
+    else:
+        paths, names = await _store_local(cfg, files, originals, batch)
     conn = Connection(
         name=f"upload-{batch}",
         kind="upload",
@@ -187,6 +161,142 @@ async def upload_scan(
     return await _enqueue(request, db, caller, conn, sample, {"files": originals})
 
 
+def _mismatch(original: str, suffix: str) -> HTTPException:
+    """The 415 an uploaded file gets whose content does not look like its extension."""
+    return HTTPException(
+        415,
+        {
+            "code": "content_mismatch",
+            "file": original,
+            "message": f"{original} does not look like a {suffix[1:].upper()} file. "
+            "Text files must be UTF-8.",
+        },
+    )
+
+
+def _uploads_failed(cause: StorageError) -> HTTPException:
+    """The 502 an upload gets when the bucket did not take it (spec 049)."""
+    log.warning("upload.store_failed", error=str(cause)[:200])
+    return HTTPException(502, {"code": "uploads_failed", "message": "The upload could not be stored."})
+
+
+async def _receive_file(f: UploadFile, target: Path, max_mb: int, original: str) -> str:
+    """Stream one uploaded file into `target` under the size limit; returns its SHA-256."""
+    digest = hashlib.sha256()
+    limit = max_mb * 1024 * 1024
+    size = 0
+    with target.open("wb") as out:
+        while chunk := await f.read(CHUNK):
+            size += len(chunk)
+            if size > limit:
+                raise HTTPException(413, f"{original} is larger than {max_mb} MB")
+            digest.update(chunk)
+            out.write(chunk)
+    return digest.hexdigest()
+
+
+async def _store_local(
+    cfg: Settings, files: list[UploadFile], originals: list[str], batch: str
+) -> tuple[list[str], dict[str, str]]:
+    """The local upload folder (spec 012): files under random names in uploads/<batch>/."""
+    folder = cfg.uploads_dir / batch
+    folder.mkdir(parents=True, exist_ok=True)
+    paths: list[str] = []
+    names: dict[str, str] = {}
+    try:
+        for f, original in zip(files, originals, strict=True):
+            suffix = Path(original).suffix.lower()
+            target = folder / f"{secrets.token_hex(8)}{suffix}"
+            await _receive_file(f, target, cfg.max_upload_mb, original)
+            if not content_matches(target, suffix):
+                raise _mismatch(original, suffix)
+            paths.append(str(target))
+            names[str(target)] = Path(original).stem
+    except HTTPException:
+        for p in folder.iterdir():
+            p.unlink(missing_ok=True)
+        folder.rmdir()
+        raise
+    return paths, names
+
+
+async def _discard_s3_batch(store: S3Uploads, batch: str) -> None:
+    """Delete objects stored for a batch whose upload failed; best effort, never raises."""
+    try:
+        objects = await store.list_objects(batch)
+        if objects:
+            await store.delete_objects([obj.key for obj in objects])
+    except StorageError as e:
+        log.warning("upload.discard_failed", error=str(e)[:200])
+
+
+async def _store_s3(
+    cfg: Settings,
+    store: S3Uploads,
+    files: list[UploadFile],
+    originals: list[str],
+    batch: str,
+) -> tuple[list[str], dict[str, str]]:
+    """Stage each file locally, check it, PUT it to the bucket and remove the staging folder
+    (spec 049). A failed request stores no object of the batch."""
+    staging = upload_staging(cfg, batch)
+    staging.mkdir(parents=True, exist_ok=True)
+    paths: list[str] = []
+    names: dict[str, str] = {}
+    try:
+        for f, original in zip(files, originals, strict=True):
+            suffix = Path(original).suffix.lower()
+            temp = staging / f"{secrets.token_hex(8)}{suffix}"
+            digest = await _receive_file(f, temp, cfg.max_upload_mb, original)
+            if not content_matches(temp, suffix):
+                raise _mismatch(original, suffix)
+            key = f"{batch}/{temp.name}"
+            try:
+                paths.append(await store.put_file(temp, key, digest))
+            except StorageError as e:
+                raise _uploads_failed(e) from e
+            names[store.location(key)] = Path(original).stem
+    except HTTPException:
+        await _discard_s3_batch(store, batch)
+        raise
+    finally:
+        await anyio.to_thread.run_sync(lambda: shutil.rmtree(staging, ignore_errors=True))
+    return paths, names
+
+
+def _file_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(CHUNK):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+async def _demo_s3(
+    cfg: Settings, store: S3Uploads, batch: str
+) -> tuple[list[str], dict[str, str], list[str]]:
+    """The demo shop (spec 022) written to the staging folder and PUT to the bucket."""
+    staging = upload_staging(cfg, batch)
+    paths: list[str] = []
+    names: dict[str, str] = {}
+    try:
+        written = await anyio.to_thread.run_sync(lambda: write_shop(staging, rows=DEMO_ROWS))
+        for p in written:
+            digest = await anyio.to_thread.run_sync(_file_digest, p)
+            key = f"{batch}/{p.name}"
+            try:
+                paths.append(await store.put_file(p, key, digest))
+            except StorageError as e:
+                raise _uploads_failed(e) from e
+            names[store.location(key)] = p.stem
+    except Exception:
+        await _discard_s3_batch(store, batch)
+        raise
+    finally:
+        await anyio.to_thread.run_sync(lambda: shutil.rmtree(staging, ignore_errors=True))
+    return paths, names, [p.name for p in written]
+
+
 @router.post("/demo", response_model=ScanOut, status_code=status.HTTP_202_ACCEPTED)
 async def demo_scan(
     request: Request,
@@ -196,31 +306,37 @@ async def demo_scan(
     caller: Access = Depends(access),
 ) -> ScanOut:
     """Scan the demo shop (spec 022): the synthetic web shop with its faults, written into an
-    upload folder of its own, read in full. The upload clean-up deletes the folder later."""
+    upload folder of its own (or its bucket batch, spec 049), read in full. The upload
+    clean-up deletes it later."""
     # Before anything is written: the workspace the demo goes to, as for an upload.
     target_workspace = caller.pick(body.workspace_id if body else None, "editor", action="scan.demo")
     batch = uuid.uuid4().hex
-    folder = cfg.uploads_dir / batch
+    store = s3_store(cfg)
     try:
-        written = await anyio.to_thread.run_sync(lambda: write_shop(folder, rows=DEMO_ROWS))
-        files = [p.name for p in written]
+        if store is not None:
+            paths, names, files = await _demo_s3(cfg, store, batch)
+        else:
+            written = await anyio.to_thread.run_sync(
+                lambda: write_shop(cfg.uploads_dir / batch, rows=DEMO_ROWS)
+            )
+            files = [p.name for p in written]
+            paths = [str(p) for p in written]
+            names = {str(p): p.stem for p in written}
         conn = Connection(
             name=f"upload-{batch}",
             kind="upload",
-            config={
-                "paths": [str(p) for p in written],
-                "names": {str(p): p.stem for p in written},
-                "files": files,
-                "demo": True,
-            },
+            config={"paths": paths, "names": names, "files": files, "demo": True},
             workspace_id=target_workspace,
         )
         db.add(conn)
         await db.flush()
     except Exception:
-        # Nothing refers to the folder yet. Later failures leave it to the upload clean-up,
-        # which removes a folder without a scan once it is old enough.
-        await anyio.to_thread.run_sync(lambda: shutil.rmtree(folder, ignore_errors=True))
+        # Nothing refers to the batch yet. Later failures leave it to the upload clean-up,
+        # which removes a batch without a scan once it is old enough.
+        if store is not None:
+            await _discard_s3_batch(store, batch)
+        else:
+            await anyio.to_thread.run_sync(lambda: shutil.rmtree(cfg.uploads_dir / batch, ignore_errors=True))
         raise
     return await _enqueue(request, db, caller, conn, 0, {"files": files})
 

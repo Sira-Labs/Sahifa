@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from sqlalchemy import ColumnElement, delete, exists, func, select, text, update
@@ -30,6 +29,7 @@ from ..db.models import (
     ScoreRecord,
     Workspace,
 )
+from .uploads import stored_batch
 
 ACTIVE_SCANS = ("queued", "running")
 
@@ -91,11 +91,11 @@ class HasConnectionsError(Exception):
 
 @dataclass
 class Deleted:
-    """What a workspace deletion removed: counts for the audit entry, and the upload folders to
-    remove from the data directory once the transaction has committed."""
+    """What a workspace deletion removed: counts for the audit entry, and the upload batches to
+    remove from the data directory or bucket once the transaction has committed (spec 049)."""
 
     counts: dict[str, int]
-    folders: list[Path] = field(default_factory=list)
+    folders: list[str] = field(default_factory=list)
 
 
 async def delete_workspace(db: AsyncSession, ws: Workspace) -> Deleted:
@@ -122,7 +122,7 @@ async def delete_workspace(db: AsyncSession, ws: Workspace) -> Deleted:
         "members": await count(Membership, Membership.workspace_id == ws.id),
         "invitations": await count(Invitation, Invitation.workspace_id == ws.id),
     }
-    folders = sorted({Path(p).parent for c in conns for p in (c.config or {}).get("paths", [])})
+    folders = sorted({stored_batch(p) for c in conns for p in (c.config or {}).get("paths", [])})
     # The audit entries of the workspace go with it (spec 018's purge setting, this transaction only).
     await db.execute(text("SELECT set_config('sahifa.audit_purge', 'on', true)"))
     # Findings first: a finding of a real scan points at that scan twice (first and last seen).

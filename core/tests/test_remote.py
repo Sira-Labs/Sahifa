@@ -545,3 +545,23 @@ def test_the_secret_reaches_no_log_and_no_error(
         open_source("s3://lake/shop/?credentials=LAKE")
     said = f"{missing.value} {unreachable.value} {caplog.text}"
     assert SECRET not in said and KEY_ID not in said
+
+
+def test_a_remote_object_takes_its_name_from_names(s3: str) -> None:
+    """Spec 049: an upload on S3 keeps its original file name through `names`, although the
+    object is stored under a random token."""
+    import boto3
+
+    client = boto3.client(
+        "s3",
+        endpoint_url=f"http://{s3}",
+        aws_access_key_id=KEY_ID,
+        aws_secret_access_key=SECRET,
+        region_name="us-east-1",
+    )
+    client.put_object(Bucket="lake", Key="uploads/batch1/9f0c.csv", Body=b"id,name\n1,x\n2,y\n")
+    location = "s3://lake/uploads/batch1/9f0c.csv"
+    with open_source([location + "?credentials=LAKE"], names={location: "orders"}) as src:
+        (asset,) = src.list_assets()
+        assert asset.name == "orders" and asset.kind == "file"
+        assert src.query(f"SELECT count(*) FROM {src.dialect.ident(asset.name)}")[0][0] == 2

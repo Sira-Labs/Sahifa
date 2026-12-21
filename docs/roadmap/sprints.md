@@ -249,6 +249,6 @@ Goal: an LLM proposes rules that a person approves and Sahifa runs deterministic
 | ID | Story | Prio | Done when |
 |---|---|---|---|
 | S12-1 | API tokens per workspace, scheduled email or PDF reports, embeddable score badges | S | a token reads a report without a browser session ✅ spec 046 (tokens and badges; scheduled reports open as S12-1b, needs SMTP) |
-| S12-2 | Helm chart; multi-node workers; uploads on S3 instead of a shared volume | S | a two-node install runs scans on both nodes ✅ spec 048 (chart draft), spec 050 (workers over two nodes: spread, grace period, the scan names its worker; uploads via spec 049) |
+| S12-2 | Helm chart; multi-node workers; uploads on S3 instead of a shared volume | S | a two-node install runs scans on both nodes ✅ spec 048 (chart draft), spec 049 (uploads on S3 — no ReadWriteMany claim needed), spec 050 (workers over two nodes: spread, grace period, the scan names its worker) |
 | S12-3 | Production hardening: encrypted backups to another location, timed restore drill, error tracking, uptime alerts | M | a restore to a chosen time is documented and timed once (gate G4) |
 | S12-4 | Release 1.0: docs, changelog, product page "1.0" | M | `v1.0.0` from `main` after gate G4 |
