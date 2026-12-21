@@ -156,20 +156,21 @@ set for the api.
 
 ## Acceptance criteria
 
-- [ ] `python -m sahifa.backup dump` writes an encrypted `sahifa-*.dump.enc` to
+- [x] `python -m sahifa.backup dump` writes an encrypted `sahifa-*.dump.enc` to
   `SAHIFA_BACKUP_DIR` or the `SAHIFA_BACKUP_S3` bucket (SigV4), prunes to
   `SAHIFA_BACKUP_KEEP`, prints the report and stores nothing on a failed dump or PUT.
-- [ ] The stored file holds no plain SQL and decrypts with the passphrase to the dump.
-- [ ] `python -m sahifa.backup restore --into <url>` restores into an empty database, prints
+- [x] The stored file holds no plain SQL and decrypts with the passphrase to the dump.
+- [x] `python -m sahifa.backup restore --into <url>` restores into an empty database, prints
   the restore seconds, the schema revision and the four row counts, and exits 0.
-- [ ] `restore` refuses the application's database and a non-empty target without `--force`;
+- [x] `restore` refuses the application's database and a non-empty target without `--force`;
   a wrong key or a changed byte fails before the database is touched.
-- [ ] The settings validate, at most one target is allowed, and `prod_problems` names a
+- [x] The settings validate, at most one target is allowed, and `prod_problems` names a
   placeholder bucket key and a missing or short passphrase.
-- [ ] The api image carries `pg_dump` and `pg_restore` 17 (CI builds the image).
-- [ ] `docs/guides/backup-and-restore.md`, `deploy/.env.example`, `deploy/README.md`,
+- [x] The api image carries `pg_dump` and `pg_restore` 17 (the `Dockerfile` installs
+  `postgresql-client-17`; the CI `images` job builds the image).
+- [x] `docs/guides/backup-and-restore.md`, `deploy/.env.example`, `deploy/README.md`,
   `TASKS.md`, `docs/roadmap/sprints.md` and `CHANGELOG.md` describe spec 051.
-- [ ] `make lint` and `make test` pass.
+- [x] `make lint` and `make test` pass.
 
 ## Test cases
 
