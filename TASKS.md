@@ -1153,6 +1153,17 @@ databases and files, and get in by invitation link; staging serves demos.
 
 ## Maintenance (nightly runs)
 
+- [x] **`quickstart` red on `main`: port 443 taken on the runner** (22 Dec)
+      - Three of eight `main` runs on 21 Dec failed at `up -d` with "failed to bind host port
+        0.0.0.0:443/tcp: address already in use" (runs 50860508589, 50898055534, 50901916471),
+        on the same runner image as the green ones and with no change to the bundle in
+        between: the runner, not a commit, held the port.
+      - The check now waits up to two minutes for ports 80 and 443 before the start and prints
+        what listens there (with the process, through `sudo ss`), before the wait and again
+        when the job fails. The bundle still publishes 80 and 443 as the quick start says; a
+        check on other ports would not test the file a reader downloads.
+      - What holds the port is not known yet: the failing logs do not show it. The next red
+        run names it.
 - [x] **`python core` red on `main`: the benchmark depended on the hour** (19 Dec)
       - `test_benchmark_small_run` ran `run_benchmark` on the real clock. The events feed ends
         at `now`, so the partial newest day decided which rows the day before it held; that
