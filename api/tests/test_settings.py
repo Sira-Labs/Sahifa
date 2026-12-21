@@ -257,3 +257,78 @@ def test_prod_refuses_placeholder_uploads_s3_key(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("SAHIFA_UPLOADS_SECRET_ACCESS_KEY", "a-real-looking-secret-value")
     good = Settings(env="prod", database_url=STRONG, access_gate="basic-auth-at-proxy", uploads_s3=url)
     assert prod_problems(good) == []
+
+
+def test_backup_settings_default_to_off() -> None:
+    settings = Settings(database_url=STRONG)
+    assert settings.backup_target == ""
+    assert settings.backup_key is None
+    assert settings.backup_keep == 14
+    assert settings.backup_s3 == "" and settings.backup_dir == ""
+
+
+def test_backup_takes_one_target_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The credentials let the s3 field validator pass, so only the model validator can fail.
+    monkeypatch.setenv("BACKUPS_ACCESS_KEY_ID", "k7x2q")
+    monkeypatch.setenv("BACKUPS_SECRET_ACCESS_KEY", "v9m4p")
+    with pytest.raises(ValidationError, match="set one backup target, not both"):
+        Settings(database_url=STRONG, backup_dir="/backup", backup_s3="s3://lake/backups?credentials=BACKUPS")
+    assert Settings(database_url=STRONG, backup_dir=" /backup ").backup_dir == "/backup"
+
+
+def test_backup_key_needs_sixteen_characters() -> None:
+    short = "fifteen-chars-x"
+    with pytest.raises(ValidationError):
+        Settings(database_url=STRONG, backup_dir="/backup", backup_key=short)
+    settings = Settings(database_url=STRONG, backup_dir="/backup", backup_key="a passphrase of plenty")
+    assert settings.backup_target == "/backup"
+    assert settings.backup_key is not None
+
+
+def test_backup_s3_must_be_a_signed_location(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BACKUPS_ACCESS_KEY_ID", "AKIASAHIFATESTKEY")
+    monkeypatch.setenv("BACKUPS_SECRET_ACCESS_KEY", "a-real-looking-secret-value")
+    url = "s3://lake/backups?credentials=BACKUPS"
+    settings = Settings(backup_s3=url, backup_key="a passphrase of plenty")
+    assert settings.backup_s3 == url
+    assert settings.backup_target == url
+    assert Settings(backup_s3="   ").backup_s3 == ""
+    with pytest.raises(ValidationError):
+        Settings(backup_s3="https://s3.example.org/backups")
+    with pytest.raises(ValidationError):
+        Settings(backup_s3="s3://lake/backups/*.enc?credentials=BACKUPS")
+    with pytest.raises(ValidationError):
+        Settings(backup_s3="s3://lake/backups?credentials=BACKUPS&bogus=1")
+    monkeypatch.delenv("BACKUPS_SECRET_ACCESS_KEY")
+    with pytest.raises(ValidationError):
+        Settings(backup_s3=url)
+
+
+def test_prod_refuses_backup_key_problems(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BACKUPS_ACCESS_KEY_ID", "AKIASAHIFATESTKEY")
+    monkeypatch.setenv("BACKUPS_SECRET_ACCESS_KEY", "changeme")
+    url = "s3://lake/backups?credentials=BACKUPS"
+    settings = Settings(
+        env="prod",
+        database_url=STRONG,
+        access_gate="basic-auth-at-proxy",
+        backup_s3=url,
+        backup_key="changeme-changeme",
+    )
+    assert prod_problems(settings) == [
+        "BACKUPS_SECRET_ACCESS_KEY of SAHIFA_BACKUP_S3 (short or placeholder)",
+        "SAHIFA_BACKUP_KEY (missing, short or placeholder passphrase)",
+    ]
+    monkeypatch.setenv("BACKUPS_SECRET_ACCESS_KEY", "a-real-looking-secret-value")
+    good = Settings(
+        env="prod",
+        database_url=STRONG,
+        access_gate="basic-auth-at-proxy",
+        backup_s3=url,
+        backup_key="a passphrase of plenty",
+    )
+    assert prod_problems(good) == []
+    no_key = Settings(
+        env="prod", database_url=STRONG, access_gate="basic-auth-at-proxy", backup_dir="/backup"
+    )
+    assert prod_problems(no_key) == ["SAHIFA_BACKUP_KEY (missing, short or placeholder passphrase)"]

@@ -1356,6 +1356,48 @@ databases and files, and get in by invitation link; staging serves demos.
         four chart tests `test_chart_spreads_workers_over_nodes_when_replicas_exceed_one`,
         `test_chart_worker_spread_hard_and_off`, `test_chart_refuses_an_unknown_worker_spread`,
         `test_chart_worker_grace_period`.
+- [x] **S12-3 Encrypted off-site backups and the restore drill** — `docs/specs/051-encrypted-backups.md` (21 Dec)
+      - `python -m sahifa.backup dump` runs `pg_dump --format=custom --no-owner` against
+        `SAHIFA_DATABASE_URL`, encrypts the dump (AES-256-GCM under a key derived from
+        `SAHIFA_BACKUP_KEY` with scrypt, a salt per backup, 1 MiB chunks whose header, number
+        and last flag the tag authenticates) and stores it as `sahifa-<UTC stamp>.dump.enc`
+        in `SAHIFA_BACKUP_DIR` or the `SAHIFA_BACKUP_S3` bucket (the `s3://` options and
+        `<PREFIX>_*` keys of spec 032, PUT signed by spec 049's SigV4 client) — at most one
+        target. `SAHIFA_BACKUP_KEEP` (14) deletes the oldest backups after a new one is
+        stored; `list` prints the target newest first.
+      - `python -m sahifa.backup restore --into <url> [--name N] [--force]` decrypts the newest
+        (or named) backup, checks it with `pg_restore --list`, restores it into an empty
+        database and prints the restore seconds, the schema revision next to the image's head
+        and the row counts of workspaces, connections, scans and findings: the timed drill of
+        gate G4. It refuses the application's own database and a database that already holds
+        tables unless `--force`; a wrong key or a changed byte fails before the database is
+        touched.
+      - The database password reaches `pg_dump`/`pg_restore` in `PGPASSWORD` only, never on
+        the command line: the URL goes over as a libpq URI in `--dbname` with its query
+        options kept (`sslmode`, `sslrootcert`, `host`, …; review of 21 Dec); no key, password
+        or signature is printed. The row counts are read with `sahifa.system = on` (FORCE RLS
+        on `connections`, `scans` and `findings` gives any other role 0 rows) and a table an
+        older backup lacks counts 0. `api/Dockerfile` installs `postgresql-client-17` from the
+        PostgreSQL apt repository, so the api image carries `pg_dump`/`pg_restore` of the
+        database's major version. CodeRabbit on #113: `--force` restores over the existing
+        objects (`pg_restore --clean --if-exists` in the one transaction), which the guide's
+        new *Restoring an encrypted backup* uses for a real recovery; a put that fails partway
+        removes its `.part` file (`test_a_failed_put_leaves_no_part_file`); the both-targets
+        settings test sets the S3 credentials so the model validator is the one that fails.
+      - Tests: `api/tests/test_backup.py` (the crypto roundtrip, wrong key, changed byte, moved
+        chunk, names, pruning, the S3 double, `_libpq`, `_same_database`, `_read_back` in
+        system mode and the refusals with `--force`; the drill dumps the test database to a
+        directory, restores into a scratch database and compares the revision and counts,
+        skipped when `pg_dump`/`pg_restore` or a scratch database are missing),
+        `api/tests/test_settings.py` (5). Docs: `docs/guides/backup-and-restore.md`,
+        `deploy/.env.example`, `deploy/README.md`.
+      - Owner: a bucket or disk outside the production machine, `SAHIFA_BACKUP_KEY` in the
+        production Secret, then the first timed drill on production with its date and seconds
+        recorded (gate G4). A backup CronJob in the Helm chart, error tracking and uptime
+        alerts are open (rest of S12-3), as is WAL archiving (ADR-0012).
+      - Owner (workflow change, not editable from here): the CI `python api` runner has
+        `pg_dump` 16 against the `postgres:17` service, so the drill test is skipped there;
+        install `postgresql-client-17` on the runner (or use a 17 image for the job) to run it.
 - [ ] **S12-1b Scheduled email or PDF reports** (the rest of S12-1): a report delivered on a
       schedule needs SMTP configured on the install (`SAHIFA_SMTP_*`) or a PDF renderer; not
       started. Owner: an SMTP account (or transactional mail service) for Sahifa's outgoing

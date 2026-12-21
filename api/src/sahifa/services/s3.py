@@ -1,10 +1,10 @@
-"""Uploads in an S3 bucket (spec 049): signing and the few object operations Sahifa needs.
+"""Objects in an S3 bucket (spec 049, spec 051): signing and the few operations Sahifa needs.
 
-The api stores an uploaded file with PUT, lists a prefix (ListObjectsV2) and deletes an
-object; everything is signed with AWS Signature Version 4. The location, its options and
-the `<PREFIX>_*` variables that hold the keys are the ones of spec 032, so the api, the
-worker and a source connection name the same credentials. A key and a signature are never
-logged and never appear in an error message.
+The api stores an uploaded file with PUT, lists a prefix (ListObjectsV2), reads a backup
+with GET and deletes an object; everything is signed with AWS Signature Version 4. The
+location, its options and the `<PREFIX>_*` variables that hold the keys are the ones of
+spec 032, so the api, the worker, the backup command and a source connection name the same
+credentials. A key and a signature are never logged and never appear in an error message.
 """
 
 from __future__ import annotations
@@ -153,29 +153,31 @@ def _list_page(body: bytes) -> tuple[list[S3Object], str | None]:
 
 @dataclass(frozen=True)
 class S3Uploads:
-    """The configured bucket and prefix uploads are written to (spec 049)."""
+    """The configured bucket and prefix objects are written to: uploads (spec 049),
+    backups (spec 051)."""
 
     bucket: str
     prefix: str  # without slashes, may be ""
-    options: str  # the query of SAHIFA_UPLOADS_S3 as given, may be ""
+    options: str  # the query of SAHIFA_UPLOADS_S3 or SAHIFA_BACKUP_S3 as given, may be ""
     access: S3Access
 
     @classmethod
-    def from_url(cls, url: str) -> S3Uploads:
-        """Parse `SAHIFA_UPLOADS_S3`; raises `UsageError` for a location it cannot write to."""
+    def from_url(cls, url: str, *, what: str = "uploads") -> S3Uploads:
+        """Parse `SAHIFA_UPLOADS_S3` (or a backup location, `what="backups"`); raises
+        `UsageError` for a location it cannot write to."""
         text = url.strip()
         if not text.startswith(S3):
-            raise UsageError("uploads in S3 take an s3://bucket/prefix location")
+            raise UsageError(f"{what} in S3 take an s3://bucket/prefix location")
         parsed = parse(text)
         if parsed.access is None:
-            raise UsageError("uploads in S3 take an s3://bucket/prefix location")
+            raise UsageError(f"{what} in S3 take an s3://bucket/prefix location")
         if any(ch in parsed.location for ch in "*?["):
-            raise UsageError("uploads in S3 take a folder prefix, without *, ? or [")
+            raise UsageError(f"{what} in S3 take a folder prefix, without *, ? or [")
         if parsed.iceberg or parsed.access.key_id is None or parsed.access.secret is None:
             prefix = dict(parse_qsl(urlsplit(text).query)).get("credentials")
             needed = f"{prefix}_ACCESS_KEY_ID and {prefix}_SECRET_ACCESS_KEY" if prefix else ""
             raise UsageError(
-                "uploads in S3 need credentials"
+                f"{what} in S3 need credentials"
                 + (f": set {needed}" if needed else ": name them with ?credentials=")
             )
         parts = urlsplit(parsed.location)
@@ -272,6 +274,26 @@ class S3Uploads:
                         return found
         except httpx.HTTPError as e:
             raise StorageError(f"S3 list failed ({type(e).__name__})") from e
+
+    async def get_to_file(self, key: str, dest: Path) -> int:
+        """GET one object into `dest` (spec 051: a backup); returns the bytes written."""
+        url = self._url(self._key(key))
+        headers = sign("GET", url, access=self.access, payload_hash=EMPTY_SHA256)
+        size = 0
+        try:
+            async with (
+                httpx.AsyncClient(timeout=TIMEOUT) as client,
+                client.stream("GET", url, headers=headers) as response,
+            ):
+                if response.status_code != 200:
+                    raise StorageError(f"S3 get failed (HTTP {response.status_code})")
+                with dest.open("wb") as handle:
+                    async for chunk in response.aiter_bytes(CHUNK):
+                        handle.write(chunk)
+                        size += len(chunk)
+        except httpx.HTTPError as e:
+            raise StorageError(f"S3 get failed ({type(e).__name__})") from e
+        return size
 
     async def delete_objects(self, keys: list[str]) -> int:
         """Delete objects by their key (relative to the base prefix); returns the count."""
