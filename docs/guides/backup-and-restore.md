@@ -45,6 +45,64 @@ docker compose exec -T db pg_dump -U sahifa -d sahifa --format=custom > "sahifa-
 
 - Take one before every update.
 
+## Encrypted backups to another location
+
+`python -m sahifa.backup dump` (spec 051) does the same dump inside the api container, encrypts
+it with a passphrase and keeps it in another place: a directory on another disk or an S3
+bucket. Set one target and the passphrase in `.env` (they reach the api container like every
+other setting):
+
+| Setting | Example | What it is |
+|---|---|---|
+| `SAHIFA_BACKUP_DIR` | `/backup` | a directory on another disk or a mounted volume |
+| `SAHIFA_BACKUP_S3` | `s3://sahifa-backups/db?credentials=SAHIFA_BACKUPS&region=eu-central-1` | an S3 bucket: the options and `<PREFIX>_ACCESS_KEY_ID` / `<PREFIX>_SECRET_ACCESS_KEY` keys of spec 032; the bucket needs `PutObject`, `GetObject`, `ListBucket` and `DeleteObject` on the prefix |
+| `SAHIFA_BACKUP_KEY` | a passphrase of 16 characters or more | encrypts the dumps; **store a copy away from the machine — without it no backup can be restored** |
+| `SAHIFA_BACKUP_KEEP` | `14` | how many backups the target keeps |
+
+```bash
+docker compose exec -T api python -m sahifa.backup dump
+docker compose exec -T api python -m sahifa.backup list
+```
+
+- Every dump is one file named after the UTC time, `sahifa-2026-12-21T020000Z.dump.enc`; the
+  command prints its name, the target, the plain and stored size, the SHA-256 and the seconds,
+  and deletes the oldest backups beyond `SAHIFA_BACKUP_KEEP` once the new one is stored. A
+  dump or upload that fails exits non-zero and leaves nothing behind.
+- The file is AES-256-GCM encrypted, the key derived from `SAHIFA_BACKUP_KEY` with scrypt; the
+  bucket or the other disk alone is not enough to read it. The passphrase is not in the backup:
+  keep it in a password manager with the `.env`.
+- Nightly from cron on the host:
+
+  ```cron
+  0 2 * * *  cd /home/me/sahifa && docker compose exec -T api python -m sahifa.backup dump >> /var/log/sahifa-backup.log 2>&1
+  ```
+
+- `SAHIFA_BACKUP_S3` and `SAHIFA_BACKUP_DIR` are alternatives: with both set the api refuses
+  to start. Left blank, nothing changes and the plain commands above are the way.
+
+## The timed restore drill
+
+A backup that was never restored is a hope. `restore` (spec 051) loads the newest backup — or
+`--name sahifa-2026-12-21T020000Z.dump.enc` — into a scratch database and times the restore.
+It is the drill of gate G4: write down the date, the backup name and the seconds.
+
+```bash
+docker compose exec -T db createdb -U sahifa sahifa_drill
+docker compose exec -T api python -m sahifa.backup restore \
+  --into 'postgresql://sahifa:THE_DB_PASSWORD@db:5432/sahifa_drill'
+docker compose exec -T db dropdb -U sahifa sahifa_drill
+```
+
+- It decrypts the backup, checks the archive with `pg_restore --list`, restores into the empty
+  database and prints the restore seconds, the schema revision next to the image's head and
+  the row counts of workspaces, connections, scans and findings. A schema other than the head
+  is a warning: restore with an image at least as new as the dump (see *Restore*).
+- It refuses `--into` the application's own database (by host, port, database and user) and a
+  database that already holds tables, unless `--force` is given. A wrong passphrase, a short
+  file or a changed byte stops it before the database is touched.
+- Restoring for real is the *Restore* section below; the drill only adds the timing and the
+  checks.
+
 ## Restore
 
 On the machine that should run Sahifa. On a new machine, follow the quick start first, but

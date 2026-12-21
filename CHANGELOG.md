@@ -7,6 +7,19 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Encrypted backups to another location and the restore drill** (spec 051). `python -m
+  sahifa.backup dump` writes a `pg_dump --format=custom` encrypted with AES-256-GCM (key from
+  scrypt over the new `SAHIFA_BACKUP_KEY` passphrase, a salt per backup, 1 MiB chunks bound to
+  their header, number and last flag) to `SAHIFA_BACKUP_DIR` or an `SAHIFA_BACKUP_S3` bucket
+  (the options and `<PREFIX>_*` keys of spec 032, PUT signed by spec 049's SigV4 client), keeps
+  the newest `SAHIFA_BACKUP_KEEP` (14) backups and prints the name, sizes, SHA-256 and seconds;
+  `python -m sahifa.backup list` lists them. `python -m sahifa.backup restore --into <url>
+  [--name N] [--force]` decrypts, checks the archive with `pg_restore --list`, restores into an
+  empty database — never the application's own without `--force` — and prints the restore
+  seconds, the schema revision next to the image's head and the row counts: the timed drill of
+  gate G4. A wrong key or a changed byte fails before the database is touched; the database
+  password goes to `pg_dump`/`pg_restore` in `PGPASSWORD` only. The api image now carries
+  `pg_dump` and `pg_restore` 17 (PostgreSQL apt repository).
 - **Uploads in an S3 bucket** (spec 049). With `SAHIFA_UPLOADS_S3` set to an `s3://bucket/prefix`
   location (the options and `<PREFIX>_ACCESS_KEY_ID` / `<PREFIX>_SECRET_ACCESS_KEY` variables of
   spec 032), `POST /api/scans/upload` and the demo scan stage the files locally, PUT them to the
