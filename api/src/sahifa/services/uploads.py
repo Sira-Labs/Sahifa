@@ -1,5 +1,6 @@
 """Uploaded files: checking what arrives (spec 012), deleting old upload folders (spec 008),
-and the same with the files in an S3 bucket (spec 049).
+the same with the files in an S3 bucket (spec 049), and moving the existing local batches
+into the bucket (spec 056).
 
 An upload lives in `uploads_dir/<batch>/` and belongs to the connection `upload-<batch>`
 (`routers/scans.py`); with `SAHIFA_UPLOADS_S3` set, in `<bucket>/<prefix>/<batch>/` instead.
@@ -16,11 +17,13 @@ prefix is left alone.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import stat
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import anyio
@@ -85,6 +88,18 @@ class Folder:
 class Cleaned:
     folders: int
     bytes: int
+
+
+@dataclass(frozen=True)
+class Moved:
+    """What `move_local_uploads` did (spec 056)."""
+
+    batches: int
+    files: int
+    size: int
+    skipped: int = 0
+    waiting: int = 0
+    problems: tuple[str, ...] = ()
 
 
 def folder_size(path: Path) -> int:
@@ -296,3 +311,159 @@ async def _clean_s3(store: S3Uploads, known: dict[str, Folder], cutoff: datetime
         folders += 1
         freed += sum(obj.size for obj in items)
     return Cleaned(folders, freed)
+
+
+# -- moving local uploads into the bucket (spec 056) --------------------------------------------
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _local_upload_file(root: Path, batch: str, raw: str) -> tuple[Path | None, str]:
+    """The plain local file a connection's path names under `uploads/<batch>/`, or None and
+    the reason it is refused (spec 056): a symlink, a path outside its batch folder, or a
+    file that is not there."""
+    if not batch or "/" in batch or batch in (".", "..") or batch == STAGING:
+        return None, f"the batch name {batch!r} is not a folder name"
+    folder = root / batch
+    if folder.is_symlink():
+        return None, f"uploads/{batch} is a symlink"
+    path = Path(raw)
+    if path.is_symlink():
+        return None, f"{raw} is a symlink"
+    real = path.resolve()
+    if real.parent != folder.resolve():
+        return None, f"{raw} is not inside uploads/{batch}/"
+    if not real.is_file():
+        return None, f"{raw} is missing"
+    return real, ""
+
+
+async def move_local_uploads(
+    sessions: async_sessionmaker[AsyncSession], settings: Settings, *, dry_run: bool = False
+) -> Moved:
+    """PUT every local upload batch of `connections` to `SAHIFA_UPLOADS_S3`, rewrite its
+    connection to the bucket's paths and delete the local folder (spec 056).
+
+    A batch the bucket does not take leaves its connection and its folder as they were and
+    removes the objects it already PUT; a batch with a queued or running scan waits. Every
+    refusal is reported in `Moved.problems` and the other batches still move.
+    """
+    store = s3_store(settings)
+    if store is None:
+        raise UsageError("SAHIFA_UPLOADS_S3 is not set")
+    root = settings.uploads_dir.resolve()
+    batches = files = size = skipped = waiting = 0
+    problems: list[str] = []
+    async with sessions() as db:
+        rows = (
+            (
+                await db.execute(
+                    select(Connection)
+                    .where(Connection.kind == "upload", Connection.name.startswith(UPLOAD_PREFIX))
+                    .order_by(Connection.name)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        active = set(
+            (
+                await db.execute(
+                    select(Scan.connection_id).where(
+                        Scan.connection_id.in_([row.id for row in rows]), Scan.status.in_(ACTIVE)
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for conn in rows:
+            config = dict(conn.config or {})
+            paths = [str(path) for path in config.get("paths") or []]
+            names = dict(config.get("names") or {})
+            local = [path for path in paths if not path.startswith("s3://")]
+            if not local:
+                skipped += 1
+                continue
+            if conn.id in active:
+                waiting += 1
+                continue
+            batch = conn.name.removeprefix(UPLOAD_PREFIX)
+            resolved: list[tuple[str, Path]] = []
+            reason = ""
+            for raw in local:
+                real, reason = _local_upload_file(root, batch, raw)
+                if real is None:
+                    break
+                resolved.append((raw, real))
+            if reason or len(resolved) != len(local):
+                problems.append(f"{conn.name}: {reason}")
+                continue
+            try:
+                total = sum(real.stat().st_size for _raw, real in resolved)
+            except OSError as e:
+                problems.append(f"{conn.name}: {str(e)[:200]}")
+                continue
+            if dry_run:
+                batches += 1
+                files += len(resolved)
+                size += total
+                continue
+            done: list[tuple[str, str, str]] = []  # (local path, bucket key, stored path)
+            failure = ""
+            for raw, real in resolved:
+                key = f"{batch}/{real.name}"
+                try:
+                    digest = await anyio.to_thread.run_sync(_file_sha256, real)
+                    stored = await store.put_file(real, key, digest)
+                except (StorageError, OSError) as e:
+                    failure = str(e)[:200]
+                    break
+                done.append((raw, key, stored))
+            if failure:
+                if done:
+                    try:
+                        await store.delete_objects([key for _raw, key, _stored in done])
+                    except StorageError as e:
+                        log.warning("uploads.move_cleanup_failed", batch=batch, error=str(e)[:200])
+                problems.append(f"{conn.name}: {failure}")
+                continue
+            moved_to = {raw: stored for raw, _key, stored in done}
+            new_names = {key: stem for key, stem in names.items() if key.startswith("s3://")}
+            for raw, key, _stored in done:
+                new_names[store.location(key)] = names.get(raw, Path(raw).stem)
+            conn.config = {
+                **config,
+                "paths": [moved_to.get(path, path) for path in paths],
+                "names": new_names,
+            }
+            await db.commit()
+            freed = await anyio.to_thread.run_sync(partial(delete_folder, root, root / batch))
+            if freed is None:
+                problems.append(f"{conn.name}: the local folder uploads/{batch} was not removed")
+            batches += 1
+            files += len(done)
+            size += total
+    log.info(
+        "uploads.moved",
+        batches=batches,
+        files=files,
+        size=size,
+        skipped=skipped,
+        waiting=waiting,
+        problems=len(problems),
+    )
+    return Moved(
+        batches=batches,
+        files=files,
+        size=size,
+        skipped=skipped,
+        waiting=waiting,
+        problems=tuple(problems),
+    )

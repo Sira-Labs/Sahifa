@@ -1390,7 +1390,7 @@ databases and files, and get in by invitation link; staging serves demos.
       - Tests: `api/tests/test_uploads_s3.py` (9 tests over an in-process S3 test double in
         `tests/fake_s3.py`; the SigV4 signing is compared with a reference signature made with
         botocore), `api/tests/test_settings.py` (2), `core/tests/test_remote.py` (1). Uploading
-        existing local uploads is open.
+        existing local uploads is spec 056 below.
 - [x] **S12-2 Two nodes: a worker on each node, and a scan names the node that ran it** —
       `docs/specs/050-two-node-install.md` (21 Dec)
       - `scans.worker` (migration 0022, nullable text): the process that claims a scan writes
@@ -1508,6 +1508,28 @@ databases and files, and get in by invitation link; staging serves demos.
         green after; CodeRabbit's review of PR #122 found the name limit and the controller's
         local zone as `timeZone` default, fixed in the second commit (26 passed);
         `helm lint` and `helm template` clean.
+- [x] **S12-2 Moving existing local uploads into the bucket** — `docs/specs/056-move-local-uploads.md`
+      (21 Dec)
+      - `python -m sahifa.uploads move [--dry-run]` (new module `api/src/sahifa/uploads.py`):
+        for every `upload-` connection whose `paths` are still local, PUT each file to
+        `<prefix>/<batch>/<file name>` (the key an upload of spec 049 uses), rewrite `paths` to
+        `store.stored(key)` and `names` to the bucket locations with the original stems (`files`
+        and other keys like `demo` stay), commit, and only then delete `uploads/<batch>/`
+        through the clean-up's `delete_folder` guard. Reads and writes under the system scope,
+        so every workspace's batches are found.
+      - `--dry-run` validates and counts without a PUT, a change or a deletion. A connection
+        with only `s3://` paths is skipped (a second run moves nothing); a batch with a queued
+        or running scan waits; a local path outside `uploads/<batch>/`, a symlink (file or
+        folder), a missing file and an empty batch name refuse only their own batch. A failed
+        PUT deletes the objects it already stored for that batch and leaves the connection and
+        the folder unchanged. Without `SAHIFA_UPLOADS_S3` the command exits 2; a refused batch
+        or a failed PUT makes it exit 3 (batches are independent, the command goes on).
+      - Tests: `api/tests/test_move_uploads.py` (9: dry run, the move with paths/names/files and
+        the folder removed, the second run, a queued scan waiting then moving after it ends,
+        five refusals beside one good batch, a failed second PUT leaving nothing behind, the
+        demo connection, the usage exit, the summary lines and exit codes). Locally on
+        PostgreSQL 16: api suite 590 passed, 3 skipped; `ruff check`, `ruff format --check`,
+        `mypy` clean. Docs: `deploy/README.md` uploads section, spec 049's out-of-scope line.
 - [ ] **S12-1b Scheduled email or PDF reports** (the rest of S12-1): a report delivered on a
       schedule needs SMTP configured on the install (`SAHIFA_SMTP_*`) or a PDF renderer; not
       started. Owner: an SMTP account (or transactional mail service) for Sahifa's outgoing

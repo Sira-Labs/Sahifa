@@ -182,6 +182,11 @@ pods through `existingSecret`; the chart's uploads volume is then only the stagi
 failed PUT answers 502 `uploads_failed`. A bucket cannot be created by Sahifa: create it and
 its policy first.
 
+Uploads stored locally before `SAHIFA_UPLOADS_S3` was set move with `python -m sahifa.uploads
+move` in the api container (spec 056): it PUTs each batch to the bucket, rewrites its
+connection and then deletes the local folder; `--dry-run` only counts. A batch with a queued
+or running scan is left for a later run, and the command is safe to run again.
+
 ## Backups
 
 `docs/guides/backup-and-restore.md` covers the backup and the restore of the compose bundle.
