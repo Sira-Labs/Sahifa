@@ -56,6 +56,11 @@ services:
     volumes:
       # Uploaded files, deleted after SAHIFA_UPLOAD_TTL_DAYS; disposable, no backup needed.
       - data:/data
+      # For SAHIFA_BACKUP_DIR mount a host directory here (spec 051), e.g.
+      #   - /mnt/sahifa-backups:/backup
+      # owned/writable by uid 10001 (the image's `sahifa` user) and set
+      # SAHIFA_BACKUP_DIR=/backup in .env; without it the backups stay in the container
+      # layer and are lost with the container.
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz', timeout=3)"]
       interval: 10s

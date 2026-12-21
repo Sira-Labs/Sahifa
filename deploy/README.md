@@ -182,6 +182,15 @@ pods through `existingSecret`; the chart's uploads volume is then only the stagi
 failed PUT answers 502 `uploads_failed`. A bucket cannot be created by Sahifa: create it and
 its policy first.
 
+## Backups
+
+`docs/guides/backup-and-restore.md` covers the backup and the restore of the compose bundle.
+`python -m sahifa.backup dump` in the api container (spec 051) writes a `pg_dump` encrypted
+with `SAHIFA_BACKUP_KEY` to `SAHIFA_BACKUP_DIR` or the `SAHIFA_BACKUP_S3` bucket (spec 032
+options) and keeps the newest `SAHIFA_BACKUP_KEEP`; `python -m sahifa.backup restore --into
+<scratch database>` is the timed restore drill. The api image carries `pg_dump` and
+`pg_restore` 17. Without a backup target the api and the worker are unchanged.
+
 ## Source connections
 
 Each Postgres database to assess is one environment variable on the api (and the worker,

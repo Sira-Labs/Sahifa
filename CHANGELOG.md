@@ -19,6 +19,22 @@ All notable changes to this project are documented here. The format follows
   and `uptime_recovered` when healthy again to `SAHIFA_OPS_WEBHOOK`, signed with
   `SAHIFA_OPS_SECRET` when set (`X-Sahifa-Signature`); a failed send is retried at the next
   probe. The new settings are documented in `deploy/.env.example`.
+- **Encrypted backups to another location and the restore drill** (spec 051). `python -m
+  sahifa.backup dump` writes a `pg_dump --format=custom` encrypted with AES-256-GCM (key from
+  scrypt over the new `SAHIFA_BACKUP_KEY` passphrase, a salt per backup, 1 MiB chunks bound to
+  their header, number and last flag) to `SAHIFA_BACKUP_DIR` or an `SAHIFA_BACKUP_S3` bucket
+  (the options and `<PREFIX>_*` keys of spec 032, PUT signed by spec 049's SigV4 client), keeps
+  the newest `SAHIFA_BACKUP_KEEP` (14) backups and prints the name, sizes, SHA-256 and seconds;
+  `python -m sahifa.backup list` lists them. `python -m sahifa.backup restore --into <url>
+  [--name N] [--force]` decrypts, checks the archive with `pg_restore --list`, restores into an
+  empty database — never the application's own without `--force` — and prints the restore
+  seconds, the schema revision next to the image's head and the row counts: the timed drill of
+  gate G4. A wrong key or a changed byte fails before the database is touched; the database
+  password goes to `pg_dump`/`pg_restore` in `PGPASSWORD` only. `--force` restores over the
+  application's database or a non-empty target (`pg_restore --clean --if-exists`, one
+  transaction: the objects the backup holds are replaced, others stay) — the guide's
+  *Restoring an encrypted backup* is the real recovery from a `.dump.enc`. The api image now
+  carries `pg_dump` and `pg_restore` 17 (PostgreSQL apt repository).
 - **Two nodes: a worker on each node, and a scan names the node that ran it** (spec 050).
   `scans.worker` (migration 0022) records the process that claimed the scan: `<commit>@<pod>`
   of the worker, or `api@<pod>` when the api runs it inline (the hostname is the pod name in
