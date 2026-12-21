@@ -1309,8 +1309,8 @@ databases and files, and get in by invitation link; staging serves demos.
       - Tests: `api/tests/test_helm_chart.py` (11 tests; the helm lint/render ones skip when
         `helm` is not on the runner, the three file tests always run) and three cases in
         `api/tests/test_settings.py`. `deploy/README.md` links the chart; the chart README
-        documents the Secret and install. Not installed on a cluster; uploads on S3 and the
-        two-node story follow in the next spec of S12-2.
+        documents the Secret and install. Not installed on a cluster; uploads on S3 (spec 049)
+        and the two-node story (spec 050) follow in the next spec of S12-2.
 - [x] **S12-2 Uploads in an S3 bucket** — `docs/specs/049-uploads-s3.md` (20 Dec)
       - `SAHIFA_UPLOADS_S3` (`s3://bucket/prefix?credentials=…`, the options and `<PREFIX>_*`
         variables of spec 032) moves uploads from `SAHIFA_DATA_DIR/uploads` to a bucket: blank
@@ -1336,8 +1336,26 @@ databases and files, and get in by invitation link; staging serves demos.
         S3 prefixes stay deletable whichever store is configured now.
       - Tests: `api/tests/test_uploads_s3.py` (9 tests over an in-process S3 test double in
         `tests/fake_s3.py`; the SigV4 signing is compared with a reference signature made with
-        botocore), `api/tests/test_settings.py` (2), `core/tests/test_remote.py` (1). The
-        two-node install story of S12-2 and uploading existing local uploads are open.
+        botocore), `api/tests/test_settings.py` (2), `core/tests/test_remote.py` (1). Uploading
+        existing local uploads is open.
+- [x] **S12-2 Two nodes: a worker on each node, and a scan names the node that ran it** —
+      `docs/specs/050-two-node-install.md` (21 Dec)
+      - `scans.worker` (migration 0022, nullable text): the process that claims a scan writes
+        `<commit>@<node>` (the pod name in Kubernetes, `socket.gethostname()`), or
+        `api@<node>` when the API runs it inline; `GET /api/scans` and `/api/scans/{id}`
+        return it (`ScanOut.worker`) and the worker's log lines carry the same identity. A
+        job that finds its scan already claimed changes neither status nor `worker`.
+      - The chart spreads worker pods over nodes when `worker.replicas` > 1 (`worker.spread`:
+        `soft` = ScheduleAnyway default, `hard` = DoNotSchedule, `""` none; an unknown value
+        fails `helm template`) and renders `worker.terminationGracePeriodSeconds` (300 s
+        default) so a stopping pod finishes its running scan instead of being killed at 30 s.
+        NOTES.txt and the chart README describe the two-node install with
+        `SAHIFA_UPLOADS_S3` (spec 049) instead of a ReadWriteMany claim.
+      - Tests: `test_a_scan_records_the_worker_and_node_that_ran_it`,
+        `test_worker_identity_names_the_commit_and_node` (api, needs the test database); the
+        four chart tests `test_chart_spreads_workers_over_nodes_when_replicas_exceed_one`,
+        `test_chart_worker_spread_hard_and_off`, `test_chart_refuses_an_unknown_worker_spread`,
+        `test_chart_worker_grace_period`.
 - [x] **S12-3 Encrypted off-site backups and the restore drill** — `docs/specs/051-encrypted-backups.md` (21 Dec)
       - `python -m sahifa.backup dump` runs `pg_dump --format=custom --no-owner` against
         `SAHIFA_DATABASE_URL`, encrypts the dump (AES-256-GCM under a key derived from

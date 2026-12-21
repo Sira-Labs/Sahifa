@@ -63,6 +63,7 @@ def to_out(scan: Scan, conn: Connection) -> ScanOut:
         assets_count=scan.assets_count,
         files=files,
         demo=conn.kind == "upload" and bool(conn.config.get("demo")),
+        worker=scan.worker,
     )
 
 

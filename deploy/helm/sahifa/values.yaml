@@ -34,6 +34,13 @@ worker:
   # Without the worker the api runs scans inline, in a thread of its own process (ADR-0009).
   enabled: true
   replicas: 1
+  # Spread the worker pods over nodes when there is more than one (spec 050): "soft" (the
+  # default: ScheduleAnyway — prefers another node, starts anyway on a single-node cluster),
+  # "hard" (DoNotSchedule — a pod waits until a node is free), or "" for no constraint.
+  spread: soft
+  # On SIGTERM the worker stops taking jobs and waits for the scan it is running; Kubernetes
+  # kills the pod after this many seconds. Keep the scan's own time inside it.
+  terminationGracePeriodSeconds: 300
   resources: {}
 
 uploads:

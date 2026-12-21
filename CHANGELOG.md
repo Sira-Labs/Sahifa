@@ -20,6 +20,18 @@ All notable changes to this project are documented here. The format follows
   gate G4. A wrong key or a changed byte fails before the database is touched; the database
   password goes to `pg_dump`/`pg_restore` in `PGPASSWORD` only. The api image now carries
   `pg_dump` and `pg_restore` 17 (PostgreSQL apt repository).
+- **Two nodes: a worker on each node, and a scan names the node that ran it** (spec 050).
+  `scans.worker` (migration 0022) records the process that claimed the scan: `<commit>@<pod>`
+  of the worker, or `api@<pod>` when the api runs it inline (the hostname is the pod name in
+  Kubernetes); `GET /api/scans` and `GET /api/scans/{id}` return it as `worker`. The Helm
+  chart spreads worker pods over nodes when `worker.replicas` > 1 (`worker.spread`: soft
+  `ScheduleAnyway` by default, hard `DoNotSchedule`, off) and renders
+  `worker.terminationGracePeriodSeconds` (300 s default) so on SIGTERM the worker finishes
+  its running scan instead of being killed at 30 s. The chart README and `NOTES.txt`
+  describe the two-node install with `SAHIFA_UPLOADS_S3` (spec 049) or a shared claim,
+  say that the default `soft` spread only prefers a different node, and the chart refuses a
+  `worker.spread` other than `soft`/`hard`/empty (also `false`, `0`, and with the worker
+  disabled).
 - **Uploads in an S3 bucket** (spec 049). With `SAHIFA_UPLOADS_S3` set to an `s3://bucket/prefix`
   location (the options and `<PREFIX>_ACCESS_KEY_ID` / `<PREFIX>_SECRET_ACCESS_KEY` variables of
   spec 032), `POST /api/scans/upload` and the demo scan stage the files locally, PUT them to the
