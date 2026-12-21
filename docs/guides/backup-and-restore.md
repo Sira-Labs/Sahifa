@@ -90,8 +90,10 @@ docker compose exec -T api python -m sahifa.backup list
         - /mnt/sahifa-backups:/backup
   ```
 
-  and set `SAHIFA_BACKUP_DIR=/backup` in `.env`. Without a mount the backups live in the
-  container layer and are lost when the container is replaced.
+  and set `SAHIFA_BACKUP_DIR=/backup` in `.env`. The api image runs as uid 10001 (`sahifa`),
+  so the host directory must be writable by that uid (`chown 10001 /mnt/sahifa-backups`).
+  Without a mount the backups live in the container layer and are lost when the container is
+  replaced.
 - The row counts of the restore drill are read with the system setting `sahifa.system = on`
   on the read-back connection (the row-level security of `connections`, `scans` and
   `findings` gives any other role 0 rows); a table an older backup lacks counts 0.

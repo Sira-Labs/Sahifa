@@ -91,10 +91,12 @@ modified time. No target: exit 2. An empty target prints `no backups` and exits 
    unknown name, exit 3 for an empty target), fetches it (S3 GET or the directory), decrypts
    it to a temporary file and runs `<SAHIFA_PG_RESTORE> --list` on it. A wrong key, a short
    or a modified file fails here, **before the database is touched** (exit 3).
-4. Runs `<SAHIFA_PG_RESTORE> --no-owner --exit-on-error` into the target (the password in
-   the child's `PGPASSWORD` only) and times the step. Both commands get the URL as a libpq
-   URI in `--dbname` with every query option kept (`sslmode`, `sslrootcert`, `host`,
-   `connect_timeout`, …); a password in the URL or a `?password=` goes to `PGPASSWORD` and
+4. Runs `<SAHIFA_PG_RESTORE> --no-owner --exit-on-error --single-transaction` into the
+   target (the password in the child's `PGPASSWORD` only) and times the step: a restore that
+   fails partway rolls back, so the target stays as it was (empty for a drill) and can be
+   retried. Both commands get the URL as a libpq URI in `--dbname` with every query option
+   kept (`sslmode`, `sslrootcert`, `host`, `connect_timeout`, …); `postgres://` is accepted
+   as the scheme as well; a password in the URL or a `?password=` goes to `PGPASSWORD` and
    is removed from the URI, never on the command line.
 5. Reads from the target `alembic_version.version_num` and the row counts of `workspaces`,
    `connections`, `scans` and `findings` **in system mode** (`sahifa.system = on` on the

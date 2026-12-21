@@ -266,7 +266,7 @@ def _libpq(database_url: str, *, what: str) -> tuple[list[str], dict[str, str]]:
         url = make_url(database_url)
     except ArgumentError as e:
         raise UsageError(f"{what}: not a database URL") from e
-    if url.get_backend_name() != "postgresql":
+    if url.get_backend_name() not in ("postgresql", "postgres"):
         raise UsageError(f"{what}: a postgresql:// database URL is needed")
     password = url.password or _query_value(url, "password")
     if "password" in url.query:
@@ -324,7 +324,14 @@ def _restore_list(settings: Settings, dump: Path) -> None:
 
 def _restore_database(settings: Settings, dump: Path, database_url: str) -> None:
     args, password_env = _libpq(database_url, what="--into")
-    command = [settings.pg_restore, "--no-owner", "--no-password", "--exit-on-error", *args]
+    command = [
+        settings.pg_restore,
+        "--no-owner",
+        "--no-password",
+        "--exit-on-error",
+        "--single-transaction",
+        *args,
+    ]
     try:
         with dump.open("rb") as handle:
             done = subprocess.run(  # noqa: S603
@@ -506,7 +513,7 @@ async def run_restore(
         dest = make_url(into.strip())
     except ArgumentError as e:
         raise UsageError("--into: not a database URL") from e
-    if dest.get_backend_name() != "postgresql":
+    if dest.get_backend_name() not in ("postgresql", "postgres"):
         raise UsageError("--into must be a postgresql:// database URL")
     try:
         own = make_url(settings.database_url)

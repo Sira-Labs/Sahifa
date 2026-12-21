@@ -283,6 +283,9 @@ def test_libpq_keeps_the_query_options_and_the_password_out_of_the_arguments() -
     assert env == {"PGPASSWORD": "p3"}
     args, env = _libpq("postgresql://u@db/sahifa", what="SAHIFA_DATABASE_URL")
     assert args == ["--dbname", "postgresql://u@db/sahifa"] and env == {}
+    # `postgres://` is the other libpq URI scheme and is accepted like `postgresql://`.
+    args, env = _libpq("postgres://u@db/sahifa", what="--into")
+    assert args == ["--dbname", "postgresql://u@db/sahifa"] and env == {}
 
 
 def test_same_database_sees_a_host_given_as_a_query_option() -> None:
@@ -376,7 +379,7 @@ def test_force_bypasses_the_safety_refusals(tmp_path: Path, monkeypatch: pytest.
     (folder / "sahifa-2026-01-09T000000Z.dump.enc").write_bytes(b"x")
     monkeypatch.setattr(backup, "_tables_in_target", lambda dsn: 3)
     with pytest.raises(UsageError, match="not empty"):
-        asyncio.run(run_restore(empty, "postgresql://reader@scratch:5432/drill"))
+        asyncio.run(run_restore(empty, "postgres://reader@scratch:5432/drill"))
 
 
 # -- dump and restore over the S3 test double -------------------------------------------------
