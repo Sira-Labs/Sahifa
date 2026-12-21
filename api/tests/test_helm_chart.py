@@ -296,3 +296,48 @@ def test_chart_digest_wins_over_tag() -> None:
     assert api["image"] == "ghcr.io/sira-labs/sahifa-api@sha256:" + "d" * 64
     web = by_name(rendered, "-web")["spec"]["template"]["spec"]["containers"][0]
     assert web["image"] == "ghcr.io/sira-labs/sahifa-web:0.1.0"
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_spreads_workers_over_nodes_when_replicas_exceed_one() -> None:
+    spec = by_name(docs(render("worker.replicas=2")), "-worker")["spec"]["template"]["spec"]
+    assert spec["topologySpreadConstraints"] == [
+        {
+            "maxSkew": 1,
+            "topologyKey": "kubernetes.io/hostname",
+            "whenUnsatisfiable": "ScheduleAnyway",
+            "labelSelector": {
+                "matchLabels": {
+                    "app.kubernetes.io/name": "sahifa",
+                    "app.kubernetes.io/instance": "t",
+                    "app.kubernetes.io/component": "worker",
+                }
+            },
+        }
+    ]
+    single = by_name(docs(render()), "-worker")["spec"]["template"]["spec"]
+    assert "topologySpreadConstraints" not in single
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_worker_spread_hard_and_off() -> None:
+    hard = by_name(docs(render("worker.replicas=2", "worker.spread=hard")), "-worker")
+    assert hard["spec"]["template"]["spec"]["topologySpreadConstraints"][0]["whenUnsatisfiable"] == (
+        "DoNotSchedule"
+    )
+    off = by_name(docs(render("worker.replicas=2", "worker.spread=")), "-worker")
+    assert "topologySpreadConstraints" not in off["spec"]["template"]["spec"]
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_refuses_an_unknown_worker_spread() -> None:
+    stderr = render("worker.replicas=2", "worker.spread=somewhere", expect_ok=False)
+    assert "worker.spread" in stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_worker_grace_period() -> None:
+    spec = by_name(docs(render()), "-worker")["spec"]["template"]["spec"]
+    assert spec["terminationGracePeriodSeconds"] == 300
+    longer = by_name(docs(render("worker.terminationGracePeriodSeconds=900")), "-worker")
+    assert longer["spec"]["template"]["spec"]["terminationGracePeriodSeconds"] == 900

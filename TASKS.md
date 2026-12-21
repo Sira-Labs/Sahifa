@@ -1207,8 +1207,26 @@ databases and files, and get in by invitation link; staging serves demos.
       - Tests: `api/tests/test_helm_chart.py` (11 tests; the helm lint/render ones skip when
         `helm` is not on the runner, the three file tests always run) and three cases in
         `api/tests/test_settings.py`. `deploy/README.md` links the chart; the chart README
-        documents the Secret and install. Not installed on a cluster; uploads on S3 and the
-        two-node story follow in the next spec of S12-2.
+        documents the Secret and install. Not installed on a cluster; uploads on S3
+        (spec 049) and the two-node story (spec 050) are the next parts of S12-2.
+- [x] **S12-2 Two nodes: a worker on each node, and a scan names the node that ran it** —
+      `docs/specs/050-two-node-install.md` (21 Dec)
+      - `scans.worker` (migration 0022, nullable text): the process that claims a scan writes
+        `<commit>@<node>` (the pod name in Kubernetes, `socket.gethostname()`), or
+        `api@<node>` when the API runs it inline; `GET /api/scans` and `/api/scans/{id}`
+        return it (`ScanOut.worker`) and the worker's log lines carry the same identity. A
+        job that finds its scan already claimed changes neither status nor `worker`.
+      - The chart spreads worker pods over nodes when `worker.replicas` > 1 (`worker.spread`:
+        `soft` = ScheduleAnyway default, `hard` = DoNotSchedule, `""` none; an unknown value
+        fails `helm template`) and renders `worker.terminationGracePeriodSeconds` (300 s
+        default) so a stopping pod finishes its running scan instead of being killed at 30 s.
+        NOTES.txt and the chart README describe the two-node install with
+        `SAHIFA_UPLOADS_S3` (spec 049) instead of a ReadWriteMany claim.
+      - Tests: `test_a_scan_records_the_worker_and_node_that_ran_it`,
+        `test_worker_identity_names_the_commit_and_node` (api, needs the test database); the
+        four chart tests `test_chart_spreads_workers_over_nodes_when_replicas_exceed_one`,
+        `test_chart_worker_spread_hard_and_off`, `test_chart_refuses_an_unknown_worker_spread`,
+        `test_chart_worker_grace_period`.
 - [ ] **S12-1b Scheduled email or PDF reports** (the rest of S12-1): a report delivered on a
       schedule needs SMTP configured on the install (`SAHIFA_SMTP_*`) or a PDF renderer; not
       started. Owner: an SMTP account (or transactional mail service) for Sahifa's outgoing

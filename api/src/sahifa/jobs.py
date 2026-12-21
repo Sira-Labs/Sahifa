@@ -41,7 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from .db.models import Connection, Scan, ScanSchedule
 from .logging import get_logger
 from .services.alerts import deliver_pending
-from .services.scans import ScanRunner, execute_scan
+from .services.scans import ScanRunner, execute_scan, worker_identity
 from .services.schedules import next_run
 from .services.uploads import clean_uploads as clean_upload_folders
 from .settings import Settings
@@ -336,12 +336,13 @@ async def run_scan(context: JobContext, scan_id: str) -> None:
     """Run one scan exactly as the inline runner does (`execute_scan`)."""
     rt = _runtime(context)
     sid = uuid.UUID(scan_id)
+    identity = worker_identity(rt.settings.commit)
     try:
-        await execute_scan(rt.sessions, rt.settings, sid, worker=rt.settings.commit)
+        await execute_scan(rt.sessions, rt.settings, sid, worker=identity)
     except asyncio.CancelledError:
         # Aborted, or the worker stopped before the scan finished.
         await interrupt_scans(rt.sessions, [sid])
-        log.warning("scan.failed", scan_id=scan_id, error=INTERRUPTED, worker=rt.settings.commit)
+        log.warning("scan.failed", scan_id=scan_id, error=INTERRUPTED, worker=identity)
         raise
 
 

@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Two nodes: a worker on each node, and a scan names the node that ran it** (spec 050).
+  `scans.worker` (migration 0022) records the process that claimed the scan: `<commit>@<pod>`
+  of the worker, or `api@<pod>` when the api runs it inline (the hostname is the pod name in
+  Kubernetes); `GET /api/scans` and `GET /api/scans/{id}` return it as `worker`. The Helm
+  chart spreads worker pods over nodes when `worker.replicas` > 1 (`worker.spread`: soft
+  `ScheduleAnyway` by default, hard `DoNotSchedule`, off) and renders
+  `worker.terminationGracePeriodSeconds` (300 s default) so on SIGTERM the worker finishes
+  its running scan instead of being killed at 30 s. The chart README and `NOTES.txt`
+  describe the two-node install with `SAHIFA_UPLOADS_S3` (spec 049) or a shared claim.
 - **A Helm chart draft for Kubernetes** (spec 048). `deploy/helm/sahifa` renders the api, the
   worker (off with `worker.enabled=false`, the api then scans inline), the Caddy web edge,
   optionally PostgreSQL 17 (the image of `deploy/compose.yaml`) and an Ingress, from the same

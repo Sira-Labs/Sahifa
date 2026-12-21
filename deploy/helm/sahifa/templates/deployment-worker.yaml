@@ -1,4 +1,8 @@
 {{- if .Values.worker.enabled }}
+{{- $spread := .Values.worker.spread | default "" }}
+{{- if and $spread (not (has $spread (list "soft" "hard"))) }}
+{{- fail "worker.spread must be soft, hard or empty (spec 050): soft spreads worker pods over nodes when possible, hard requires a free node, empty renders no constraint" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -19,6 +23,18 @@ spec:
     spec:
       securityContext:
         fsGroup: 10001
+      terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
+      {{- if gt (int .Values.worker.replicas) 1 }}
+      {{- with $spread }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: {{ ternary "DoNotSchedule" "ScheduleAnyway" (eq . "hard") }}
+          labelSelector:
+            matchLabels:
+              {{- include "sahifa.selectorLabels" (dict "root" $ "component" "worker") | nindent 14 }}
+      {{- end }}
+      {{- end }}
       containers:
         - name: worker
           image: {{ include "sahifa.apiImage" . }}

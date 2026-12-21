@@ -132,6 +132,8 @@ class Scan(Base):
     job_id: Mapped[int | None] = mapped_column(BigInteger)
     # Who started it: a person (`manual`) or the connection's schedule (spec 010).
     trigger: Mapped[str] = mapped_column(String(20), server_default="manual")
+    # The process that ran it: `<commit>@<node>` of the worker, `api@<node>` inline (spec 050).
+    worker: Mapped[str | None] = mapped_column(Text)
 
 
 class ScanSchedule(Base):

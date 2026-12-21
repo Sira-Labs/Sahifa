@@ -1,6 +1,6 @@
 # Sahifa Helm chart (draft)
 
-A draft chart for Kubernetes (spec 048, story S12-2, first part): the same images as
+A draft chart for Kubernetes (spec 048 and spec 050, story S12-2): the same images as
 `deploy/compose.yaml` — the api, one or more workers and the Caddy web edge, optionally
 PostgreSQL and an Ingress. It has been linted and rendered by the tests and **not** been
 installed on a cluster.
@@ -34,4 +34,30 @@ NetworkPolicy, PodDisruptionBudget or HPA, and no `helm test`.
 
 Without `uploads.existingClaim` the uploads folder is an `emptyDir` private to each pod, so
 an upload written by the api is invisible to a worker on another pod (or node): name a
-ReadWriteMany claim, or set `worker.enabled=false` and let the api scan inline.
+ReadWriteMany claim, set `SAHIFA_UPLOADS_S3` in the Secret (spec 049), or set
+`worker.enabled=false` and let the api scan inline.
+
+## Two nodes
+
+`worker.replicas: 2` runs a worker pod on each of two nodes; they share the one scan queue in
+PostgreSQL (Procrastinate), so each scan is claimed by one of them and the maintenance jobs
+(reaper, clean-up, due schedules, alerts) keep their queueing locks and still run once per
+tick. The chart spreads the worker pods over nodes and lets a stopping pod finish its scan:
+
+```sh
+helm install sahifa deploy/helm/sahifa --namespace sahifa --create-namespace \
+  --set existingSecret=sahifa-env \
+  --set api.tag=<release> --set web.tag=<release> \
+  --set worker.replicas=2
+```
+
+- `worker.spread` (default `soft`): with more than one replica the worker pods get a
+  `topologySpreadConstraints` by `kubernetes.io/hostname` (`ScheduleAnyway`; `hard` renders
+  `DoNotSchedule`, `""` renders none). With one replica no constraint is rendered.
+- `worker.terminationGracePeriodSeconds` (default `300`): on SIGTERM the worker stops taking
+  jobs and waits for its running scan; keep the scan's own time inside this window.
+- Uploads: set `SAHIFA_UPLOADS_S3` in the Secret (spec 049) so a file uploaded on the api's
+  node is read by the worker on the other, or name a `ReadWriteMany` claim in
+  `uploads.existingClaim`. The `emptyDir` of the default install is private to each pod.
+- Which node ran a scan: the scan's `worker` field, `<commit>@<pod>` (`GET /api/scans/{id}`);
+  inline scans show `api@<pod>`. `/healthz` lists the workers' connections by commit.
