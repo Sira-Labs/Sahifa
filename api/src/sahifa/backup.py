@@ -189,8 +189,12 @@ class DirTarget:
     async def put(self, path: Path, name: str, digest: str) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
         part = self.folder / f"{name}.part"
-        shutil.copyfile(path, part)
-        os.replace(part, self.folder / name)
+        try:
+            shutil.copyfile(path, part)
+            os.replace(part, self.folder / name)
+        except OSError:
+            part.unlink(missing_ok=True)
+            raise
 
     async def get(self, name: str, dest: Path) -> None:
         source = self.folder / name
@@ -322,14 +326,19 @@ def _restore_list(settings: Settings, dump: Path) -> None:
         raise BackupError(f"the backup is not a readable archive: {_tail(done.stderr)}")
 
 
-def _restore_database(settings: Settings, dump: Path, database_url: str) -> None:
+def _restore_database(settings: Settings, dump: Path, database_url: str, *, force: bool = False) -> None:
     args, password_env = _libpq(database_url, what="--into")
+    # With `--force` the target may hold tables: `--clean --if-exists` drops the objects the
+    # archive holds before recreating them, all in the one transaction, so a failed restore
+    # still rolls back. Objects the archive does not hold stay.
+    clean = ["--clean", "--if-exists"] if force else []
     command = [
         settings.pg_restore,
         "--no-owner",
         "--no-password",
         "--exit-on-error",
         "--single-transaction",
+        *clean,
         *args,
     ]
     try:
@@ -558,7 +567,7 @@ async def run_restore(
         plain = decrypt_file(encrypted, dump, passphrase)
         _restore_list(settings, dump)
         started = time.monotonic()
-        _restore_database(settings, dump, into.strip())
+        _restore_database(settings, dump, into.strip(), force=force)
         seconds = time.monotonic() - started
     try:
         schema, counts = _read_back(dsn)
@@ -614,7 +623,9 @@ def main(argv: list[str] | None = None) -> int:
     restore.add_argument("--into", required=True, help="database URL to restore into")
     restore.add_argument("--name", default=None, help="the backup to restore (default: the newest)")
     restore.add_argument(
-        "--force", action="store_true", help="allow the application's database or a non-empty target"
+        "--force",
+        action="store_true",
+        help="allow the application's database or a non-empty target; replaces the archive's objects",
     )
     args = parser.parse_args(argv)
     try:

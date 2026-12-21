@@ -18,8 +18,11 @@ All notable changes to this project are documented here. The format follows
   empty database — never the application's own without `--force` — and prints the restore
   seconds, the schema revision next to the image's head and the row counts: the timed drill of
   gate G4. A wrong key or a changed byte fails before the database is touched; the database
-  password goes to `pg_dump`/`pg_restore` in `PGPASSWORD` only. The api image now carries
-  `pg_dump` and `pg_restore` 17 (PostgreSQL apt repository).
+  password goes to `pg_dump`/`pg_restore` in `PGPASSWORD` only. `--force` restores over the
+  application's database or a non-empty target (`pg_restore --clean --if-exists`, one
+  transaction: the objects the backup holds are replaced, others stay) — the guide's
+  *Restoring an encrypted backup* is the real recovery from a `.dump.enc`. The api image now
+  carries `pg_dump` and `pg_restore` 17 (PostgreSQL apt repository).
 - **Two nodes: a worker on each node, and a scan names the node that ran it** (spec 050).
   `scans.worker` (migration 0022) records the process that claimed the scan: `<commit>@<pod>`
   of the worker, or `api@<pod>` when the api runs it inline (the hostname is the pod name in

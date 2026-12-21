@@ -92,7 +92,9 @@ modified time. No target: exit 2. An empty target prints `no backups` and exits 
    it to a temporary file and runs `<SAHIFA_PG_RESTORE> --list` on it. A wrong key, a short
    or a modified file fails here, **before the database is touched** (exit 3).
 4. Runs `<SAHIFA_PG_RESTORE> --no-owner --exit-on-error --single-transaction` into the
-   target (the password in the child's `PGPASSWORD` only) and times the step: a restore that
+   target (the password in the child's `PGPASSWORD` only) and times the step: with `--force`
+   `--clean --if-exists` is added, so the objects the archive holds are dropped and recreated
+   in the same transaction (objects it does not hold stay); a restore that
    fails partway rolls back, so the target stays as it was (empty for a drill) and can be
    retried. Both commands get the URL as a libpq URI in `--dbname` with every query option
    kept (`sslmode`, `sslrootcert`, `host`, `connect_timeout`, …); `postgres://` is accepted
@@ -141,7 +143,8 @@ set for the api.
    placeholder `SAHIFA_BACKUP_KEY` while a target is set, are listed by `prod_problems`.
 4. `dump` with `SAHIFA_BACKUP_DIR`: one `sahifa-<stamp>.dump.enc` file appears, no `.part`
    remains, the file starts with the magic, holds no plain SQL, and decrypts with the
-   passphrase to exactly the dump `pg_dump` wrote.
+   passphrase to exactly the dump `pg_dump` wrote. A store that fails partway removes its
+   `.part` file and leaves nothing in the directory.
 5. `dump` with `SAHIFA_BACKUP_S3`: one object `sahifa-<stamp>.dump.enc` under the prefix is
    PUT with a SigV4 `Authorization`, the SHA-256 as `x-amz-content-sha256` and a
    `Content-Length`; its bytes equal the local file's bytes.
@@ -154,7 +157,8 @@ set for the api.
    database, prints the schema revision and counts that match the dumped database's rows,
    and the seconds; exit 0. `--name` selects another backup; an unknown name exits 2.
 9. `restore --into` the application's own database, or into a non-empty database, exits 2
-   without touching it; `--force` overrides both.
+   without touching it; `--force` overrides both and restores over the existing objects
+   (`--clean --if-exists`), which the guide's *Restoring an encrypted backup* uses.
 10. A wrong `SAHIFA_BACKUP_KEY`, a truncated file or one changed byte exits 3 before the
     target database is changed (it stays empty).
 11. `list` prints the backups in the target newest first; an empty target says `no backups`.
@@ -197,7 +201,9 @@ that writes a fixed payload), `test_dump_prunes_the_oldest_backups`,
 `test_main_exit_codes`, `test_libpq_keeps_the_query_options_and_the_password_out_of_the_arguments`,
 `test_same_database_sees_a_host_given_as_a_query_option`,
 `test_read_back_sets_system_mode_and_counts_a_missing_table_as_zero`,
-`test_force_bypasses_the_safety_refusals`, `test_dump_to_s3_puts_a_signed_object` (the
+`test_force_bypasses_the_safety_refusals`, `test_a_forced_restore_replaces_the_archive_s_objects`
+(a logging `pg_restore` shim: `--clean --if-exists` only with `--force`),
+`test_a_failed_put_leaves_no_part_file`, `test_dump_to_s3_puts_a_signed_object` (the
 in-process S3 test double of spec 049), `test_dump_to_s3_prunes_and_fails_cleanly`,
 `test_s3_target_lists_reads_and_deletes`,
 `test_restore_refuses_the_application_database_without_force`,

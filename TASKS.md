@@ -1379,7 +1379,11 @@ databases and files, and get in by invitation link; staging serves demos.
         on `connections`, `scans` and `findings` gives any other role 0 rows) and a table an
         older backup lacks counts 0. `api/Dockerfile` installs `postgresql-client-17` from the
         PostgreSQL apt repository, so the api image carries `pg_dump`/`pg_restore` of the
-        database's major version.
+        database's major version. CodeRabbit on #113: `--force` restores over the existing
+        objects (`pg_restore --clean --if-exists` in the one transaction), which the guide's
+        new *Restoring an encrypted backup* uses for a real recovery; a put that fails partway
+        removes its `.part` file (`test_a_failed_put_leaves_no_part_file`); the both-targets
+        settings test sets the S3 credentials so the model validator is the one that fails.
       - Tests: `api/tests/test_backup.py` (the crypto roundtrip, wrong key, changed byte, moved
         chunk, names, pruning, the S3 double, `_libpq`, `_same_database`, `_read_back` in
         system mode and the refusals with `--force`; the drill dumps the test database to a

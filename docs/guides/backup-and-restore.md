@@ -119,10 +119,12 @@ docker compose exec -T db dropdb -U sahifa sahifa_drill
   the row counts of workspaces, connections, scans and findings. A schema other than the head
   is a warning: restore with an image at least as new as the dump (see *Restore*).
 - It refuses `--into` the application's own database (by host, port, database and user) and a
-  database that already holds tables, unless `--force` is given. A wrong passphrase, a short
-  file or a changed byte stops it before the database is touched.
-- Restoring for real is the *Restore* section below; the drill only adds the timing and the
-  checks.
+  database that already holds tables, unless `--force` is given. With `--force` the restore
+  runs `pg_restore --clean --if-exists` in the same single transaction: the objects the backup
+  holds are replaced, others stay. A wrong passphrase, a short file or a changed byte stops it
+  before the database is touched.
+- Restoring for real is the *Restore* section below (for an encrypted backup, *Restoring an
+  encrypted backup*); the drill only adds the timing and the checks.
 
 ## Restore
 
@@ -157,6 +159,27 @@ docker compose exec -T db pg_restore --list < "$dump" > /dev/null &&
   again needs a new upload.
 - Scans that were running when the dump was taken come back as queued or running and are
   marked failed within minutes; start them again.
+
+### Restoring an encrypted backup
+
+A backup from `python -m sahifa.backup dump` is a `sahifa-*.dump.enc` file; `pg_restore`
+cannot read it. The `restore` command decrypts it and loads it straight into the application's
+database. `--force` passes the two safety refusals and replaces the objects the backup holds:
+
+```bash
+docker compose stop api worker
+docker compose run --rm --no-deps api python -m sahifa.backup restore \
+  --into 'postgresql://sahifa:***@db:5432/sahifa' --force
+docker compose up -d
+```
+
+- Stop `api` and `worker` first: nothing may hold a connection to the database while its
+  tables are replaced. The command prints the same restore report as the drill.
+- With `--force`, `pg_restore` runs with `--clean --if-exists` inside the one transaction: the
+  tables and other objects the backup contains are dropped and recreated, and tables created
+  after the backup stay. A failure rolls the whole restore back; the database is as it was.
+- `SAHIFA_BACKUP_KEY` must hold the passphrase the backup was written with, and the image
+  must be as new as the backup (the rules above).
 
 ## Going back after an update
 

@@ -267,8 +267,11 @@ def test_backup_settings_default_to_off() -> None:
     assert settings.backup_s3 == "" and settings.backup_dir == ""
 
 
-def test_backup_takes_one_target_only() -> None:
-    with pytest.raises(ValidationError):
+def test_backup_takes_one_target_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The credentials let the s3 field validator pass, so only the model validator can fail.
+    monkeypatch.setenv("BACKUPS_ACCESS_KEY_ID", "k7x2q")
+    monkeypatch.setenv("BACKUPS_SECRET_ACCESS_KEY", "v9m4p")
+    with pytest.raises(ValidationError, match="set one backup target, not both"):
         Settings(database_url=STRONG, backup_dir="/backup", backup_s3="s3://lake/backups?credentials=BACKUPS")
     assert Settings(database_url=STRONG, backup_dir=" /backup ").backup_dir == "/backup"
 

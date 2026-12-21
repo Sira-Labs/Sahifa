@@ -222,6 +222,52 @@ def test_dump_prunes_the_oldest_backups(tmp_path: Path) -> None:
     ]
 
 
+def test_a_failed_put_leaves_no_part_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sahifa.backup import DirTarget
+
+    folder = tmp_path / "backups"
+    source = tmp_path / "payload.enc"
+    source.write_bytes(b"the whole payload")
+
+    def fail_partway(src: str, dst: str) -> None:
+        assert src
+        Path(dst).write_bytes(b"half")
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(shutil, "copyfile", fail_partway)
+    with pytest.raises(OSError, match="No space"):
+        asyncio.run(DirTarget(folder).put(source, "sahifa-2026-01-09T000000Z.dump.enc", "0" * 64))
+    assert list(folder.iterdir()) == []
+
+
+def test_a_forced_restore_replaces_the_archive_s_objects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sahifa import backup
+
+    log = tmp_path / "pg_restore.args"
+    shim = _shim(
+        tmp_path,
+        "pg_restore",
+        'if [ "$1" = "--list" ]; then echo "1; 0 1 TABLE public scans sahifa"; exit 0; fi\n'
+        f'printf "%s\\n" "$@" > "{log}"\ncat > /dev/null\n',
+    )
+    folder = tmp_path / "backups"
+    asyncio.run(run_dump(_settings(backup_dir=str(folder), pg_dump=str(_pg_dump_shim(tmp_path)))))
+    settings = _settings(backup_dir=str(folder), pg_restore=str(shim))
+    monkeypatch.setattr(backup, "_read_back", lambda dsn: (head_revision(), {"scans": 1}))
+    monkeypatch.setattr(backup, "_tables_in_target", lambda dsn: 0)
+    asyncio.run(run_restore(settings, "postgresql://reader@scratch:5432/drill"))
+    plain_args = log.read_text().split()
+    assert "--single-transaction" in plain_args
+    assert "--clean" not in plain_args and "--if-exists" not in plain_args
+    monkeypatch.setattr(backup, "_tables_in_target", lambda dsn: 3)
+    asyncio.run(run_restore(settings, "postgresql://reader@scratch:5432/drill", force=True))
+    forced_args = log.read_text().split()
+    assert "--clean" in forced_args and "--if-exists" in forced_args
+    assert "--single-transaction" in forced_args and "--exit-on-error" in forced_args
+
+
 def test_dump_fails_cleanly_when_pg_dump_fails(tmp_path: Path) -> None:
     shim = _shim(tmp_path, "pg_dump", "echo 'pg_dump: error: connection to server failed' >&2\nexit 1\n")
     folder = tmp_path / "backups"
