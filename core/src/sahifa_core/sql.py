@@ -22,6 +22,18 @@ from .models import AssetRef
 # bracket expression, which RE2 (DuckDB) and Postgres ARE both accept.
 NON_PRINTING_CLASS = "[" + "\x01-\x08" + "\x0b\x0c" + "\x0e-\x1f" + "\x7f" + "\u00a0\u200b\ufeff" + "]"
 
+# Characters Python's `str.split` treats as whitespace (`entity.normalise`), written as the
+# characters themselves in a bracket expression, which RE2 (DuckDB) and Postgres ARE both
+# accept: RE2's `\s` is ASCII-only and would keep a no-break space in the record key.
+WHITESPACE_CLASS = (
+    "["
+    + "\x09-\x0d"
+    + "\x1c-\x1f"
+    + "\x20"
+    + "\x85\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000"
+    + "]"
+)
+
 NUMERIC_LIKE = r"\s*[-+]?([0-9]+([.,][0-9]+)?|[.,][0-9]+)([eE][-+]?[0-9]+)?\s*"
 DATE_LIKE = (
     r"\s*([0-9]{4}-[0-9]{2}-[0-9]{2}([ T][0-9]{2}:[0-9]{2}(:[0-9]{2}([.][0-9]+)?)?"

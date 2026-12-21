@@ -42,14 +42,14 @@ timestamp type), **measure** (other numbers), **description** (text with mean le
 | 24 | `sah.schema_drift` | consistency | asset | baseline | high | profile | R2 ✅ |
 | 25 | `sah.unique` | uniqueness | column | rule | critical | sql | R1 |
 | 26 | `sah.duplicate_rows` | uniqueness | asset | rule | high | sql | R1 |
-| 27 | `sah.near_duplicates` | uniqueness | column | rule | medium | python | R2 (normalised), R3 (Splink) |
+| 27 | `sah.near_duplicates` | uniqueness | asset | rule | medium | records | R3 ✅ |
 | 28 | `sah.freshness` | currentness | asset | baseline | high | sql | R1 |
 | 29 | `sah.volume_trend` | currentness | asset | baseline | high | profile and a query | R2 ✅ |
 | 30 | `sah.custom_sql` | any | asset | manual | as set | sql | R2 ✅ |
 
 R1 ships 20 checks (1–10, 12–15, 18–20, 25, 26, 28). Of R2, checks 16 (spec 026), 17 (spec 027),
-24 (spec 028), 29 (spec 029) and 30 (spec 034) exist; checks 11, 21, 23 and 27 are open. Of R3,
-check 22 exists (spec 041).
+24 (spec 028), 29 (spec 029) and 30 (spec 034) exist; checks 11, 21 and 23 are open. Of R3,
+check 22 exists (spec 041) and check 27 as R3's record linkage (spec 042).
 The rule packs of R2 (`sap.`, spec 036; `eu.`, spec 037) are listed below the thirty.
 
 ## Completeness
@@ -278,10 +278,48 @@ subdivisions, NUTS regions, ICD-10).
   left out of the comparison.
 - **Fails:** rows beyond the first occurrence of an identical row.
 
-### 27. `sah.near_duplicates` (R2, R3)
+### 27. `sah.near_duplicates` — Probable duplicate records (rule, R3, spec 042)
 
-R2: duplicates after normalising case, whitespace and punctuation in name-like columns. R3:
-probabilistic entity resolution with Splink (Fellegi–Sunter, unsupervised) on DuckDB.
+- **Applies to:** every table whose profile has at least two suitable text columns: the
+  `MAX_COLUMNS` (5) text columns with the most distinct values, at least two each
+  (`entity.matching_columns`).
+- **Linkage:** up to `MATCH_ROWS` (2,000) rows are linked with Splink's Fellegi–Sunter model
+  on DuckDB. When the sample is larger, the read is a consistent sample by the content of
+  the compared columns: every row whose normalised record (lower case, runs of Python's
+  whitespace — `\s` in RE2 is ASCII-only, the no-break space counts too — as one space, the
+  values joined with `chr(31)`) hashes — `md5` of the record, its first 15 hex digits — to
+  one bucket of `step = ceil(sample rows / (0.9 × 2,000))`. Identical records share a hash
+  and are read together, so a copy written right after its original is never skipped (a
+  stride over row numbers missed every adjacent pair), and the `LIMIT` never splits a group:
+  when the row one past the limit carries the same record, that record's rows before the
+  limit are dropped from the read; **above `MATCH_ROWS`
+  the model is not fitted**: the check compares the rows identical after normalisation
+  (`entity.exact_duplicates`), for which both rows of a pair are in the sample or neither.
+  A pair that differs in a compared value (a typo) is not claimed above the limit — the
+  summary says so, and a table with only such pairs gets no check. Row ids come from
+  `row_number() OVER (ORDER BY <hash>, <columns>)`, so they follow the records' values
+  rather than the engine's scan order (rows identical in the compared columns tie). Every
+  compared column is a Jaro-Winkler comparison (exact, ≥ 0.9, ≥ 0.7, else) on its value
+  lower-cased with runs of whitespace as one space; the candidate pairs come from blocking
+  rules on the first `BLOCK_CHARS` (3) characters of a column's value (a column whose
+  largest block would have more than `MAX_BLOCK` (250) rows is no blocking key). The model
+  is fitted unsupervised on those rows: u by random sampling with a fixed seed, m by
+  expectation-maximisation on a blocking key, tried from the most distinct prefixes (the
+  finest blocks) in turn — when every pass fails, the default m values are kept with the
+  estimated u — so the same sample gives the same links.
+- **Proposed:** the check exists when the comparison finds at least one pair (match
+  probability of at least `THRESHOLD` (0.9) from the model, or a group identical after
+  normalisation above `MATCH_ROWS`). **Columns:** the compared columns.
+- **Fails:** every row of a linked cluster but its first (the rows one entity is written as).
+  An example names two such rows (each its compared values, cut at 40 characters) and the
+  match weight of the link that joined them — or `(identical after normalisation)` above
+  `MATCH_ROWS`; it is masked when a compared column is a personal type, as every example of
+  such a check.
+- **Summary:** "10 of the 1,010 rows compared in customers are probable duplicates of another row (0.99 %)." Above `MATCH_ROWS`: "… are identical duplicates of another row after normalisation (…); above 2,000 rows the check compares records identical after normalisation, not probable duplicates." The 95 % interval uses the table's row count as the population, also when the read is a content sample above `MATCH_ROWS`; when the scan sampled the table, the count is scaled by `population/sample_rows` (both rows of a pair must survive that sample). A `records` finding carries its read query in `sql`, through the relation's prefix (the sample CTE on Postgres).
+- **Not in the accuracy benchmark:** mined from the rows as records (`generated = False`),
+  like `sah.custom_sql`; `test_entity_resolution.py` holds the planted-duplicate tests.
+  The shop's faulty twin writes `max(2, customers // 100)` customers twice (doubled spaces
+  in the name, the e-mail in capitals, the same phone, IBAN, city and country).
 
 ## Currentness
 

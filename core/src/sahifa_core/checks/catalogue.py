@@ -1,20 +1,29 @@
 """The checks of docs/checks/catalogue.md that exist: the 20 of R1, checks 16, 17, 24, 29 and
-30 of R2, and check 22 of R3 (spec 041)."""
+30 of R2, and checks 22 and 27 of R3 (specs 041 and 042)."""
 
 from __future__ import annotations
 
+import logging
 import math
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from typing import Any, ClassVar
 
-from .. import anomaly, custom_sql, drift, europe, functional, semantics
+from .. import anomaly, custom_sql, drift, entity, europe, functional, semantics
 from ..models import CheckSpec, ColumnProfile, Dimension, LogicalType, Role, Severity
 from ..profile import pattern_regex
-from ..sql import DATE_LIKE, LEADING_ZERO_NUMBER, NON_PRINTING_CLASS, NUMERIC_LIKE
+from ..sql import (
+    DATE_LIKE,
+    LEADING_ZERO_NUMBER,
+    NON_PRINTING_CLASS,
+    NUMERIC_LIKE,
+    WHITESPACE_CLASS,
+)
 from .base import Check, Context, pct, where
 from .eu_pack import EU_CHECKS
 from .sap_pack import SAP_CHECKS
 
+log = logging.getLogger(__name__)
 KEYISH = (Role.KEY, Role.FOREIGN_KEY)
 FUTURE_OK = (
     "due",
@@ -649,6 +658,177 @@ class DuplicateRows(Check):
 
     def summary(self, spec: CheckSpec, n: int, k: int) -> str:
         return f"{k:,} rows in {spec.asset.label} are exact copies of another row ({pct(k, n)})."
+
+
+def _record_key(row: Sequence[Any], columns: int) -> tuple[str | None, ...]:
+    """A row's normalised record as `entity.normalise` has it: the compared values, the
+    uid the read numbered the row with left out."""
+    return tuple(entity.normalise(row[i + 1]) for i in range(columns))
+
+
+class NearDuplicates(Check):
+    """Check 27 (spec 042): probable duplicate records, linked by Splink on the table's own
+    rows.
+
+    Not proposed column by column and left out of the accuracy benchmark (`generated=False`,
+    like `sah.custom_sql`): the link is mined from the rows as records, not judged on one
+    column, and the benchmark's shop has no single fault of this type to plant —
+    `test_entity_resolution.py` holds the planted-duplicates tests."""
+
+    type = "sah.near_duplicates"
+    title = "Probable duplicate records"
+    dimension = Dimension.UNIQUENESS
+    level = "asset"
+    kind = "rule"
+    severity = Severity.MEDIUM
+    evaluation = "records"
+    release = "R3"
+    row_level = True
+    generated = False
+    next_step = "Open the linked records: merge them, or find the import that wrote a record twice."
+
+    #: Rows a content sample aims at, as a share of `MATCH_ROWS`: the last tenth is left to
+    #: the sampling noise of the hash buckets, so the `LIMIT` does not cut clusters.
+    SAMPLE_SHARE = 0.9
+
+    def generate(self, ctx: Context) -> list[CheckSpec]:
+        columns = entity.matching_columns(ctx.asset.columns)
+        if len(columns) < 2:
+            return []
+        names = tuple(c.name for c in columns)
+        try:
+            found = self._resolution(names, ctx)
+        except Exception:  # the model has no answer for this sample: no check this scan
+            log.warning("near_duplicates.failed %s", ctx.asset.ref.label, exc_info=True)
+            return []
+        if not found.links:
+            return []
+        return [self.spec(ctx, columns=list(names))]
+
+    def evaluate_records(self, spec: CheckSpec, ctx: Context) -> tuple[int, int, list[tuple[str, int]]]:
+        found = self._resolution(tuple(spec.columns), ctx)
+        return found.rows, self._scaled(found.duplicates, found.rows, ctx), found.examples()
+
+    def records_sql(self, spec: CheckSpec, ctx: Context) -> str | None:
+        # Through the relation's prefix: on Postgres the read is wrapped in the sample CTE the
+        # finding's `sql` must carry to run as shown (DeepSeek review of #103). The query is
+        # `_rows`' own read (`MATCH_ROWS + 1` rows, the extra one shows a cut group), not the
+        # shorter `LIMIT` the finding would otherwise carry (CodeRabbit review of #103).
+        limit = entity.MATCH_ROWS + 1
+        return ctx.rel.query(self._read_sql(ctx, tuple(sorted(spec.columns)), limit=limit))
+
+    @staticmethod
+    def _exact(ctx: Context) -> bool:
+        """Above `MATCH_ROWS` the read is a sample by record content and the model is not fitted:
+        the check compares the records identical after normalisation (spec 042)."""
+        return max(ctx.asset.sample_rows, 1) > entity.MATCH_ROWS
+
+    @staticmethod
+    def _scaled(k: int, n: int, ctx: Context) -> int:
+        """Duplicate rows among the rows read, scaled to the table the scan sampled: both rows
+        of a pair must survive the connector's own sample, probability
+        (sample_rows/population)², so the read shows a share smaller by sample_rows/population;
+        scaling `k` by population/sample_rows restores the estimate and the interval. The
+        content sample of the read keeps both rows of a record together and adds no bias."""
+        if not ctx.asset.sampled or ctx.asset.sample_rows <= 0:
+            return k
+        if ctx.asset.population <= ctx.asset.sample_rows:
+            return k
+        return min(n, round(k * ctx.asset.population / ctx.asset.sample_rows))
+
+    @staticmethod
+    def _resolution(columns: tuple[str, ...], ctx: Context) -> entity.Resolution:
+        """The comparison of the rows read for these columns, once per scan and asset: what the
+        generation found is what the evaluation counts (the same sample, the same comparison).
+        The columns are taken in name order, so a contract that lists the same columns in
+        another order shares the read and the comparison (spec 042)."""
+        key = tuple(sorted(columns))
+        cache: dict[tuple[str, ...], entity.Resolution] = ctx.extra.setdefault("near_duplicates", {})
+        if key not in cache:
+            rows = NearDuplicates._rows(ctx, key)
+            cache[key] = (
+                entity.exact_duplicates(key, rows)
+                if NearDuplicates._exact(ctx)
+                else entity.resolve(key, rows)
+            )
+        return cache[key]
+
+    @staticmethod
+    def _read_sql(ctx: Context, columns: Sequence[str], limit: int = entity.MATCH_ROWS) -> str:
+        """The one query that reads the rows the check compares (spec 042). Up to `limit`
+        rows: all of them when the sample is that small, else a consistent sample by the
+        content of the compared columns — every row whose normalised record (lower case, runs
+        of whitespace as one space, as `entity.normalise` has it) falls into one hash bucket
+        of `step`, `step` = ceil(sample rows / `SAMPLE_SHARE` × `MATCH_ROWS`).
+        The hash is the md5 of the record's values, so identical records land in the same
+        bucket and are read together: adjacent duplicates are not skipped (a stride over row
+        numbers missed every one of them), and both rows of a pair identical after
+        normalisation are in the sample or neither. The whitespace class is
+        `sql.WHITESPACE_CLASS` — Python's `str.split` whitespace, not RE2's ASCII `\\s`: a
+        no-break space collapses as `entity.normalise` collapses it, so the two spellings of
+        a record share their bucket. The row-number alias is named so that no source column
+        can be called the same, and the numbering is ordered by the hash and the columns, so
+        the ids follow the records' values rather than the engine's scan order (rows
+        identical in the compared columns tie and may swap ids)."""
+        uid = entity.header_names(columns)[0]
+        quoted_uid = ctx.d.ident(uid)
+        cols = ", ".join(ctx.d.ident(c) for c in columns)
+        whitespace = ctx.d.literal(WHITESPACE_CLASS + "+")
+        record = " || chr(31) || ".join(
+            f"CASE WHEN {ctx.d.ident(c)} IS NULL THEN '' ELSE "
+            f"lower(trim(regexp_replace(CAST({ctx.d.ident(c)} AS VARCHAR), {whitespace}, ' ', 'g'))) END"
+            for c in columns
+        )
+        bucket = f"CAST(('x' || substr(md5({record}), 1, 15)) AS BIT(60))::BIGINT"
+        rows = max(ctx.asset.sample_rows, 1)
+        where = ""
+        if rows > entity.MATCH_ROWS:
+            target = max(1, int(entity.MATCH_ROWS * NearDuplicates.SAMPLE_SHARE))
+            where = f" WHERE {bucket} % {math.ceil(rows / target)} = 0"
+        return (
+            f"SELECT row_number() OVER (ORDER BY {bucket}, {cols}) AS {quoted_uid}, {cols} "
+            f"FROM {ctx.rel.ref} AS s{where} LIMIT {limit}"
+        )
+
+    @staticmethod
+    def _rows(ctx: Context, columns: Sequence[str]) -> list[tuple[Any, ...]]:
+        """The rows the check reads (`_read_sql`), never a record group cut by the `LIMIT`.
+
+        The rows of one normalised record share their hash bucket and are ordered together,
+        so one extra row tells whether the `LIMIT` falls inside a group: when it does, the
+        rows of that record before the limit are dropped. Every group in the read is then
+        whole and the duplicate count is the count of whole groups, not a prefix of one
+        (CodeRabbit review of #103). A record whose group alone exceeds `MATCH_ROWS` is left
+        out of the read, and the read never holds more than `MATCH_ROWS` rows."""
+        sql = NearDuplicates._read_sql(ctx, columns, limit=entity.MATCH_ROWS + 1)
+        rows = [tuple(row) for row in ctx.src.query(ctx.rel.query(sql))]
+        if len(rows) <= entity.MATCH_ROWS:
+            return rows
+        cut = _record_key(rows[entity.MATCH_ROWS], len(columns))
+        return [row for row in rows[: entity.MATCH_ROWS] if _record_key(row, len(columns)) != cut]
+
+    def summary_for(self, spec: CheckSpec, n: int, k: int, ctx: Context) -> str:
+        if not self._exact(ctx):
+            return self.summary(spec, n, k)
+        label = spec.asset.label
+        tail = (
+            f"above {entity.MATCH_ROWS:,} rows the check compares records identical after "
+            f"normalisation, not probable duplicates"
+        )
+        if not k:
+            return f"No row of {label} is an identical duplicate of another ({n:,} rows compared); {tail}."
+        return (
+            f"{k:,} of the {n:,} rows compared in {label} are identical duplicates of another row "
+            f"after normalisation ({pct(k, n)}); {tail}."
+        )
+
+    def summary(self, spec: CheckSpec, n: int, k: int) -> str:
+        if not k:
+            return f"No row of {spec.asset.label} is a probable duplicate of another ({n:,} rows compared)."
+        return (
+            f"{k:,} of the {n:,} rows compared in {spec.asset.label} are probable duplicates of "
+            f"another row ({pct(k, n)})."
+        )
 
 
 # --- currentness ----------------------------------------------------------------------------
@@ -1341,6 +1521,7 @@ CATALOGUE: tuple[Check, ...] = (
     CasingVariants(),
     Unique(),
     DuplicateRows(),
+    NearDuplicates(),
     Freshness(),
     DistributionShift(),
     MetricAnomaly(),

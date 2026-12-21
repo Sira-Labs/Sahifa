@@ -14,7 +14,7 @@ from ..sql import Dialect
 #: pack's evidence gate read the same observations).
 MAX_GROUPS = 50_000
 
-Evaluation = Literal["sql", "python", "profile"]
+Evaluation = Literal["sql", "python", "profile", "records"]
 
 
 @dataclass
@@ -188,6 +188,16 @@ class Check:
     def evaluate_profile(self, spec: CheckSpec, ctx: Context) -> tuple[int, int, list[tuple[str, int]]]:
         raise NotImplementedError
 
+    def evaluate_records(self, spec: CheckSpec, ctx: Context) -> tuple[int, int, list[tuple[str, int]]]:
+        """For a check evaluated on the sample's rows as records (spec 042): the rows it read,
+        the rows that fail and the examples it found itself. Only such a check overrides it."""
+        raise NotImplementedError
+
+    def records_sql(self, spec: CheckSpec, ctx: Context) -> str | None:
+        """For a record check: the query that read the rows it compared, kept in the finding's
+        `sql` (spec 042). None when the check has no read query of its own."""
+        return None
+
     def accept(self, spec: CheckSpec, n: int, k: int) -> bool:
         """Keep the result? Candidates (inferred foreign keys) are dropped when the evidence is weak."""
         return True
@@ -195,6 +205,11 @@ class Check:
     # -- explanation ------------------------------------------------------------------------
     def summary(self, spec: CheckSpec, n: int, k: int) -> str:
         return f"{k:,} of {n:,} rows fail {self.title.lower()} in {where(spec)} ({pct(k, n)})."
+
+    def summary_for(self, spec: CheckSpec, n: int, k: int, ctx: Context) -> str:
+        """The summary a result carries: `summary`, unless the check's wording depends on what
+        the scan measured of the asset (spec 042: exact or modelled linkage)."""
+        return self.summary(spec, n, k)
 
 
 def where(spec: CheckSpec) -> str:

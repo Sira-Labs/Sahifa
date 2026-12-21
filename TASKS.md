@@ -901,6 +901,108 @@ databases and files, and get in by invitation link; staging serves demos.
         hide a personal column behind the personal-column check); the spec's `failed`
         definition now states the majority-value rule.
 
+- [x] **S10-2 Entity resolution with Splink** — `docs/specs/042-entity-resolution.md` (19 Dec)
+      - `sah.near_duplicates` (check 27) is an asset-level rule with a new evaluation,
+        `records`: the scan reads up to 2,000 rows spread evenly over the sample in one query
+        and Splink (5.0, DuckDB, MIT) fits a Fellegi–Sunter model on the 5 text columns with
+        the most distinct values (Jaro-Winkler 0.9/0.7 on the lower-cased, space-collapsed
+        value; blocking on the first 3 characters while no block exceeds 250 rows; u with a
+        fixed seed, m by one EM pass on the blocking key with the most distinct prefixes —
+        an EM pass on an almost constant prefix such as an IBAN's "DE…" collapsed with
+        `m_probability … below 1e-300`). Pairs at match probability >= 0.9 are links; a
+        cluster's rows but its first are duplicates. No link, or an error of the model, means
+        no check and no failed asset.
+      - Examples: the strongest link of up to five clusters, the two rows' compared values and
+        "(match weight w)"; masked because the shop's compared columns include e-mail, IBAN and
+        phone (ADR-0006). Not in the accuracy benchmark (`generated = False`); a contract
+        carries the check as a custom rule with its `columns`.
+      - The faulty shop writes max(2, customers // 100) customers twice (doubled spaces in the
+        name, e-mail in capitals, same phone/IBAN/city/country); the clean and drift twins keep
+        their rows. The customers' explanation row count becomes 1,010 (`test_explain.py`), the
+        query budget gains the one row read (`test_performance.py`), and the not-generated set
+        of `test_accuracy.py` lists `sah.near_duplicates`.
+      - Note: the catalogue's R2 shape (a column-level check on name-like columns, evaluation
+        `python`) was not built; the row now reads level `asset`, evaluation `records`, R3 ✅.
+      - Review fix (PR #103): a records check reads every `step`-th row, and its population is
+        the table's own row count (not the rows read, not `n * population / sample_rows`), so
+        `test_a_table_above_the_read_limit_is_counted_against_the_table` (10,000-row shop,
+        1,010 of 2,020 compared) and `test_a_sampled_table_scales_the_population_the_read_stands_for`
+        (50,000 rows, sample 10,000) both show a 95 % interval with width; the summary says
+        "k of the n rows compared in <table>".
+      - Second review round (DeepSeek + GLM, both 1 blocking): the EM pass now tries each
+        blocking rule in turn, finest blocks first, in a fresh linker with the u estimate; if
+        every rule collapses (m below 1e-300 on a small customer table, no longer only on an
+        almost constant prefix) the linkage keeps Splink's default m values with the estimated
+        u instead of failing, so a 100-row table with obvious duplicates is linked
+        (`test_resolve_links_a_small_customer_table_when_a_level_collapses`). The row-number
+        alias of the read is taken from `entity._header_names`, so a source column named
+        `sahifa_uid` keeps its own value instead of being shadowed by the row number
+        (`test_a_source_column_named_sahifa_uid_is_not_shadowed_by_the_row_number`).
+        Open follow-ups: the duplicate ratio of a thinned read underestimates the table's rate
+        by about `step` (state the lower bound or scale `k`); `_resolution` keys its cache on
+        the exact column tuple (a contract check with a subset refits the model); a `records`
+        finding carries no SQL yet; no test yet for the `cannot_run` failure paths of spec §5.
+      - Third review round (DeepSeek, 1 blocking): the read of a table above `MATCH_ROWS` is
+        no longer a stride over row numbers — which skipped every adjacent copy (a doubled
+        import) and biased the ratio by `step` — but a consistent sample by the content of
+        the compared columns: the rows whose normalised record hashes (`md5`, 15 hex digits)
+        to one bucket of `step = ceil(sample rows / (0.9 × MATCH_ROWS))`, so identical
+        records are read together and the ratio estimates the table (population stays the
+        table's row count). Row ids come from `row_number() OVER (ORDER BY <hash>, <columns>)`
+        (deterministic: the engine's scan order no longer decides which rows are read); the
+        hash and column names compare case-insensitively (`entity.header_names`), so a
+        `SAHIFA_UID` column keeps its values; a `records` finding carries its read query in
+        `sql` (`NearDuplicates._read_sql`, `Check.records_sql`); `_resolution` keys its cache
+        by the sorted column names, so a contract listing the columns in another order shares
+        the read; the EM fallback logs at `WARNING`. Tests:
+        `test_adjacent_duplicate_rows_in_a_table_above_the_read_limit_are_found` (2,200
+        customers, 44 adjacent copies), `test_a_table_above_the_read_limit_is_read_in_a_consistent_sample`,
+        `test_a_sampled_table_reads_a_hash_bucket_of_the_records`, the `SAHIFA_UID` case and
+        the `sql` assertion on the shop's finding. Open: a share of pairs that differ in a
+        compared value is underestimated by about `step` (documented in spec 042 behaviour 2
+        and the catalogue); the `cannot_run` tests of spec §5 and a test for the column-order
+        cache key are still missing.
+      - Fourth review round (DeepSeek, 1 blocking; CodeRabbit Major + minors): above
+        `MATCH_ROWS` the model is not fitted and the check compares the rows identical after
+        normalisation (`entity.exact_duplicates` — both rows of such a pair share the record
+        hash and are read together or neither, so the count is unbiased); the summary says
+        "identical duplicates of another row after normalisation … not probable duplicates"
+        and the examples read `(identical after normalisation)`. A pair that differs in a
+        compared value (a typo) is therefore not claimed above the limit — a table with only
+        such pairs gets no check (DeepSeek had shown the 1/step² under-count with planted
+        typo pairs). `records_sql` wraps the read in `ctx.rel.query` (the sample CTE on
+        Postgres); `_scaled` multiplies the duplicate count by `population/sample_rows` when
+        the scan sampled the table (both rows must survive that sample; never above the rows
+        read); `"sah.near_duplicates": TEXTUAL` in `COLUMN_KINDS`; `Check.summary_for` lets
+        the wording depend on the asset. Tests: `exact_duplicates` groups + ignores blank
+        rows, a 2,200-row table with 20 exact and 500 typo copies counts at most the exact
+        ones, a typo-only table claims no check, the reversed column order calls `resolve`
+        once, a failing model proposes none and a saved check that raises is `cannot_run`,
+        `_scaled`; the three new tests were red before the change. Still open: rows identical
+        in the compared columns tie in the id order (counts unaffected; claim narrowed in
+        spec 042 and the catalogue); the DuckDB 1.x `BIT(60)` cast (`duckdb>=2.0` in
+        `pyproject.toml` is 2.0.1 in the lock) and the source-read failure of `generate` as
+        `cannot_run` (CodeRabbit minors) are follow-ups.
+      - Fifth review round (CodeRabbit on `3a4cae1`: 1 Major, 2 Minors on the read, plus three
+        older minor threads): the record hash of the content sample now collapses the
+        whitespace class of `entity.normalise` (`sql.WHITESPACE_CLASS`: Unicode whitespace,
+        the no-break space included — RE2's `\s` is ASCII-only), so a pair that differs only
+        in a no-break space shares its bucket
+        (`test_a_no_break_space_meets_a_space_in_a_sampled_table`); the read takes
+        `MATCH_ROWS + 1` rows and drops a record group the `LIMIT` cuts, so no count or rate
+        comes from a prefix of a group
+        (`test_the_read_never_holds_a_record_group_cut_by_the_limit`), and a record repeated
+        more often than the limit is left out of the read; `duckdb>=2.0` in
+        `core/pyproject.toml` (the `BIT(60)` cast) with both locks re-locked. Both new tests
+        were red before the change. Not changed: an all-NULL compared column (CodeRabbit
+        minor) did not raise on DuckDB 2.0.1 and Splink 5 in a probe; a failed sample read in
+        `generate` proposing no check stays the spec's decision (§5); the Major on
+        duplicate-aware estimates is answered by `exact_duplicates` and `_scaled` of round 4.
+        Spec 042 (behaviour 2 and 5, a criterion, test cases) and the catalogue row updated.
+      - CodeRabbit on `9bb9418` (1 minor): the finding's `sql` (`records_sql`) is now the query
+        `_rows` runs, `LIMIT MATCH_ROWS + 1` included, so the evidence shows the read that
+        excludes a cut group; the shop test asserts the limit.
+
 ## Sprint 11 — lineage root cause, store health (R3)
 
 - [x] **S11-1 Column lineage and a finding's root cause upstream** — `docs/specs/044-lineage-root-cause.md` (20 Dec)

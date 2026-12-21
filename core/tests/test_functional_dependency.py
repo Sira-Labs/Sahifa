@@ -223,7 +223,8 @@ def test_a_locked_dependency_reports_the_rows_that_break_it(faulty_dir: Path) ->
     proposed = next(r for r in fd_results(first) if r.spec.params.get("determinant") == ["city"])
     assert proposed.spec.status == CheckStatus.PROPOSED
     assert proposed.spec.params["dependent"] == "country"
-    assert 0 < proposed.failed <= 20 and proposed.evaluated == 1000
+    # The faulty twin's customers are 1,000 rows plus the 10 duplicates spec 042 plants there.
+    assert 0 < proposed.failed <= 20 and proposed.evaluated == 1010
     assert not any(f.check_type == FD for f in first.findings)  # a proposal does not score
 
     second = scan(faulty_dir, locked(first))
@@ -233,7 +234,7 @@ def test_a_locked_dependency_reports_the_rows_that_break_it(faulty_dir: Path) ->
         "city, country",
         "medium",
     )
-    assert finding.evaluated == 1000 and 0 < finding.failed <= 20
+    assert finding.evaluated == 1010 and 0 < finding.failed <= 20
     assert "city → country" in finding.summary and finding.next_step
     assert finding.examples, "a broken dependency names the differing pairs"
     assert all(" → " in (e.value or "") for e in finding.examples)
