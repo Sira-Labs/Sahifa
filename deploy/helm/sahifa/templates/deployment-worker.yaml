@@ -1,8 +1,9 @@
-{{- if .Values.worker.enabled }}
-{{- $spread := .Values.worker.spread | default "" }}
-{{- if and $spread (not (has $spread (list "soft" "hard"))) }}
+{{- $rawSpread := .Values.worker.spread }}
+{{- if not (or (kindIs "invalid" $rawSpread) (and (kindIs "string" $rawSpread) (has $rawSpread (list "" "soft" "hard")))) }}
 {{- fail "worker.spread must be soft, hard or empty (spec 050): soft spreads worker pods over nodes when possible, hard requires a free node, empty renders no constraint" }}
 {{- end }}
+{{- if .Values.worker.enabled }}
+{{- $spread := $rawSpread | default "" }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

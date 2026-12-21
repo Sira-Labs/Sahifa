@@ -336,6 +336,20 @@ def test_chart_refuses_an_unknown_worker_spread() -> None:
 
 
 @pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+@pytest.mark.parametrize("value", ["false", "0"])
+def test_chart_refuses_a_non_string_worker_spread(value: str) -> None:
+    stderr = render("worker.replicas=2", f"worker.spread={value}", expect_ok=False)
+    assert "worker.spread" in stderr
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
+def test_chart_checks_worker_spread_with_the_worker_disabled() -> None:
+    stderr = render("worker.enabled=false", "worker.spread=somewhere", expect_ok=False)
+    assert "worker.spread" in stderr
+    docs(render("worker.enabled=false", "worker.spread="))
+
+
+@pytest.mark.skipif(HELM is None, reason="helm is not installed on this runner")
 def test_chart_worker_grace_period() -> None:
     spec = by_name(docs(render()), "-worker")["spec"]["template"]["spec"]
     assert spec["terminationGracePeriodSeconds"] == 300

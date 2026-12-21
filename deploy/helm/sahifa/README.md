@@ -39,10 +39,12 @@ ReadWriteMany claim, set `SAHIFA_UPLOADS_S3` in the Secret (spec 049), or set
 
 ## Two nodes
 
-`worker.replicas: 2` runs a worker pod on each of two nodes; they share the one scan queue in
+`worker.replicas: 2` runs a worker pod on each of two nodes (the default `soft` spread only
+prefers it, see `worker.spread` below); they share the one scan queue in
 PostgreSQL (Procrastinate), so each scan is claimed by one of them and the maintenance jobs
 (reaper, clean-up, due schedules, alerts) keep their queueing locks and still run once per
-tick. The chart spreads the worker pods over nodes and lets a stopping pod finish its scan:
+tick. The chart spreads the worker pods over nodes as best it can and lets a stopping pod
+finish its scan:
 
 ```sh
 helm install sahifa deploy/helm/sahifa --namespace sahifa --create-namespace \
@@ -53,7 +55,10 @@ helm install sahifa deploy/helm/sahifa --namespace sahifa --create-namespace \
 
 - `worker.spread` (default `soft`): with more than one replica the worker pods get a
   `topologySpreadConstraints` by `kubernetes.io/hostname` (`ScheduleAnyway`; `hard` renders
-  `DoNotSchedule`, `""` renders none). With one replica no constraint is rendered.
+  `DoNotSchedule`, `""` renders none). With one replica no constraint is rendered. `soft`
+  only prefers a balanced placement — a pod still starts wherever it fits, so one worker per
+  node is not guaranteed; `hard` makes a pod wait until a node has room. Neither setting is
+  a node-separation guarantee.
 - `worker.terminationGracePeriodSeconds` (default `300`): on SIGTERM the worker stops taking
   jobs and waits for its running scan; keep the scan's own time inside this window.
 - Uploads: set `SAHIFA_UPLOADS_S3` in the Secret (spec 049) so a file uploaded on the api's

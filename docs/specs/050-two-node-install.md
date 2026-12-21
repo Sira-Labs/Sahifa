@@ -53,8 +53,11 @@ run by one of them and a repeated job changes neither its status nor its `worker
 - `worker.spread`: `soft` (default), `hard` or `""`. With `worker.replicas > 1`, `soft`
   renders a `topologySpreadConstraints` on the worker pods (maxSkew 1, topologyKey
   `kubernetes.io/hostname`, `whenUnsatisfiable: ScheduleAnyway`, labelSelector the worker's
-  selector labels); `hard` renders `DoNotSchedule`; `""` renders none. Any other value fails
-  `helm template` with a message naming `worker.spread`. With one replica no constraint is
+  selector labels) — a preference only: a pod still starts wherever it fits, so one worker
+  per node is not guaranteed; `hard` renders `DoNotSchedule` and a pod waits for a free
+  node; `""` renders none. Any value other than those three (tested on the raw value, so
+  `false` and `0` are refused too) fails `helm template` with a message naming
+  `worker.spread`, whether or not `worker.enabled` is set. With one replica no constraint is
   rendered.
 - `worker.terminationGracePeriodSeconds`: default `300`, rendered on the worker pod. On
   SIGTERM Procrastinate stops taking jobs and waits for the running scans; Kubernetes would
@@ -74,8 +77,9 @@ response; `/healthz` lists the workers' connections).
    nothing: not its status, not its timestamps, not its `worker`.
 4. Migration 0022 adds the nullable column; its downgrade drops it; `alembic check` is clean.
 5. The chart renders the worker spread for `soft`/`hard`, none for `""` or one replica, fails
-   on an unknown value, and renders `terminationGracePeriodSeconds` on the worker pod
-   (300 by default, overridable).
+   on any other value (including a non-string `false`/`0` and with `worker.enabled=false`),
+   and renders `terminationGracePeriodSeconds` on the worker pod (300 by default,
+   overridable).
 6. The periodic maintenance tasks keep their queueing locks of spec 008, so two workers do
    not run the reaper, the clean-up, the due schedules or the alert delivery twice.
 7. `make lint` and `make test` pass.

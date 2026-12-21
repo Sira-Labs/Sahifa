@@ -15,7 +15,10 @@ All notable changes to this project are documented here. The format follows
   `ScheduleAnyway` by default, hard `DoNotSchedule`, off) and renders
   `worker.terminationGracePeriodSeconds` (300 s default) so on SIGTERM the worker finishes
   its running scan instead of being killed at 30 s. The chart README and `NOTES.txt`
-  describe the two-node install with `SAHIFA_UPLOADS_S3` (spec 049) or a shared claim.
+  describe the two-node install with `SAHIFA_UPLOADS_S3` (spec 049) or a shared claim,
+  say that the default `soft` spread only prefers a different node, and the chart refuses a
+  `worker.spread` other than `soft`/`hard`/empty (also `false`, `0`, and with the worker
+  disabled).
 - **A Helm chart draft for Kubernetes** (spec 048). `deploy/helm/sahifa` renders the api, the
   worker (off with `worker.enabled=false`, the api then scans inline), the Caddy web edge,
   optionally PostgreSQL 17 (the image of `deploy/compose.yaml`) and an Ingress, from the same

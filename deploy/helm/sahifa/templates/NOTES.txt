@@ -29,10 +29,11 @@ set SAHIFA_UPLOADS_S3 in the Secret so uploads live in an S3 bucket (spec 049).
 {{- end }}
 {{- if and .Values.worker.enabled (gt (int .Values.worker.replicas) 1) }}
 
-{{ .Values.worker.replicas }} worker pods share one scan queue and spread over nodes
-(worker.spread={{ .Values.worker.spread | default "off" }}): each scan runs on one of them and
-names the node in its "worker" field ("<commit>@<pod>"). For uploads to reach a worker on
-another node, set SAHIFA_UPLOADS_S3 in the Secret (spec 049) or name a ReadWriteMany
-uploads.existingClaim. A stopping pod waits up to
+{{ .Values.worker.replicas }} worker pods share one scan queue and spread over nodes when
+possible (worker.spread={{ .Values.worker.spread | default "off" }}: soft only prefers another
+node and does not guarantee one worker per node, hard makes a pod wait for a free node): each
+scan runs on one of them and names the node in its "worker" field ("<commit>@<pod>"). For
+uploads to reach a worker on another node, set SAHIFA_UPLOADS_S3 in the Secret (spec 049) or
+name a ReadWriteMany uploads.existingClaim. A stopping pod waits up to
 {{ .Values.worker.terminationGracePeriodSeconds }} s for its running scan.
 {{- end }}

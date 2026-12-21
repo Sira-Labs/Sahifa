@@ -1207,8 +1207,8 @@ databases and files, and get in by invitation link; staging serves demos.
       - Tests: `api/tests/test_helm_chart.py` (11 tests; the helm lint/render ones skip when
         `helm` is not on the runner, the three file tests always run) and three cases in
         `api/tests/test_settings.py`. `deploy/README.md` links the chart; the chart README
-        documents the Secret and install. Not installed on a cluster; uploads on S3
-        (spec 049) and the two-node story (spec 050) are the next parts of S12-2.
+        documents the Secret and install. Not installed on a cluster. The next parts of S12-2
+        are the two entries below: uploads on S3 (spec 049) and the two-node story (spec 050).
 - [x] **S12-2 Two nodes: a worker on each node, and a scan names the node that ran it** —
       `docs/specs/050-two-node-install.md` (21 Dec)
       - `scans.worker` (migration 0022, nullable text): the process that claims a scan writes
