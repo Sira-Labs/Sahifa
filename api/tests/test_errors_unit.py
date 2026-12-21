@@ -106,7 +106,7 @@ def _core_raise() -> BaseException:
     """An exception raised by a frame whose file is the core package (as an installed core is)."""
     source = "def fail():\n    raise ValueError('core said no')\n"
     code = compile(source, "/srv/sahifa/core/src/sahifa_core/checks/rules.py", "exec")
-    space: dict[str, object] = {}
+    space: dict[str, object] = {"__name__": "sahifa_core.checks.rules"}
     exec(code, space)
     try:
         fail = space["fail"]
@@ -123,3 +123,39 @@ def test_core_frames_are_named_like_the_api_frames() -> None:
     assert fields["location"] == "core/checks/rules.py:2"
     assert fields["frames"].splitlines()[0] == "core/checks/rules.py:2"
     assert frames_of(exc)[0].startswith("core/checks/rules.py:")
+
+
+def _library_raise(path: str, module: str) -> BaseException:
+    source = "def fail():\n    raise ValueError('the library said no')\n"
+    code = compile(source, path, "exec")
+    space: dict[str, object] = {"__name__": module}
+    exec(code, space)
+    try:
+        fail = space["fail"]
+        assert callable(fail)
+        fail()
+    except ValueError as e:
+        return e
+    raise AssertionError("unreachable")
+
+
+def test_library_frames_in_a_checkout_named_sahifa_are_not_app_code() -> None:
+    """A checkout directory called `sahifa` (with a virtualenv under it) must not make a
+    library frame Sahifa code: the module name decides, not the path."""
+    path = "/home/dev/sahifa/api/.venv/lib/python3.12/site-packages/httpx/_client.py"
+    exc = _library_raise(path, "httpx._client")
+    assert location_of(exc) == "unknown"
+    assert frames_of(exc)[0].startswith("_client.py:")
+    assert describe(exc)["location"] == "unknown"
+
+
+def test_quoted_values_in_a_message_are_redacted() -> None:
+    """Driver errors quote a bad value back; `KeyError` is its key's repr. Neither is stored."""
+    driver = Exception('invalid input syntax for type uuid: "0f8d6a1e-not-a-uuid"')
+    fields = describe(driver)
+    assert "0f8d6a1e" not in fields["message"]
+    assert fields["message"] == "invalid input syntax for type uuid: <redacted>"
+    quoted = describe(KeyError("a scanned serial number"))
+    assert quoted["message"] == "KeyError"
+    plain = describe(RuntimeError("the disk said no"))
+    assert plain["message"] == "the disk said no"

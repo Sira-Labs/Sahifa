@@ -1,7 +1,8 @@
 """Uptime alerts (spec 052): the install probes its own `/healthz` and tells the operator.
 
 `check_uptime` runs every minute (the worker's periodic task, or the inline API's loop) and
-probes `<SAHIFA_PUBLIC_URL>/healthz` once per `SAHIFA_UPTIME_INTERVAL_MINUTES`. After
+probes `<SAHIFA_PUBLIC_URL>/healthz` once per `SAHIFA_UPTIME_INTERVAL_MINUTES` (a tick up to
+30 s early counts, so tick jitter does not stretch the interval). After
 `SAHIFA_UPTIME_FAILURES` failed probes in a row one `uptime_down` webhook is sent to
 `SAHIFA_OPS_WEBHOOK`; when a probe answers healthy again one `uptime_recovered` follows. The
 state lives in the single `uptime_state` row; a webhook that fails to send is tried again at
@@ -170,7 +171,9 @@ async def check_uptime(
             db.add(state)
             await db.flush()
         if state.last_check_at is not None:
-            due = state.last_check_at + timedelta(minutes=settings.uptime_interval_minutes)
+            # Ticks come once a minute with jitter: accept a tick up to 30 s early, while a tick
+            # a full minute early still skips (no double probe).
+            due = state.last_check_at + timedelta(minutes=settings.uptime_interval_minutes, seconds=-30)
             if now < due:
                 await db.rollback()
                 return run

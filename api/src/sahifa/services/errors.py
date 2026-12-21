@@ -2,9 +2,10 @@
 
 One `error_events` row per fingerprint — source, exception class, location and task — with a
 count and the last time it was seen. What is stored is safe to keep: the exception class, the
-first line of the message (redacted for token/key/secret/password values), the file and line
-of up to 20 frames, the method and the normalised path, the request reference and the commit.
-Never a body, a header, a cookie, a query string, the SQL or a value from scanned data.
+first line of the message (redacted: token/key/secret/password values and every quoted value
+become `<redacted>`), the file and line of up to 20 frames, the method and the normalised path,
+the request reference and the commit. Never a body, a header, a cookie, a query string, the
+SQL or a value from scanned data.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import os
 import re
 import uuid
 from datetime import UTC, datetime
+from types import FrameType
 from typing import Any
 from urllib.parse import unquote
 
@@ -34,6 +36,10 @@ FRAME_CHARS = 200
 # says it is a secret. The name is percent-decoded before it is judged (spec 046).
 _PAIR = re.compile(r"""([?&]?)([A-Za-z0-9_.%\[\]\-]+)=("[^"]*"?|'[^']*'?|[^\s&;,]+)""")
 _SECRET_WORDS = ("token", "secret", "password", "passwd", "key")
+# A quoted value a message carries (driver errors quote bad values back, `KeyError` is a repr);
+# the quotes themselves are kept out too, so the stored line never holds the value.
+_QUOTED = re.compile(r""""[^"]*"?|'[^']*'?""")
+_PACKAGES = (("sahifa_core", "core/"), ("sahifa", ""))
 _ID_SEGMENT = re.compile(
     r"^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{8,})$"
 )
@@ -52,6 +58,11 @@ def redact(text: str) -> str:
     return _PAIR.sub(replace, text)
 
 
+def redact_values(text: str) -> str:
+    """Replace every quoted value in `text` (single or double, even unclosed) with `<redacted>`."""
+    return _QUOTED.sub("<redacted>", text)
+
+
 def normalise_path(path: str) -> str:
     """The request path without its query or fragment, with UUID and long hex ids as `{id}`."""
     bare = path.split("?", 1)[0].split("#", 1)[0]
@@ -59,23 +70,26 @@ def normalise_path(path: str) -> str:
     return "/".join(parts) or "/"
 
 
-def _app_relative(filename: str) -> str | None:
+def _app_relative(frame: FrameType) -> str | None:
     """`<file>` relative to Sahifa's package (`services/x.py`) or to the core (`core/x.py`),
-    or None for other code."""
-    if not filename or filename.startswith("<"):
+    or None for other code. Decided by the frame's module name: a checkout directory called
+    `sahifa` (a virtualenv under it, say) must not turn library frames into Sahifa code."""
+    module = frame.f_globals.get("__name__")
+    filename = frame.f_code.co_filename
+    if not isinstance(module, str) or not filename or filename.startswith("<"):
         return None
+    package = next((name for name, _ in _PACKAGES if module == name or module.startswith(name + ".")), None)
+    if package is None:
+        return None
+    prefix = dict(_PACKAGES)[package]
     normal = filename.replace("\\", "/")
-    found: tuple[int, str] | None = None
-    for marker, prefix in (("/sahifa/", ""), ("/sahifa_core/", "core/")):
-        at = normal.rfind(marker)
-        if at >= 0 and (found is None or at > found[0]):
-            found = (at, prefix + normal[at + len(marker) :])
-    if found is not None:
-        return found[1]
-    if normal.startswith("sahifa/"):
-        return normal[len("sahifa/") :]
-    if normal.startswith("sahifa_core/"):
-        return "core/" + normal[len("sahifa_core/") :]
+    marker = f"/{package}/"
+    at = normal.rfind(marker)
+    if at >= 0:
+        return prefix + normal[at + len(marker) :]
+    head = f"{package}/"
+    if normal.startswith(head):
+        return prefix + normal[len(head) :]
     return None
 
 
@@ -85,7 +99,7 @@ def frames_of(exc: BaseException) -> list[str]:
     tb = exc.__traceback__
     while tb is not None:
         frame = tb.tb_frame
-        relative = _app_relative(frame.f_code.co_filename) or os.path.basename(frame.f_code.co_filename)
+        relative = _app_relative(frame) or os.path.basename(frame.f_code.co_filename)
         frames.append(f"{relative}:{tb.tb_lineno}"[:FRAME_CHARS])
         tb = tb.tb_next
     frames = frames[-FRAMES_MAX:]
@@ -98,7 +112,7 @@ def location_of(exc: BaseException) -> str:
     tb = exc.__traceback__
     found = "unknown"
     while tb is not None:
-        relative = _app_relative(tb.tb_frame.f_code.co_filename)
+        relative = _app_relative(tb.tb_frame)
         if relative is not None:
             found = f"{relative}:{tb.tb_lineno}"[:FRAME_CHARS]
         tb = tb.tb_next
@@ -114,7 +128,10 @@ def fingerprint(source: str, error_type: str, location: str, task: str | None = 
 def describe(exc: BaseException) -> dict[str, str]:
     """The safe fields of an exception: its class, its redacted first line and its frames."""
     text = str(exc).strip().splitlines()[0] if str(exc).strip() else ""
-    message = redact(text)[:MESSAGE_CHARS] or exc.__class__.__name__
+    message = redact_values(redact(text)).strip()[:MESSAGE_CHARS]
+    if not message.replace("<redacted>", "").strip(" `'\""):
+        # Nothing left but masked values (`KeyError("a scanned value")`): name the class.
+        message = exc.__class__.__name__
     return {
         "error_type": exc.__class__.__name__,
         "message": message,

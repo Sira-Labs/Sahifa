@@ -12,9 +12,11 @@ All notable changes to this project are documented here. The format follows
   source, exception class, location, redacted message, frames (file and line only), method,
   normalised path, request reference, commit — with a count and the last time it was seen,
   pruned to `SAHIFA_ERROR_KEEP` (200); `GET /api/errors` lists them for a workspace admin
-  (`source`, `limit`), newest first. Secret-looking `name=value` pairs in a message are
-  `<redacted>`; no body, header, query string or scanned value is stored. `check_uptime` probes
-  `<SAHIFA_PUBLIC_URL>/healthz` every `SAHIFA_UPTIME_INTERVAL_MINUTES` (5) from the worker or
+  (`source`, `limit`), newest first. Secret-looking `name=value` pairs and every quoted value
+  in a message are `<redacted>`; no body, header, query string or scanned value is stored.
+  `check_uptime` probes
+  `<SAHIFA_PUBLIC_URL>/healthz` every `SAHIFA_UPTIME_INTERVAL_MINUTES` (5; a tick up to 30 s
+  early counts) from the worker or
   the inline API loop and posts `uptime_down` after `SAHIFA_UPTIME_FAILURES` (3) failed probes
   and `uptime_recovered` when healthy again to `SAHIFA_OPS_WEBHOOK`, signed with
   `SAHIFA_OPS_SECRET` when set (`X-Sahifa-Signature`); a failed send is retried at the next

@@ -181,6 +181,25 @@ async def test_the_interval_skips_a_check(owner: Engine, posted: Posted) -> None
         await db.dispose()
 
 
+async def test_a_tick_that_wakes_early_still_probes(owner: Engine, posted: Posted) -> None:
+    """Ticks wake a little late, by different amounts: one up to 30 s early counts; a tick a
+    full minute early still skips."""
+    db = database()
+    settings = settings_for()
+    probe, calls = fake_probe(True, "ok")
+    try:
+        first = await check_uptime(db.system, settings, now=T0, probe_fn=probe)
+        assert first.checked and len(calls) == 1
+        jitter = await check_uptime(
+            db.system, settings, now=T0 + timedelta(minutes=5, seconds=-30), probe_fn=probe
+        )
+        assert jitter.checked and len(calls) == 2
+        early = await check_uptime(db.system, settings, now=T0 + timedelta(minutes=8), probe_fn=probe)
+        assert not early.checked and len(calls) == 2
+    finally:
+        await db.dispose()
+
+
 async def test_no_webhook_or_no_public_url_does_nothing(owner: Engine, posted: Posted) -> None:
     db = database()
     probe, calls = fake_probe(False)

@@ -66,8 +66,11 @@ frames, `<file>:<line>` each, innermost first), `method`,
 What is never stored: a request body, a header, a cookie, a query string, a token, the SQL,
 or a value from scanned data. The message is redacted for `token=`, `key=`, `secret=` and
 `password=` values (quoted or not, including percent-encoded parameter names, as spec 046)
-before it is written; the frames carry file and line only, never source lines or local
-variables.
+and every quoted value (e.g. the bad UUID a database driver quotes back) becomes `<redacted>`
+before it is written; a message that is only masked values is stored as the class name. The
+location is decided by the frame's module (`sahifa`, `sahifa_core`), not by its path, so a
+checkout directory called `sahifa` does not make a library frame app code; the frames carry
+file and line only, never source lines or local variables.
 
 ### Capturing errors
 
@@ -114,8 +117,9 @@ same time: a transaction-level advisory lock around the whole check serialises t
 second finds the state the first committed.
 1. Off unless `SAHIFA_OPS_WEBHOOK` and `SAHIFA_PUBLIC_URL` are set and the public `/healthz`
    is not behind the basic-auth gate (ADR-0021; then nothing is probed, no state written and
-   `uptime.disabled` is logged once). A check less than `SAHIFA_UPTIME_INTERVAL_MINUTES` after
-   `last_check_at` does nothing.
+   `uptime.disabled` is logged once). A check more than 30 seconds before
+   `SAHIFA_UPTIME_INTERVAL_MINUTES` have passed since `last_check_at` does nothing (the minute
+   tick can wake up to 30 s early; it cannot probe twice, ticks come once a minute).
 2. Probes `GET <public_url>/healthz` with a 5 s timeout, no redirects and no proxy from the
    environment. Healthy when it answers 200 with JSON `status == "ok"` and
    `database == "ok"`; anything else (a non-200, another status, a timeout, a refused
