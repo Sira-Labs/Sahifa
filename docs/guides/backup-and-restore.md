@@ -79,6 +79,25 @@ docker compose exec -T api python -m sahifa.backup list
 
 - `SAHIFA_BACKUP_S3` and `SAHIFA_BACKUP_DIR` are alternatives: with both set the api refuses
   to start. Left blank, nothing changes and the plain commands above are the way.
+- `SAHIFA_BACKUP_DIR` is a path **inside the api container**: mount a host directory there,
+  for example in `deploy/compose.override.yaml` (the production stack's `api` service only
+  mounts `data:/data`):
+
+  ```yaml
+  services:
+    api:
+      volumes:
+        - /mnt/sahifa-backups:/backup
+  ```
+
+  and set `SAHIFA_BACKUP_DIR=/backup` in `.env`. Without a mount the backups live in the
+  container layer and are lost when the container is replaced.
+- The row counts of the restore drill are read with the system setting `sahifa.system = on`
+  on the read-back connection (the row-level security of `connections`, `scans` and
+  `findings` gives any other role 0 rows); a table an older backup lacks counts 0.
+- The dump and restore commands pass the database URL to `pg_dump`/`pg_restore` with its
+  query options (`sslmode`, `sslrootcert`, …) as a libpq URI; the password goes in
+  `PGPASSWORD` only.
 
 ## The timed restore drill
 

@@ -39,6 +39,7 @@ from typing import Protocol
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+from pydantic import ValidationError
 from sahifa_core.errors import UsageError
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
@@ -246,24 +247,40 @@ def _passphrase(settings: Settings) -> str:
 # -- pg_dump and pg_restore ------------------------------------------------------------------
 
 
+def _query_value(url: URL, key: str) -> str | None:
+    value = url.query.get(key)
+    if isinstance(value, tuple):
+        return value[0] if value else None
+    return value
+
+
 def _libpq(database_url: str, *, what: str) -> tuple[list[str], dict[str, str]]:
-    """Connection arguments for pg_dump/pg_restore and the child's `PGPASSWORD`."""
+    """Connection arguments for pg_dump/pg_restore and the child's `PGPASSWORD`.
+
+    The URL goes over as a libpq URI in `--dbname` with every query option kept (`sslmode`,
+    `sslrootcert`, `connect_timeout`, `options`, a `host` socket, …), so TLS requirements are
+    not silently dropped; the password travels in `PGPASSWORD` only, never on the command line
+    (a `?password=` goes there too and is removed from the URI).
+    """
     try:
         url = make_url(database_url)
     except ArgumentError as e:
         raise UsageError(f"{what}: not a database URL") from e
     if url.get_backend_name() != "postgresql":
         raise UsageError(f"{what}: a postgresql:// database URL is needed")
-    query_host = url.query.get("host")
-    if isinstance(query_host, tuple):
-        query_host = query_host[0] if query_host else None
-    args = ["--host", str(query_host or url.host or "localhost"), "--port", str(url.port or 5432)]
-    if url.username:
-        args += ["--username", str(url.username)]
-    if url.database:
-        args += ["--dbname", url.database]
-    env = {"PGPASSWORD": str(url.password)} if url.password else {}
-    return args, env
+    password = url.password or _query_value(url, "password")
+    if "password" in url.query:
+        url = url.difference_update_query(["password"])
+    uri = URL.create(
+        drivername="postgresql",
+        username=url.username,
+        host=url.host,
+        port=url.port,
+        database=url.database,
+        query=url.query,
+    ).render_as_string(hide_password=False)
+    env = {"PGPASSWORD": str(password)} if password else {}
+    return ["--dbname", uri], env
 
 
 def _tail(stderr: bytes) -> str:
@@ -330,8 +347,9 @@ def _dsn(database_url: str) -> str:
 
 def _same_database(left: URL, right: URL) -> bool:
     def norm(url: URL) -> tuple[str, int, str, str]:
+        host = url.host or _query_value(url, "host") or "localhost"
         return (
-            (url.host or "localhost").lower(),
+            host.lower(),
             url.port or 5432,
             url.database or "",
             (url.username or "").lower(),
@@ -356,6 +374,10 @@ def _read_back(dsn: str) -> tuple[str | None, dict[str, int]]:
     import psycopg
 
     with psycopg.connect(dsn, connect_timeout=10) as conn, conn.cursor() as cur:
+        # The row counts read every workspace's rows: the RLS policies of `connections`,
+        # `scans` and `findings` (FORCE RLS) need the system setting, as the jobs set it
+        # (spec 016); without it a role that is not a superuser counts 0 rows there.
+        cur.execute("SELECT set_config('sahifa.system', 'on', false)")
         schema: str | None = None
         cur.execute("SELECT to_regclass('public.alembic_version') IS NOT NULL")
         found = cur.fetchone()
@@ -365,6 +387,12 @@ def _read_back(dsn: str) -> tuple[str | None, dict[str, int]]:
             schema = str(row[0]) if row else None
         counts: dict[str, int] = {}
         for table in COUNTS:
+            # A backup of an older schema may lack a table: 0 rows then, not an error.
+            cur.execute("SELECT to_regclass(%s) IS NOT NULL", (f"public.{table}",))
+            present = cur.fetchone()
+            if not (present and present[0]):
+                counts[table] = 0
+                continue
             cur.execute(f"SELECT count(*) FROM {table}")  # noqa: S608 - fixed table names
             number = cur.fetchone()
             counts[table] = int(number[0]) if number else 0
@@ -462,7 +490,10 @@ async def run_dump(settings: Settings) -> DumpReport:
 
 async def run_list(settings: Settings) -> list[Entry]:
     target = resolve_target(settings)
-    entries = await target.names()
+    try:
+        entries = await target.names()
+    except (StorageError, OSError) as e:
+        raise BackupError(f"could not list the backups: {e}") from e
     return sorted(entries, key=lambda entry: _order(entry.name), reverse=True)
 
 
@@ -477,9 +508,16 @@ async def run_restore(
         raise UsageError("--into: not a database URL") from e
     if dest.get_backend_name() != "postgresql":
         raise UsageError("--into must be a postgresql:// database URL")
-    if _same_database(dest, make_url(settings.database_url)) and not force:
+    try:
+        own = make_url(settings.database_url)
+    except ArgumentError as e:
+        raise UsageError("SAHIFA_DATABASE_URL is not a database URL") from e
+    if _same_database(dest, own) and not force:
         raise UsageError("--into is the application's own database; pass --force to restore over it")
-    entries = await target.names()
+    try:
+        entries = await target.names()
+    except (StorageError, OSError) as e:
+        raise BackupError(f"could not list the backups: {e}") from e
     if not entries:
         raise BackupError("no backups in the target")
     ordered = sorted(entries, key=lambda entry: _order(entry.name), reverse=True)
@@ -515,7 +553,10 @@ async def run_restore(
         started = time.monotonic()
         _restore_database(settings, dump, into.strip())
         seconds = time.monotonic() - started
-    schema, counts = _read_back(dsn)
+    try:
+        schema, counts = _read_back(dsn)
+    except psycopg.Error as e:
+        raise BackupError(f"cannot read the restored database: {str(e).splitlines()[0][:200]}") from e
     from .db.migrate import head_revision
 
     return RestoreReport(
@@ -588,6 +629,11 @@ def main(argv: list[str] | None = None) -> int:
     except BackupError as e:
         print(f"sahifa backup: {e}", file=sys.stderr)  # noqa: T201
         return EXIT_FAILED
+    except ValidationError as e:
+        first = e.errors()[0] if e.errors() else {"loc": (), "msg": "invalid settings"}
+        where = ".".join(str(part) for part in first.get("loc", ())) or "settings"
+        print(f"sahifa backup: invalid settings ({where}): {first.get('msg', '')}", file=sys.stderr)  # noqa: T201
+        return EXIT_USAGE
     return 0
 
 

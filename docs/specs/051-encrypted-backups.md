@@ -92,12 +92,17 @@ modified time. No target: exit 2. An empty target prints `no backups` and exits 
    it to a temporary file and runs `<SAHIFA_PG_RESTORE> --list` on it. A wrong key, a short
    or a modified file fails here, **before the database is touched** (exit 3).
 4. Runs `<SAHIFA_PG_RESTORE> --no-owner --exit-on-error` into the target (the password in
-   the child's `PGPASSWORD` only) and times the step.
+   the child's `PGPASSWORD` only) and times the step. Both commands get the URL as a libpq
+   URI in `--dbname` with every query option kept (`sslmode`, `sslrootcert`, `host`,
+   `connect_timeout`, …); a password in the URL or a `?password=` goes to `PGPASSWORD` and
+   is removed from the URI, never on the command line.
 5. Reads from the target `alembic_version.version_num` and the row counts of `workspaces`,
-   `connections`, `scans` and `findings`, and prints the drill report: backup name, plain
+   `connections`, `scans` and `findings` **in system mode** (`sahifa.system = on` on the
+   read-back connection: the row-level security of `connections`, `scans` and `findings`,
+   FORCE RLS, gives any other role 0 rows), and prints the drill report: backup name, plain
    size, the restore seconds, the schema revision next to this image's head (a different
    revision is a warning line: the as-new-or-newer rule of the guide applies), and the four
-   counts.
+   counts. A table an older backup lacks counts 0.
 6. Exit 0 after a complete restore, 3 on a failed restore, 2 on usage or a safety refusal.
 
 ### The encrypted file
@@ -171,31 +176,40 @@ set for the api.
 - [x] `docs/guides/backup-and-restore.md`, `deploy/.env.example`, `deploy/README.md`,
   `TASKS.md`, `docs/roadmap/sprints.md` and `CHANGELOG.md` describe spec 051.
 - [x] `make lint` and `make test` pass.
+- [x] The connection to `pg_dump`/`pg_restore` takes the URL as a libpq URI with its query
+  options kept and the password in `PGPASSWORD` only; the row counts are read in system mode
+  and a missing table counts 0; `--force` passes both safety refusals.
 
 ## Test cases
 
 Unit (`api/tests/test_backup.py`, `api/tests/test_settings.py`):
 `test_the_encrypted_file_holds_no_plain_text` (a dump with a known string encrypted; the
-string does not occur in the file, the header is the magic),
-`test_roundtrip_dump_restore_crypto` (encrypt then decrypt a 2.5 MiB payload: several
-chunks, byte-identical), `test_a_wrong_key_fails_before_any_restore`,
-`test_a_changed_byte_or_a_short_file_fails`, `test_a_chunk_moved_or_dropped_fails`,
-`test_next_free_name_adds_a_counter`, `test_prune_keeps_the_newest_and_leaves_other_files`,
-`test_list_prints_newest_first_and_empty_target`,
-`test_dump_to_a_directory_with_a_pg_dump_shim_writes_and_prunes` (a shim script as
-`SAHIFA_PG_DUMP` that writes a fixed payload), `test_dump_to_s3_puts_signed_object` (the
-in-process S3 test double of spec 049), `test_dump_fails_cleanly_when_pg_dump_fails`,
-`test_dump_fails_cleanly_when_the_put_fails`,
+string does not occur in the file, the header is the magic), `test_roundtrip_spans_chunks`
+(encrypt then decrypt a 2.5 MiB payload: several chunks, byte-identical),
+`test_a_wrong_key_and_damage_fail`, `test_a_moved_chunk_fails`,
+`test_next_name_adds_a_counter`, `test_order_puts_the_counter_after_its_base_name`,
+`test_list_prints_newest_first_and_an_empty_target`,
+`test_dump_to_a_directory_writes_an_encrypted_backup` (a shim script as `SAHIFA_PG_DUMP`
+that writes a fixed payload), `test_dump_prunes_the_oldest_backups`,
+`test_dump_fails_cleanly_when_pg_dump_fails`, `test_dump_without_a_target_or_key_is_usage`,
+`test_main_exit_codes`, `test_libpq_keeps_the_query_options_and_the_password_out_of_the_arguments`,
+`test_same_database_sees_a_host_given_as_a_query_option`,
+`test_read_back_sets_system_mode_and_counts_a_missing_table_as_zero`,
+`test_force_bypasses_the_safety_refusals`, `test_dump_to_s3_puts_a_signed_object` (the
+in-process S3 test double of spec 049), `test_dump_to_s3_prunes_and_fails_cleanly`,
+`test_s3_target_lists_reads_and_deletes`,
 `test_restore_refuses_the_application_database_without_force`,
-`test_restore_refuses_a_non_empty_database_without_force`,
-`test_restore_unknown_name_is_exit_2`, and settings tests for both targets, a short key, a
-bad bucket location and `prod_problems`.
+`test_restore_refuses_an_unknown_name_or_a_path`, and settings tests for both targets, a
+short key, a bad bucket location and `prod_problems`.
 
-Integration (`api/tests/db/test_backup_drill.py`, needs the test database and `pg_dump` /
-`pg_restore`): `test_dump_then_restore_drill_into_a_scratch_database` dumps the test
-database to a directory, restores it into a second empty database on the same server and
-reads the schema revision and the row counts back; skipped when the binaries or the second
-database are not configured.
+Integration (`api/tests/test_backup.py`, `@needs_db`, needs the test database and `pg_dump` /
+`pg_restore` of the server's major version): `test_dump_then_restore_drill_into_a_scratch_database`
+dumps the test database to a directory, restores it into a second empty database on the same
+server and reads the schema revision and the row counts back; skipped when the binaries have
+another major version than the server, the binaries are missing, or the second database
+cannot be created (in CI the runner's `pg_dump` is 16 against the `postgres:17` service, so
+the drill is skipped there; installing `postgresql-client-17` on the runner is a workflow
+change, noted in `TASKS.md`).
 
 ## Out of scope
 

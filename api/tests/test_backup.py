@@ -21,9 +21,11 @@ from sahifa.backup import (
     MAGIC,
     BackupError,
     S3Target,
+    _libpq,
     _next_name,
     _order,
     _read_back,
+    _same_database,
     _tables_in_target,
     decrypt_file,
     encrypt_file,
@@ -255,6 +257,126 @@ def test_main_exit_codes(
     )
     assert main(["dump"]) == 3
     assert "pg_dump failed" in capsys.readouterr().err
+
+
+# -- the pg_dump/pg_restore connection (review of spec 051) ------------------------------------
+
+
+def test_libpq_keeps_the_query_options_and_the_password_out_of_the_arguments() -> None:
+    args, env = _libpq(
+        "postgresql+psycopg://sahifa:pw@db:5432/sahifa?sslmode=require&sslrootcert=%2Fca.pem",
+        what="SAHIFA_DATABASE_URL",
+    )
+    assert args == [
+        "--dbname",
+        "postgresql://sahifa@db:5432/sahifa?sslmode=require&sslrootcert=%2Fca.pem",
+    ]
+    assert env == {"PGPASSWORD": "pw"}
+    assert "pw" not in " ".join(args)
+    # A socket host given as a query option and a `?password=` both keep working; the
+    # password moves to PGPASSWORD and out of the URI.
+    args, env = _libpq("postgresql://reader:p2@/drill?host=/var/run/postgresql", what="--into")
+    assert args == ["--dbname", "postgresql://reader@/drill?host=%2Fvar%2Frun%2Fpostgresql"]
+    assert env == {"PGPASSWORD": "p2"}
+    args, env = _libpq("postgresql://u@host/db?password=p3&sslmode=verify-full", what="SAHIFA_DATABASE_URL")
+    assert args == ["--dbname", "postgresql://u@host/db?sslmode=verify-full"]
+    assert env == {"PGPASSWORD": "p3"}
+    args, env = _libpq("postgresql://u@db/sahifa", what="SAHIFA_DATABASE_URL")
+    assert args == ["--dbname", "postgresql://u@db/sahifa"] and env == {}
+
+
+def test_same_database_sees_a_host_given_as_a_query_option() -> None:
+    query_host = make_url("postgresql://sahifa:pw@/sahifa?host=db")
+    plain = make_url("postgresql://sahifa:pw@db:5432/sahifa")
+    assert _same_database(query_host, plain)
+    assert not _same_database(make_url("postgresql://sahifa:pw@db:5432/other"), plain)
+    assert not _same_database(make_url("postgresql://other:pw@db:5432/sahifa"), plain)
+
+
+class _ReadBackCursor:
+    """A psycopg cursor double: records the SQL and answers `fetchone` from a list."""
+
+    def __init__(self, log: list[tuple[str, Any]], answers: list[Any]) -> None:
+        self.log = log
+        self.answers = answers
+
+    def __enter__(self) -> _ReadBackCursor:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def execute(self, sql: str, params: Any = None) -> None:
+        self.log.append((sql, params))
+
+    def fetchone(self) -> Any:
+        return self.answers.pop(0) if self.answers else None
+
+
+class _ReadBackConn:
+    def __init__(self, log: list[tuple[str, Any]], answers: list[Any]) -> None:
+        self.cursor_obj = _ReadBackCursor(log, answers)
+
+    def __enter__(self) -> _ReadBackConn:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def cursor(self) -> _ReadBackCursor:
+        return self.cursor_obj
+
+
+def test_read_back_sets_system_mode_and_counts_a_missing_table_as_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The four row counts read every workspace's rows: without sahifa.system = on the RLS
+    # policies of connections, scans and findings give a non-superuser role 0 rows.
+    answers = [
+        (True,),  # alembic_version present
+        ("0049_backups",),  # version_num
+        (True,),  # workspaces present
+        (7,),  # workspaces count
+        (True,),  # connections present
+        (3,),  # connections count
+        (True,),  # scans present
+        (11,),  # scans count
+        (False,),  # findings absent: an older schema, 0 rows and no query
+    ]
+    log: list[tuple[str, Any]] = []
+    monkeypatch.setattr("psycopg.connect", lambda *a, **k: _ReadBackConn(log, answers))
+    schema, counts = _read_back("postgresql://u@db/scratch")
+    assert schema == "0049_backups"
+    assert counts == {"workspaces": 7, "connections": 3, "scans": 11, "findings": 0}
+    sql = " ".join(statement for statement, _ in log)
+    assert "set_config('sahifa.system', 'on'" in log[0][0]
+    assert "to_regclass" in sql and "count(*) FROM findings" not in sql
+    assert [params for statement, params in log if "to_regclass(%s)" in statement] == [
+        ("public.workspaces",),
+        ("public.connections",),
+        ("public.scans",),
+        ("public.findings",),
+    ]
+
+
+def test_force_bypasses_the_safety_refusals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sahifa_core.errors import UsageError
+
+    from sahifa import backup
+
+    folder = tmp_path / "backups"
+    folder.mkdir()
+    own = "postgresql://sahifa:***@db:5432/sahifa"
+    empty = _settings(backup_dir=str(folder))
+    with pytest.raises(UsageError, match="application's own database"):
+        asyncio.run(run_restore(empty, own))
+    # With --force the own-database refusal is passed; the empty target is the next stop.
+    with pytest.raises(BackupError, match="no backups in the target"):
+        asyncio.run(run_restore(empty, own, force=True))
+    (folder / "sahifa-2026-01-09T000000Z.dump.enc").write_bytes(b"x")
+    monkeypatch.setattr(backup, "_tables_in_target", lambda dsn: 3)
+    with pytest.raises(UsageError, match="not empty"):
+        asyncio.run(run_restore(empty, "postgresql://reader@scratch:5432/drill"))
 
 
 # -- dump and restore over the S3 test double -------------------------------------------------

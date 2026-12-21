@@ -1354,20 +1354,28 @@ databases and files, and get in by invitation link; staging serves demos.
         gate G4. It refuses the application's own database and a database that already holds
         tables unless `--force`; a wrong key or a changed byte fails before the database is
         touched.
-      - The database password reaches `pg_dump`/`pg_restore` in `PGPASSWORD`, never on the
-        command line; no key, password or signature is printed. `api/Dockerfile` installs
-        `postgresql-client-17` from the PostgreSQL apt repository, so the api image carries
-        `pg_dump`/`pg_restore` of the database's major version.
+      - The database password reaches `pg_dump`/`pg_restore` in `PGPASSWORD` only, never on
+        the command line: the URL goes over as a libpq URI in `--dbname` with its query
+        options kept (`sslmode`, `sslrootcert`, `host`, …; review of 21 Dec); no key, password
+        or signature is printed. The row counts are read with `sahifa.system = on` (FORCE RLS
+        on `connections`, `scans` and `findings` gives any other role 0 rows) and a table an
+        older backup lacks counts 0. `api/Dockerfile` installs `postgresql-client-17` from the
+        PostgreSQL apt repository, so the api image carries `pg_dump`/`pg_restore` of the
+        database's major version.
       - Tests: `api/tests/test_backup.py` (the crypto roundtrip, wrong key, changed byte, moved
-        chunk, names, pruning, the S3 double and the refusals; the drill dumps the test
-        database to a directory, restores into a scratch database and compares the revision
-        and counts, skipped when `pg_dump`/`pg_restore` or a scratch database are missing),
+        chunk, names, pruning, the S3 double, `_libpq`, `_same_database`, `_read_back` in
+        system mode and the refusals with `--force`; the drill dumps the test database to a
+        directory, restores into a scratch database and compares the revision and counts,
+        skipped when `pg_dump`/`pg_restore` or a scratch database are missing),
         `api/tests/test_settings.py` (5). Docs: `docs/guides/backup-and-restore.md`,
         `deploy/.env.example`, `deploy/README.md`.
       - Owner: a bucket or disk outside the production machine, `SAHIFA_BACKUP_KEY` in the
         production Secret, then the first timed drill on production with its date and seconds
         recorded (gate G4). A backup CronJob in the Helm chart, error tracking and uptime
         alerts are open (rest of S12-3), as is WAL archiving (ADR-0012).
+      - Owner (workflow change, not editable from here): the CI `python api` runner has
+        `pg_dump` 16 against the `postgres:17` service, so the drill test is skipped there;
+        install `postgresql-client-17` on the runner (or use a 17 image for the job) to run it.
 - [ ] **S12-1b Scheduled email or PDF reports** (the rest of S12-1): a report delivered on a
       schedule needs SMTP configured on the install (`SAHIFA_SMTP_*`) or a PDF renderer; not
       started. Owner: an SMTP account (or transactional mail service) for Sahifa's outgoing
