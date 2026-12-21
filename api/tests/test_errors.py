@@ -24,7 +24,7 @@ from .test_auth_flow import ALLOWED, Env
 from .test_auth_flow import env as env  # the fixture
 from .test_workspaces import person
 
-pytestmark = needs_db
+pytestmark = [needs_db, pytest.mark.usefixtures("drops_workspaces")]
 
 
 class Raised:
