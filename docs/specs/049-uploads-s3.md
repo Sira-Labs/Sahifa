@@ -80,18 +80,24 @@ names the operation and the HTTP status.
 ### Deleting old uploads
 
 `clean_uploads` (hourly, in the worker or the api inline) sweeps the bucket when
-`SAHIFA_UPLOADS_S3` is set: it lists the prefix, groups objects by batch folder and deletes a
-batch's objects under the same rule as a local folder — kept while a scan of its connection
-is `queued` or `running`, deleted once every scan finished more than `SAHIFA_UPLOAD_TTL_DAYS`
-ago, and an orphan batch (no connection or scan) deleted once its newest object is older
-than that. Objects directly under the prefix (not in a batch folder) are left alone. The
-counts report batches and bytes.
+`SAHIFA_UPLOADS_S3` is set and **always** sweeps the local uploads folder as well:
+a bucket setting must not leave older local folders behind, and the counts are the sum of
+both sweeps. The local sweep skips `.staging`, where uploads in flight are staged. The
+bucket sweep lists the prefix, groups objects by batch folder and deletes a batch's objects
+under the same rule as a local folder — kept while a scan of its connection is `queued` or
+`running`, deleted once every scan finished more than `SAHIFA_UPLOAD_TTL_DAYS` ago, and an
+orphan batch (no connection or scan) deleted once its newest object is older than that.
+Objects directly under the prefix (not in a batch folder) are left alone. The counts report
+batches and bytes.
 
 When a workspace is deleted (spec 020), the batch of each of its upload connections is
 deleted from the bucket after the commit, as the local folder is today. A batch is
-recognised by its stored path: a local path's folder, or an `s3://` location's parent
-(without its options), so a local upload stays deletable after the setting changes and the
-other way round.
+recognised by its stored path: a local path's folder, or an `s3://` location's parent with
+its options kept, so a local upload stays deletable after the setting changes and the other
+way round. An S3 batch outside the configured bucket is deleted with the options of its own
+stored path (`credentials=`, `region=`, `endpoint=`, `url_style=`, `use_ssl=`, parsed by the
+same rules with the keys from the same environment) and refused when they do not parse or
+name missing keys.
 
 ## Behaviour
 
@@ -111,11 +117,13 @@ other way round.
    batch in the bucket.
 6. The demo scan stores six objects under its batch, leaves no local folder, and scans the
    shop from the bucket.
-7. `clean_uploads` deletes the batches the rule selects, keeps active and recent ones and
-   leaves objects outside a batch folder; a batch whose scan finished long ago is deleted
-   with its bytes counted.
+7. `clean_uploads` deletes the batches the rule selects in the bucket and the local folders
+   older than the TTL (skipping `.staging`), keeps active and recent ones and leaves objects
+   outside a batch folder; the counts are the sum of both sweeps.
 8. Deleting a workspace deletes the batch of its upload connections from the bucket; a
-   failed deletion of one batch is logged and does not undo the workspace deletion.
+   failed deletion of one batch is logged and does not undo the workspace deletion. An
+   earlier bucket batch is still deleted after `SAHIFA_UPLOADS_S3` is cleared, through the
+   options on its stored path.
 9. `make lint` and `make test` pass.
 
 ## Acceptance criteria
@@ -140,7 +148,8 @@ with botocore (`test_signing_matches_a_reference_signature`).
 `test_upload_is_stored_in_the_bucket`, `test_upload_is_scanned_from_the_bucket`,
 `test_content_mismatch_stores_nothing`, `test_a_failed_put_answers_502_and_leaves_no_object`,
 `test_demo_scan_is_stored_in_the_bucket`, `test_clean_uploads_sweeps_the_bucket`,
-`test_delete_batch_removes_the_objects`, `test_a_batch_is_recognised_in_a_stored_path`.
+`test_delete_batch_removes_the_objects`, `test_a_batch_is_recognised_in_a_stored_path`,
+`test_delete_batch_uses_the_stored_options_when_s3_is_unset`.
 
 Unit (`api/tests/test_settings.py`): `test_uploads_s3_must_be_a_signed_location`,
 `test_prod_refuses_placeholder_uploads_s3_key`.

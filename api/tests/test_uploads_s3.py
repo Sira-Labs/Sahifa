@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import os
+import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
@@ -79,7 +81,8 @@ def s3_settings(data_dir: Path, bucket: FakeS3, **overrides: Any) -> Settings:
     values: dict[str, Any] = {"data_dir": data_dir, "uploads_s3": uploads_url(bucket)}
     if DB_URL:
         values.update(database_url=DB_URL, commit="test")
-    return Settings(**values, **overrides)
+    values.update(overrides)
+    return Settings(**values)
 
 
 @pytest.fixture
@@ -161,7 +164,8 @@ def test_signing_matches_a_reference_signature() -> None:
 def test_a_batch_is_recognised_in_a_stored_path() -> None:
     assert stored_batch("/data/uploads/abc123/9f0c.csv") == "/data/uploads/abc123"
     stored = "s3://lake/uploads/abc123/9f0c.csv?credentials=LAKE&region=eu-central-1"
-    assert stored_batch(stored) == "s3://lake/uploads/abc123"
+    # The options stay on the batch: they name the store it was written with (spec 049).
+    assert stored_batch(stored) == "s3://lake/uploads/abc123?credentials=LAKE&region=eu-central-1"
 
 
 @needs_db
@@ -319,9 +323,22 @@ async def test_clean_uploads_sweeps_the_bucket(
     orphan_old = batch(None, 2 * DAY)
     orphan_new = batch(None, 3600)
     bucket.put("uploads/loose.csv", b"id\n1\n", age_s=2 * DAY)
+    local = tmp_path / "uploads"
+    old_local = local / uuid.uuid4().hex
+    recent_local = local / uuid.uuid4().hex
+    staging = local / ".staging" / uuid.uuid4().hex
+    for folder in (old_local, recent_local, staging):
+        folder.mkdir(parents=True)
+        (folder / "a.csv").write_text("id\n1\n")
+    old = time.time() - 2 * DAY
+    os.utime(old_local, (old, old))
+    os.utime(local / ".staging", (old, old))
     try:
         cleaned = await clean_uploads(db.system, settings)
-        assert cleaned.folders == 3 and cleaned.bytes == 3 * len(b"id\n1\n")
+        # Both the bucket and the local folder are swept; staging folders are never touched.
+        assert cleaned.folders == 4 and cleaned.bytes == 4 * len(b"id\n1\n")
+        assert not old_local.exists() and recent_local.is_dir()
+        assert (staging / "a.csv").is_file()
         assert bucket.keys() == sorted(
             [
                 "uploads/loose.csv",
@@ -362,3 +379,16 @@ async def test_delete_batch_removes_the_objects(bucket: FakeS3, tmp_path: Path) 
     (folder / "a.csv").write_text("id\n1\n")
     assert await delete_batch(settings, stored_batch(str(folder / "a.csv"))) == len("id\n1\n")
     assert not folder.exists()
+
+
+@needs_db
+async def test_delete_batch_uses_the_stored_options_when_s3_is_unset(bucket: FakeS3, tmp_path: Path) -> None:
+    """Clearing SAHIFA_UPLOADS_S3 must not strand earlier bucket batches (spec 049)."""
+    settings = s3_settings(tmp_path, bucket, uploads_s3="")
+    bucket.put("uploads/b1/a.csv", b"id\n1\n")
+    stored = "s3://lake/uploads/b1/a.csv?" + uploads_url(bucket).split("?", 1)[1]
+    assert bucket.keys() == ["uploads/b1/a.csv"]
+    assert await delete_batch(settings, stored_batch(stored)) == len(b"id\n1\n")
+    assert bucket.keys() == []
+    # Options naming credentials the environment lacks are refused, not guessed.
+    assert await delete_batch(settings, "s3://lake/uploads/b2?credentials=GONE") is None

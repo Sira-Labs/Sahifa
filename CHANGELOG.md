@@ -14,10 +14,12 @@ All notable changes to this project are documented here. The format follows
   remove the staging folder; the connection's `paths` hold the object URLs with the options and
   `names` maps each location to the original file stem, so a scan reads the upload from the
   bucket and reports it under its own name. A failed PUT answers 502 `uploads_failed` and leaves
-  no object of the batch. The hourly clean-up lists the prefix and deletes a batch's objects by
-  the same rule as a local folder (active scans kept, finished ones after
-  `SAHIFA_UPLOAD_TTL_DAYS`, orphans by their newest object); a deleted workspace removes its
-  batches from the bucket too. Blank keeps the local `SAHIFA_DATA_DIR/uploads` folder. The core
+  no object of the batch. The hourly clean-up sweeps the bucket and the local folder (keeping
+  `.staging`) and deletes a batch's objects by the same rule as a local folder (active scans kept,
+  finished ones after `SAHIFA_UPLOAD_TTL_DAYS`, orphans by their newest object); a deleted
+  workspace removes its batches from the bucket too, also after `SAHIFA_UPLOADS_S3` is cleared,
+  through the options kept on the stored path. Blank keeps the local `SAHIFA_DATA_DIR/uploads`
+  folder. The core
   now also applies `names` to objects on S3.
 - **A Helm chart draft for Kubernetes** (spec 048). `deploy/helm/sahifa` renders the api, the
   worker (off with `worker.enabled=false`, the api then scans inline), the Caddy web edge,

@@ -226,8 +226,9 @@ class S3Uploads:
         headers["content-length"] = str(size)
 
         async def body() -> AsyncIterator[bytes]:
-            with source.open("rb") as handle:
-                while chunk := handle.read(CHUNK):
+            # The staging disk may be slow: open and read off the event-loop thread.
+            with await anyio.to_thread.run_sync(lambda: source.open("rb")) as handle:
+                while chunk := await anyio.to_thread.run_sync(handle.read, CHUNK):
                     yield chunk
 
         try:
