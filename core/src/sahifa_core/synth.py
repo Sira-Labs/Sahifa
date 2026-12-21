@@ -289,6 +289,25 @@ def shop_tables(
         for o in orders:
             if _dt(o[7]) < _dt(o[6]):
                 o[5] = CLUSTER_STATUS
+        # Customers written twice, differently (spec 042, check 27): the same phone, address
+        # and IBAN, the name with its spaces doubled and the e-mail in capitals. No other
+        # fault counts them: a double space inside a value is no leading or trailing
+        # whitespace, an e-mail in capitals is an e-mail, and no rule check folds the case of
+        # names. Their ids lie above the orphan customer ids that `orders` refers to.
+        for k in range(max(2, n_customers // 100)):
+            src = customers[2 + k]
+            customers.append(
+                [
+                    n_customers + 500 + k,
+                    str(src[1]).replace(" ", "  "),
+                    None if src[2] is None else str(src[2]).upper(),
+                    src[3],
+                    src[4],
+                    src[5],
+                    src[6],
+                    src[7],
+                ]
+            )
     tables = [
         Table(
             "customers", ["id", "name", "email", "iban", "city", "country", "phone", "created_at"], customers

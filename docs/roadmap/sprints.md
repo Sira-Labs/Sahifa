@@ -235,7 +235,7 @@ Goal: an LLM proposes rules that a person approves and Sahifa runs deterministic
 | ID | Story | Prio | Done when |
 |---|---|---|---|
 | S10-1 | Approximate functional dependencies mined and ranked (check 22) | M | the planted dependency in the shop ranks first; violations are findings ✅ spec 041 |
-| S10-2 | Entity resolution with Splink (check 27): probable duplicates across differently written records | S | the shop's planted duplicate customers are found with their match weight |
+| S10-2 | Entity resolution with Splink (check 27): probable duplicates across differently written records | S | the shop's planted duplicate customers are found with their match weight ✅ spec 042 |
 
 ## Sprint 11 — lineage root cause, store health (R3)
 

@@ -87,7 +87,8 @@ def test_the_faulty_shop_names_where_two_faults_come_from(shop_report: ScanRepor
     iban = finding(shop_report, "sah.semantic_format", "iban").explanation
     assert iban is not None and (iban.column, iban.value) == ("country", CLUSTER_COUNTRY)
     assert iban.failed_in_segment == iban.failed == 10 and iban.support == 1.0
-    assert iban.rows == 1000 and iban.lift == pytest.approx(iban.rows / iban.rows_in_segment)
+    # 1,000 customers and the 10 written twice (spec 042).
+    assert iban.rows == 1010 and iban.lift == pytest.approx(iban.rows / iban.rows_in_segment)
     assert iban.text.startswith(f"100.0 % of the failing rows (10 of 10) have country = {CLUSTER_COUNTRY}; ")
     assert "times as often as the table as a whole" in iban.text
 

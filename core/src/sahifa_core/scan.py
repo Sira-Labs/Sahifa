@@ -585,6 +585,15 @@ def evaluate_asset(ctx: Context, saved: list[CheckSpec] | None = None) -> AssetE
                     raise
                 cannot_run(s, e)
                 failed.add(s.id)
+    for c, s in specs:
+        if c.evaluation == "records":
+            try:
+                counts[s.id] = c.evaluate_records(s, ctx)
+            except Exception as e:
+                # A record check (spec 042) is mined from the rows: a model that has no
+                # answer for this sample costs that check only, never the table's results.
+                cannot_run(s, e)
+                failed.add(s.id)
     specs = [(c, s) for c, s in specs if s.id not in failed]
 
     dropped: set[str] = set()
@@ -802,7 +811,12 @@ def result_of(
     personal_columns: set[str] | frozenset[str] = frozenset(),
 ) -> CheckResult:
     population = n
-    if c.level == "column" or s.columns or c.row_level:
+    if c.evaluation == "records":
+        # A records check compares a content sample of the table's rows (at most MATCH_ROWS,
+        # spec 042): the ratio estimates the table's duplicate share, so the population for
+        # the 95 % interval is the table's row count, not the rows read.
+        population = max(n, ctx.asset.population)
+    elif c.level == "column" or s.columns or c.row_level:
         # Row-level checks: scale the evaluated count to the asset's population.
         rows = max(ctx.asset.sample_rows, 1)
         population = max(n, round(n * ctx.asset.population / rows)) if ctx.asset.sampled else n
@@ -826,7 +840,9 @@ def result_of(
     ]
     passed = ratio >= 1 - s.max_fail_ratio - 1e-12 if k else True
     sql = None
-    if c.evaluation == "sql" and k:
+    if c.evaluation == "records" and k:
+        sql = c.records_sql(s, ctx)
+    elif c.evaluation == "sql" and k:
         sql = c.examples_sql(s, ctx) or ctx.rel.query(
             f"SELECT {c.n_expr(s, ctx)} AS evaluated, {c.k_expr(s, ctx)} AS failed FROM {ctx.rel.ref} AS s"
         )
@@ -849,7 +865,7 @@ def result_of(
         low=low,
         high=high,
         passed=passed,
-        summary=c.summary(s, n, k),
+        summary=c.summary_for(s, n, k, ctx),
         next_step=c.next_step,
         examples=shown,
         sql=sql,

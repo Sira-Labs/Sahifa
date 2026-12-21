@@ -26,7 +26,8 @@ parameters:                     # defaults are the product opinion
     type: number
     default: by_role            # 0 for key, foreign_key, timestamp; 1.0 (score only) otherwise
 severity_default: by_role       # critical | high | medium | low, or a rule documented in the catalogue
-evaluation: sql                 # sql: a fail predicate run in the source; python: on grouped values
+evaluation: sql                 # sql: a fail predicate run in the source; python: on grouped
+                                # values; profile: on the profile; records: on the sample's rows
 explain: "{failed} of {evaluated} rows have no value in {column} ({fail_pct})."
 ```
 
@@ -47,6 +48,10 @@ evaluate(spec, values: list[(value, count)]) -> (n, k)    # evaluation: python
 - A Python check receives the column's `(value, count)` groups on the sample, at most 50,000
   groups; when the column has more, it evaluates the most frequent 50,000 and says so in the
   evidence (`truncated: true`).
+- A record check (`evaluation: records`, spec 042) reads the sample's rows itself, in one
+  query, and returns `(n, k, examples)`: `n` the rows read, `k` the rows that fail, and the
+  examples it found. A check that raises there is unevaluated (`cannot_run`), never the
+  asset's failure.
 - For every failing check the engine fetches up to five example values with counts.
 - Checks are **pure** (no I/O of their own) and **deterministic** for a given sample.
 - Predicates use only the dialect helpers in `sql.py`. Identifiers are quoted and literals

@@ -77,6 +77,26 @@ All notable changes to this project are documented here. The format follows
   never searched. A contract imports a dependency only when its `columns` are exactly the
   determinant columns followed by the dependent; ties keep the lexicographically first
   dependent value in text order. The shop's customers carry a planted `city → country` dependency.
+- **Probable duplicate records** (spec 042, check 27). A scan links a table's records with
+  Splink's Fellegi–Sunter model on its identifying text columns — the five with the most
+  distinct values, up to 2,000 sampled rows, Jaro-Winkler comparisons on the lower-cased
+  value, blocking on three-character prefixes, unsupervised EM on DuckDB — and reports
+  `sah.near_duplicates` as soon as one pair matches at a probability of 0.9 or more: a
+  finding of the rows one entity is written as, with the match weight of the link that joined
+  them (the examples carry the weight and are masked when a compared column is personal).
+  A table above 2,000 rows is read as a consistent sample by the content of the compared
+  columns and the model is not fitted: the check then compares the rows identical after
+  normalisation (both rows of such a pair are in the sample or neither, so the count is
+  unbiased) and its summary says the comparison is exact; a pair that differs in a compared
+  value is not claimed above the limit. When the scan sampled the table, the duplicate count
+  is scaled by `population/sample_rows` (both rows of a pair must survive that sample).
+  The reading is one query per table; the model runs on the sample as a new evaluation,
+  `records`, and an error of the model costs that check only. The EM pass tries each blocking
+  rule in turn (finest blocks first, a fresh linker per pass) and keeps the comparison levels'
+  default m values with the estimated u when every rule collapses on a small table. The check
+  is not part of the accuracy benchmark (`generated = False`) and a contract carries it as a
+  custom rule with its columns (text columns only); the synthetic shop's faulty twin now
+  writes some customers twice.
 - **Rule proposals from a table's profile** (spec 040). An editor asks Sahifa for rules on a
   table with `POST /api/assets/{id}/proposals`; the model sees only the sanitized profile of
   the LLM gateway (never a raw value) and answers JSON of proposed checks. Sahifa validates
