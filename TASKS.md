@@ -1153,6 +1153,22 @@ databases and files, and get in by invitation link; staging serves demos.
 
 ## Maintenance (nightly runs)
 
+- [x] **`quickstart` red on `main`: the hosted runner's egress proxy holds port 443** (22 Dec)
+      - Three of eight `main` runs on 21 Dec failed at `up -d` with "failed to bind host port
+        0.0.0.0:443/tcp: address already in use" (runs 50860508589, 50898055534, 50901916471),
+        on the same runner image as the green ones and with no change to the bundle in
+        between: the runner, not a commit, held the port.
+      - A first version of the check waited for the ports and then named the holder: on a red
+        run its `ss` showed `outbound-proxy` on `127.0.0.2:443`. That is a GitHub-hosted
+        runner component on `ubuntu-26.04` VMs in Azure `westus2` (actions/runner-images#15496);
+        it starts at VM boot, so waiting does not free the port, and a listener on any single
+        address makes Docker's `0.0.0.0:443` bind fail.
+      - The CI-only override (`.github/scripts/quickstart/source.yaml`) now publishes the web
+        ports on `127.0.0.1` (`ports: !override`), the workaround the upstream report names.
+        `deploy/compose.yaml` still publishes 80 and 443 on all addresses, so the file the
+        quick start gives a reader is what is exercised; the check and its `check_api.py` use
+        `127.0.0.1` instead of `localhost`, which on the runner also resolves to `::1`. The
+        wait is gone; a failed job still lists what listens on 80 and 443.
 - [x] **Staging down: the api did not start with cryptography 51.0.1** (22 Dec)
       - After Dependabot PR #117 (cryptography 50.0.2 to 51.0.1, only the api lock) the deploys
         of `8dfe5e0` and `d9bb397` failed: the web app served the new commit, `/api/version`
