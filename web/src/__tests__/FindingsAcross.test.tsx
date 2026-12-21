@@ -124,9 +124,11 @@ function serve(onPost?: (post: Post) => Response | undefined) {
       );
       return findings.find((f) => f.id === post.id);
     }
-    const one = /^\/api\/findings\/([^/?]+)$/.exec(url);
-    if (one) {
-      const f = findings.find((x) => x.id === one[1]);
+    const one = /^\/api\/findings\/([^/?]+)\/lineage$/.exec(url);
+    if (one) return { finding_id: one[1], connection_id: CONN, asset: "orders", columns: [], upstream: [], message: "no column lineage recorded for orders" };
+    const oneFinding = /^\/api\/findings\/([^/?]+)$/.exec(url);
+    if (oneFinding) {
+      const f = findings.find((x) => x.id === oneFinding[1]);
       return f ? detail(f) : json({ detail: "finding not found" }, 404);
     }
     throw new Error(`unexpected ${init?.method ?? "GET"} ${url}`);

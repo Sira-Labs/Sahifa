@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { SCAN_ID, fetchedUrls, json, makeReport, makeScan, renderApp, stubFetch } from "./helpers";
+import { SCAN_ID, fetchedUrls, json, makeAsset, makeReport, makeScan, renderApp, stubFetch } from "./helpers";
 
 const SCAN_URL = `/api/scans/${SCAN_ID}`;
 const REPORT_URL = `/api/scans/${SCAN_ID}/report`;
@@ -257,5 +257,94 @@ describe("Report", () => {
     renderApp(`/scans/${SCAN_ID}`);
     expect(await screen.findByText("returns has no rows.")).toBeTruthy();
     expect(screen.queryByText(/^Next:/)).toBeNull();
+  });
+});
+
+describe("Where a view's columns come from (spec 053)", () => {
+  const CONN = "c0000000-0000-4000-8000-000000000001";
+  const LINEAGE_URL = `/api/connections/${CONN}/lineage`;
+  const VIEW = { namespace: "analytics", name: "v_orders", kind: "view" as const };
+
+  function viewReport() {
+    return makeReport({ assets: [makeAsset("v_orders", { ref: VIEW })] });
+  }
+
+  function edges() {
+    return [
+      {
+        source: "view",
+        upstream: { namespace: "public", asset: "orders", column: "id", label: "public.orders.id" },
+        downstream: { namespace: "analytics", asset: "v_orders", column: "order_id", label: "analytics.v_orders.order_id" },
+        expression: null,
+        scan_id: null,
+      },
+      {
+        source: "dbt",
+        upstream: { namespace: "public", asset: "orders", column: "amount", label: "public.orders.amount" },
+        downstream: { namespace: "analytics", asset: "v_orders", column: "total", label: "analytics.v_orders.total" },
+        expression: "sum(amount)",
+        scan_id: null,
+      },
+      {
+        source: "view",
+        upstream: { namespace: "public", asset: "customers", column: "id", label: "public.customers.id" },
+        downstream: { namespace: "analytics", asset: "v_others", column: "customer_id", label: "analytics.v_others.customer_id" },
+        expression: null,
+        scan_id: null,
+      },
+    ];
+  }
+
+  it("lists a view's edges with their expression and source, and only that view's", async () => {
+    stubFetch((url) => {
+      if (url === SCAN_URL) return makeScan();
+      if (url === REPORT_URL) return viewReport();
+      if (url.includes("/history?")) return { points: [] };
+      if (url.startsWith("/api/assets")) return { items: [], next_cursor: null };
+      if (url === LINEAGE_URL) return { connection_id: CONN, edges: edges() };
+      throw new Error(`unexpected ${url}`);
+    });
+    renderApp(`/scans/${SCAN_ID}/assets/analytics.v_orders`);
+
+    const panel = await screen.findByRole("region", { name: "Where the columns come from" });
+    const rows = within(panel).getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.textContent).toContain("order_id");
+    expect(rows[0]!.textContent).toContain("public.orders.id");
+    expect(rows[0]!.textContent).toContain("copied unchanged");
+    expect(rows[0]!.textContent).toContain("view");
+    expect(rows[1]!.textContent).toContain("total");
+    expect(rows[1]!.textContent).toContain("sum(amount)");
+    expect(rows[1]!.textContent).toContain("dbt");
+    expect(panel.textContent).not.toContain("v_others");
+  });
+
+  it("says when no lineage is recorded for the view", async () => {
+    stubFetch((url) => {
+      if (url === SCAN_URL) return makeScan();
+      if (url === REPORT_URL) return viewReport();
+      if (url.includes("/history?")) return { points: [] };
+      if (url.startsWith("/api/assets")) return { items: [], next_cursor: null };
+      if (url === LINEAGE_URL) return { connection_id: CONN, edges: [] };
+      throw new Error(`unexpected ${url}`);
+    });
+    renderApp(`/scans/${SCAN_ID}/assets/analytics.v_orders`);
+
+    const panel = await screen.findByRole("region", { name: "Where the columns come from" });
+    expect(panel.textContent).toContain("No column lineage recorded for this view.");
+    expect(within(panel).queryByRole("table")).toBeNull();
+  });
+
+  it("reads no lineage for a table or file report", async () => {
+    const fetch = stubFetch((url) => {
+      if (url === REPORT_URL) return makeReport();
+      if (url.startsWith("/api/")) return json({ detail: "not here" }, 404);
+      throw new Error(`unexpected ${url}`);
+    });
+    renderApp(`/scans/${SCAN_ID}/assets/orders`);
+
+    expect(await screen.findByRole("heading", { level: 1, name: "orders" })).toBeTruthy();
+    expect(fetchedUrls(fetch).some((u) => u.includes("/lineage"))).toBe(false);
+    expect(screen.queryByRole("region", { name: "Where the columns come from" })).toBeNull();
   });
 });

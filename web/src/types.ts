@@ -593,3 +593,43 @@ export type AlertDelivery = InWorkspace & {
 };
 
 export type AlertDeliveryFilters = { channel_id?: string; status_filter?: AlertDeliveryStatus };
+
+// --- Column lineage (API of spec 044, console spec 053) --------------------------------------
+
+/** One end of a lineage edge: the asset's namespace and name, and the column. */
+export type LineageColumn = { namespace: string; asset: string; column: string; label: string };
+
+/** One stored edge: the upstream column the downstream column derives from (spec 044). */
+export type LineageEdge = {
+  source: "view" | "dbt" | "openlineage";
+  upstream: LineageColumn;
+  downstream: LineageColumn;
+  expression: string | null;
+  scan_id: string | null;
+};
+
+/** `GET /api/connections/{id}/lineage`: every stored edge of the connection, downstream first. */
+export type ConnectionLineage = InWorkspace & { connection_id: string; edges: LineageEdge[] };
+
+/** One upstream column of a finding's column; `finding_id` names an open finding on it. */
+export type UpstreamColumn = {
+  namespace: string;
+  asset: string;
+  column: string;
+  label: string;
+  depth: number;
+  root: boolean;
+  path: string[];
+  finding_id: string | null;
+  finding_severity: Severity | null;
+};
+
+/** `GET /api/findings/{id}/lineage`: where a finding's columns come from (spec 044). */
+export type FindingLineage = InWorkspace & {
+  finding_id: string;
+  connection_id: string;
+  asset: string;
+  columns: string[];
+  upstream: UpstreamColumn[];
+  message: string | null;
+};

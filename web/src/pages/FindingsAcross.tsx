@@ -4,6 +4,7 @@ import { useId, useState } from "react";
 import { api } from "../api";
 import { ErrorPanel } from "../components/ErrorPanel";
 import { FINDING_STALE_MESSAGE, StoredFindingCard } from "../components/StoredFindingCard";
+import { FindingLineagePanel } from "../components/LineagePanel";
 import { SEVERITIES } from "../constants";
 import { titleCase } from "../format";
 import { parseFindingsSearch } from "../search";
@@ -221,6 +222,7 @@ export function FindingPage() {
       {finding.isPending && <p role="status">Loading the finding…</p>}
       {finding.isError && <ErrorPanel title="Could not load the finding" error={finding.error} onRetry={() => void finding.refetch()} />}
       {finding.data && <StoredFindingCard finding={finding.data} onChanged={changed} onStale={stale} expanded />}
+      {finding.data && <FindingLineagePanel findingId={findingId} />}
     </article>
   );
 }

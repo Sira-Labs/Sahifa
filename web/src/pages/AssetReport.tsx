@@ -5,6 +5,7 @@ import { CheckList } from "../components/CheckList";
 import { ChecksPanel } from "../components/ChecksPanel";
 import { ColumnRow } from "../components/ColumnRow";
 import { ErrorPanel } from "../components/ErrorPanel";
+import { AssetLineageSection } from "../components/LineagePanel";
 import { ScoreCard } from "../components/ScoreCard";
 import { AssetHistory } from "../components/ScoreHistory";
 import { assetLabel, formatCompact, formatCount } from "../format";
@@ -19,12 +20,17 @@ function caption(a: Asset): string {
   return `The 95 % intervals cover sampling uncertainty from reading ${formatCount(a.sample_rows)} of ${formatCompact(a.population)} rows.`;
 }
 
+/** The connection of the scan (same query key as the stored asset lookup, so one request). */
+function useConnectionId(scanId: string): string | undefined {
+  const scan = useQuery({ queryKey: ["scan", scanId], queryFn: () => api.getScan(scanId) });
+  return scan.data?.connection_id;
+}
+
 /** The stored table behind a report's asset, found as the checks panel and the score history
  * find it (same query keys, so one request serves all three); undefined until known, or when
  * the scan could not store the table. */
 function useStoredAssetId(scanId: string, label: string): string | undefined {
-  const scan = useQuery({ queryKey: ["scan", scanId], queryFn: () => api.getScan(scanId) });
-  const connectionId = scan.data?.connection_id;
+  const connectionId = useConnectionId(scanId);
   const stored = useQuery({
     queryKey: ["asset", connectionId, label],
     queryFn: () => api.findAsset(connectionId!, label),
@@ -40,6 +46,7 @@ function useStoredAssetId(scanId: string, label: string): string | undefined {
 export function AssetReport() {
   const { scanId, asset } = routeApi.useParams();
   const report = useReport(scanId);
+  const connectionId = useConnectionId(scanId);
   const assetId = useStoredAssetId(scanId, asset);
 
   if (report.isPending) return <p role="status">Loading the report…</p>;
@@ -134,6 +141,8 @@ export function AssetReport() {
           </table>
         </div>
       </section>
+
+      {a.ref.kind === "view" && connectionId && <AssetLineageSection connectionId={connectionId} asset={asset} />}
 
       <ChecksPanel scanId={scanId} label={asset} asset={a} />
     </article>
