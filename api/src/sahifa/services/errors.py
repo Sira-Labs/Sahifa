@@ -32,7 +32,7 @@ FRAMES_MAX = 20
 FRAME_CHARS = 200
 # Query-like pairs (`name=value`, also after `?` or `&`) whose value is replaced when the name
 # says it is a secret. The name is percent-decoded before it is judged (spec 046).
-_PAIR = re.compile(r"""([?&]?)([A-Za-z0-9_.%\-]+)=("[^"]*"?|'[^']*'?|[^\s&;,]+)""")
+_PAIR = re.compile(r"""([?&]?)([A-Za-z0-9_.%\[\]\-]+)=("[^"]*"?|'[^']*'?|[^\s&;,]+)""")
 _SECRET_WORDS = ("token", "secret", "password", "passwd", "key")
 _ID_SEGMENT = re.compile(
     r"^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[0-9a-fA-F]{8,})$"
@@ -60,17 +60,23 @@ def normalise_path(path: str) -> str:
 
 
 def _app_relative(filename: str) -> str | None:
-    """`<file>` relative to Sahifa's package (`services/x.py`), or None for other code."""
+    """`<file>` relative to Sahifa's package (`services/x.py`) or to the core (`core/x.py`),
+    or None for other code."""
     if not filename or filename.startswith("<"):
         return None
     normal = filename.replace("\\", "/")
-    marker = "/sahifa/"
-    at = normal.rfind(marker)
-    if at < 0:
-        if normal.startswith("sahifa/"):
-            return normal[len("sahifa/") :]
-        return None
-    return normal[at + len(marker) :]
+    found: tuple[int, str] | None = None
+    for marker, prefix in (("/sahifa/", ""), ("/sahifa_core/", "core/")):
+        at = normal.rfind(marker)
+        if at >= 0 and (found is None or at > found[0]):
+            found = (at, prefix + normal[at + len(marker) :])
+    if found is not None:
+        return found[1]
+    if normal.startswith("sahifa/"):
+        return normal[len("sahifa/") :]
+    if normal.startswith("sahifa_core/"):
+        return "core/" + normal[len("sahifa_core/") :]
+    return None
 
 
 def frames_of(exc: BaseException) -> list[str]:
@@ -192,8 +198,8 @@ async def record_api_error(
     now: datetime | None = None,
 ) -> None:
     """Record an unexpected API error; a failure to record never changes the answer."""
-    fields = describe(exc)
     try:
+        fields = describe(exc)
         await record_error(
             sessions,
             source="api",
@@ -219,8 +225,8 @@ async def record_job_error(
     now: datetime | None = None,
 ) -> None:
     """Record a failed job task; a failure to record never hides the task's own failure."""
-    fields = describe(exc)
     try:
+        fields = describe(exc)
         await record_error(
             sessions,
             source="job",

@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..db.models import UptimeState
 from ..logging import get_logger
-from ..settings import Settings
+from ..settings import ACCESS_GATES, Settings
 from .alerts import _post_webhook, sign
 
 log = get_logger("sahifa.uptime")
@@ -29,6 +29,7 @@ log = get_logger("sahifa.uptime")
 PROBE_TIMEOUT_S = 5.0
 DETAIL_CHARS = 300
 STATE_ID = 1
+_gate_logged = False
 
 
 @dataclass
@@ -40,16 +41,43 @@ class UptimeRun:
     alerts: int = 0
 
 
+def gated(settings: Settings) -> bool:
+    """The public `/healthz` answers only behind the basic-auth gate (spec 021, ADR-0021): an
+    unauthenticated probe gets 401 there, so the probe stays off on such installs."""
+    return settings.access_gate in ACCESS_GATES or settings.resolved_auth_mode == "proxy"
+
+
 def configured(settings: Settings) -> bool:
-    """The probe runs only when the webhook and the install's public URL are both set."""
-    return bool(settings.ops_webhook and settings.public_url)
+    """The probe runs only when the webhook and the install's public URL are both set and the
+    public `/healthz` is not behind the basic-auth gate (ADR-0021)."""
+    return bool(settings.ops_webhook and settings.public_url) and not gated(settings)
 
 
-async def probe(public_url: str, timeout_s: float = PROBE_TIMEOUT_S) -> tuple[bool, str]:
+def _log_gated_once() -> None:
+    global _gate_logged
+    if not _gate_logged:
+        _gate_logged = True
+        log.warning(
+            "uptime.disabled",
+            detail=(
+                "the public /healthz is behind the basic-auth gate (SAHIFA_ACCESS_GATE); "
+                "an unauthenticated probe would answer 401, so uptime alerts stay off"
+            ),
+        )
+
+
+async def probe(
+    public_url: str,
+    timeout_s: float = PROBE_TIMEOUT_S,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> tuple[bool, str]:
     """GET `<public_url>/healthz`: healthy when it answers 200 with status and database `ok`."""
     url = f"{public_url.rstrip('/')}/healthz"
     try:
-        async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=False, trust_env=False) as client:
+        async with httpx.AsyncClient(
+            timeout=timeout_s, follow_redirects=False, trust_env=False, transport=transport
+        ) as client:
             response = await client.get(url)
     except httpx.HTTPError as e:
         return False, f"healthz unreachable: {e.__class__.__name__}"
@@ -125,6 +153,9 @@ async def check_uptime(
 ) -> UptimeRun:
     """One check: probe when due, update the state, alert once down and once recovered."""
     if not configured(settings):
+        if settings.ops_webhook and settings.public_url:
+            # Configured, but the gate hides /healthz: say so once, not every minute.
+            _log_gated_once()
         return UptimeRun()
     now = now or datetime.now(UTC)
     run = UptimeRun()
@@ -174,7 +205,7 @@ async def check_uptime(
                     "uptime_recovered",
                     since=since,
                     failures=max(state.alert_failures or 0, streak),
-                    detail=detail,
+                    detail=state.detail,
                     link=link,
                 )
                 if await _deliver(settings, payload, "uptime_recovered"):

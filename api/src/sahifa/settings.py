@@ -189,7 +189,7 @@ class Settings(BaseSettings):
         try:
             return check_webhook(value)
         except AlertError as e:
-            raise ValueError(f"ops_webhook: {e}") from e
+            raise ValueError(f"SAHIFA_OPS_WEBHOOK: {e}") from e
 
     @field_validator("uploads_s3")
     @classmethod

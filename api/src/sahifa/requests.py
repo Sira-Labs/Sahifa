@@ -8,6 +8,7 @@ to the app's recorder (the error tracker); a recorder that fails changes nothing
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import uuid
@@ -32,6 +33,9 @@ INTERNAL_ERROR_MESSAGE = (
     "Whoever runs this install finds it in the API's log under the reference."
 )
 DETAIL_CHARS = 300
+# A recorder that blocks (the database the 500 came from, most likely) must not hold the answer:
+# the caller gets the 500 after this long at the latest, and the failed write is logged.
+CAPTURE_TIMEOUT_S = 2.0
 
 
 def request_id_of(headers: Headers) -> str:
@@ -79,7 +83,10 @@ class RequestIdMiddleware:
                 log.error("api.error", **where, error=type(e).__name__, detail=detail, exc_info=True)
                 if self.capture is not None:
                     try:
-                        await self.capture(scope["method"], scope["path"], request_id, e)
+                        await asyncio.wait_for(
+                            self.capture(scope["method"], scope["path"], request_id, e),
+                            timeout=CAPTURE_TIMEOUT_S,
+                        )
                     except Exception as track:  # the 500 below is the answer either way
                         log.warning("error.track_failed", error=type(track).__name__)
                 if status:

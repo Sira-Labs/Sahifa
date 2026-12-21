@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections.abc import Iterator
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
@@ -12,6 +14,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.engine import Engine
 
+from sahifa import jobs
 from sahifa.db import Database
 from sahifa.db.migrate import upgrade
 from sahifa.requests import RequestIdMiddleware
@@ -206,3 +209,70 @@ async def test_recording_failure_does_not_change_the_500(tmp_path: Path) -> None
     body = response.json()
     assert body["detail"] == "internal_error" and body["request_id"]
     assert seen == [("GET", "/boom", response.headers["X-Request-ID"], "ValueError")]
+
+
+async def test_a_blocking_recorder_does_not_delay_the_500(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A recorder stuck on the database it came from: the caller still gets the 500 at once."""
+    from httpx import ASGITransport
+    from starlette.applications import Starlette
+    from starlette.requests import Request
+    from starlette.responses import Response
+    from starlette.routing import Route
+    from starlette.types import ASGIApp
+
+    from sahifa import requests as requests_module
+
+    monkeypatch.setattr(requests_module, "CAPTURE_TIMEOUT_S", 0.05)
+    held = asyncio.Event()
+
+    async def capture(method: str, path: str, request_id: str, exc: BaseException) -> None:
+        await held.wait()
+
+    async def boom(request: Request) -> Response:
+        raise ValueError("no")
+
+    routes = Starlette(routes=[Route("/boom", boom)])
+    routes.add_middleware(RequestIdMiddleware, capture=capture)
+    app: ASGIApp = routes
+    started = time.monotonic()
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+            response = await c.get("/boom")
+        assert response.status_code == 500 and response.json()["request_id"]
+        assert time.monotonic() - started < 1.0
+    finally:
+        held.set()
+
+
+async def test_a_tracked_job_failure_is_recorded_and_raised(owner: Engine) -> None:
+    """The worker's periodic wrapper records the task's error and still fails the job."""
+    db = database()
+    settings = settings_for()
+    runtime = jobs.Runtime(settings=settings, sessions=db.system)
+
+    async def failing() -> None:
+        raise RuntimeError("the reaper could not reach the database")
+
+    try:
+        with pytest.raises(RuntimeError):
+            await jobs._tracked(runtime, "reap", failing)
+        rows = sql(owner, "SELECT source, task, error_type, message, count FROM error_events")
+        assert rows == [("job", "reap", "RuntimeError", "the reaper could not reach the database", 1)]
+    finally:
+        await db.dispose()
+
+
+async def test_an_exception_that_cannot_be_described_still_records_nothing_breaks(owner: Engine) -> None:
+    """`describe()` runs inside the guard: a broken exception text never hides the job's own error."""
+    db = database()
+    settings = settings_for()
+
+    class BrokenTextError(Exception):
+        def __str__(self) -> str:
+            raise RuntimeError("no text")
+
+    try:
+        await record_job_error(db.system, settings, "reap", BrokenTextError())
+        assert sql(owner, "SELECT count(*) FROM error_events")[0][0] == 0
+    finally:
+        await db.dispose()

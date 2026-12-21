@@ -134,6 +134,8 @@ async def test_recovery_alerts_once_and_clears(owner: Engine, posted: Posted) ->
         assert run.checked and run.ok is True and run.alerts == 1
         assert posted.payloads()[1]["event"] == "uptime_recovered"
         assert posted.payloads()[1]["since"] == T0.isoformat()
+        # The recovered webhook names the outage's last failure, not the healthy probe's "ok".
+        assert posted.payloads()[1]["detail"] == "healthz answered HTTP 503"
         row = sql(owner, "SELECT consecutive_failures, alerted_at, down_since, detail FROM uptime_state")
         assert row[0] == (0, None, None, None)
         assert sql(owner, "SELECT last_ok_at FROM uptime_state")[0][0] == t_ok
@@ -189,6 +191,22 @@ async def test_no_webhook_or_no_public_url_does_nothing(owner: Engine, posted: P
         ):
             run = await check_uptime(db.system, settings, now=T0, probe_fn=probe)
             assert not run.checked and not calls
+        assert sql(owner, "SELECT count(*) FROM uptime_state")[0][0] == 0
+        assert not posted.calls
+    finally:
+        await db.dispose()
+
+
+async def test_a_basic_auth_gated_install_probes_nothing(owner: Engine, posted: Posted) -> None:
+    """The gate hides /healthz behind basic auth (spec 021, ADR-0021): no probe, no false down."""
+    db = database()
+    settings = settings_for(access_gate="basic-auth-at-proxy")
+    probe, calls = fake_probe(False)
+    try:
+        for k in range(4):
+            run = await check_uptime(db.system, settings, now=T0 + timedelta(minutes=6 * k), probe_fn=probe)
+            assert not run.checked and run.alerts == 0
+        assert not calls
         assert sql(owner, "SELECT count(*) FROM uptime_state")[0][0] == 0
         assert not posted.calls
     finally:

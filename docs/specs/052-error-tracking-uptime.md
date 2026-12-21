@@ -46,14 +46,19 @@ answering is known before a user says so.
   reason `prod_problems` lists.
 - Probing is on only when `SAHIFA_OPS_WEBHOOK` and `SAHIFA_PUBLIC_URL` are both set: the
   probe reads `<SAHIFA_PUBLIC_URL>/healthz`, the address users reach.
+- Not on an install behind the basic-auth gate (`SAHIFA_ACCESS_GATE=basic-auth-at-proxy`, or
+  `SAHIFA_AUTH_MODE=proxy`, spec 021): there the proxy asks for the password on every path,
+  `/healthz` included, so an unauthenticated probe would answer 401 and alert a false down.
+  The probe stays off on such installs and one `uptime.disabled` warning says why (ADR-0021).
 
 ### Table `error_events` — instance-wide, no workspace, no row-level security
 
 One row per fingerprint: the error's cause. Columns: `id`, `source` (`api` or `job`),
 `error_type` (the exception class name), `task` (the job's task name; null for `api`),
 `location` (`<module file>:<line>` of the innermost frame in Sahifa's own code, e.g.
-`services/scans.py:123`), `message` (first line of the exception text, redacted, at most 300
-characters), `frames` (the 20 innermost frames, `<file>:<line>` each, innermost first), `method`,
+`services/scans.py:123` in the API or `core/checks/rules.py:45` in the core), `message` (first
+line of the exception text, redacted, at most 300 characters), `frames` (the 20 innermost
+frames, `<file>:<line>` each, innermost first), `method`,
 `path` (the request path with UUIDs and long hex ids written as `{id}`; no query string),
 `request_id`, `commit`, `count`, `first_seen_at`, `last_seen_at`, `created_at`.
 `fingerprint` is unique: `sha256` over `source`, `error_type`, `location` and `task`.
@@ -73,7 +78,13 @@ variables.
   nothing in the answer: the caller still gets the 500 with its reference.
 - **Jobs:** `run_scan`, `reap`, `clean_uploads`, `run_due_schedules`, `deliver_alerts` and
   `check_uptime` record an error they raise (`source` `job`, `task` the task name) and
-  re-raise it, so Procrastinate still marks the job failed.
+  re-raise it, so Procrastinate still marks the job failed. In inline mode the api's own loops
+  for `clean_uploads`, `run_due_schedules`, `deliver_alerts` and `check_uptime` record the
+  same way before they log the failure and go on.
+- A failure to record (the database is often the cause of the error itself) is logged as
+  `error.track_failed` and never raises out of the recorder: `describe()` runs inside that
+  guard too, and the API's guard waits at most `CAPTURE_TIMEOUT_S` (2 s) for the recorder
+  before it answers the 500.
 - Writing an event (both sources) is an upsert on `fingerprint`: a known cause increments
   `count` and moves `last_seen_at` (and the message, `request_id`, `commit` to the latest);
   a new cause inserts a row with `count` 1. After the write, rows beyond the newest
@@ -101,8 +112,10 @@ report in the owed or delivered down alert, kept for the recovery payload).
 task) and, in inline mode, from the api's own loop. Two processes never probe or alert at the
 same time: a transaction-level advisory lock around the whole check serialises them, so the
 second finds the state the first committed.
-1. Off unless `SAHIFA_OPS_WEBHOOK` and `SAHIFA_PUBLIC_URL` are set. A check less than
-   `SAHIFA_UPTIME_INTERVAL_MINUTES` after `last_check_at` does nothing.
+1. Off unless `SAHIFA_OPS_WEBHOOK` and `SAHIFA_PUBLIC_URL` are set and the public `/healthz`
+   is not behind the basic-auth gate (ADR-0021; then nothing is probed, no state written and
+   `uptime.disabled` is logged once). A check less than `SAHIFA_UPTIME_INTERVAL_MINUTES` after
+   `last_check_at` does nothing.
 2. Probes `GET <public_url>/healthz` with a 5 s timeout, no redirects and no proxy from the
    environment. Healthy when it answers 200 with JSON `status == "ok"` and
    `database == "ok"`; anything else (a non-200, another status, a timeout, a refused
@@ -126,7 +139,9 @@ second finds the state the first committed.
    `X-Sahifa-Signature: sha256=<hmac>` (the body, with `SAHIFA_OPS_SECRET`) when the secret is
    set. It goes through the public-host rule of spec 035 (every resolved address global) and
    a non-2xx answer is a failed send. Logs: `uptime.down` and `uptime.recovered` (warning and
-   info), `uptime.alert_failed` (warning, with the reason).
+   info), `uptime.alert_failed` (warning, with the reason), `uptime.disabled` (warning, once,
+   on a gated install). The `uptime_recovered` payload's `detail` is the outage's last failure
+   reason (`state.detail`), not the healthy probe's `ok`.
 - In inline mode the api probes itself: an api process that is gone cannot send its own
   `uptime_down`; a queue-mode install (the worker probes) alerts on an api that stopped. In
   both, an external monitor against `/healthz` remains the operator's backstop.
@@ -160,8 +175,8 @@ second finds the state the first committed.
    tries again — the pending down alert goes out first, then the recovery; a healthy probe
    before the threshold clears `down_since` and `detail` so a later outage starts fresh.
 10. A check within `SAHIFA_UPTIME_INTERVAL_MINUTES` of the last one probes nothing and sends
-    nothing; without `SAHIFA_OPS_WEBHOOK` or `SAHIFA_PUBLIC_URL` the job does nothing and
-    writes no state.
+    nothing; without `SAHIFA_OPS_WEBHOOK` or `SAHIFA_PUBLIC_URL`, or behind the basic-auth
+    gate (ADR-0021), the job does nothing and writes no state.
 11. `make lint`, `make test` and CI pass; the settings test of the schema revision reads
     `0023`.
 
@@ -173,7 +188,9 @@ second finds the state the first committed.
   message is redacted and the path normalised.
 - [x] `GET /api/errors` is admin-only, filters by `source` and `limit`, newest first.
 - [x] `uptime_state` holds the streak and the alert state; `check_uptime` alerts once at the
-  threshold, once on recovery, retries a failed send, and respects the interval.
+  threshold, once on recovery, retries a failed send, and respects the interval. Behind the
+  basic-auth gate the probe stays off and writes no state (ADR-0021); `probe()` itself is
+  tested against a mock transport.
 - [x] The webhook is signed with `SAHIFA_OPS_SECRET` when set and goes through the
   public-host rule; the settings validate and `prod_problems` names a placeholder secret.
 - [x] The worker runs `check_uptime` every minute and the inline api's loop does in inline
@@ -185,23 +202,37 @@ second finds the state the first committed.
 
 Unit (`api/tests/test_errors_unit.py`): `test_message_is_redacted` (token, key, secret and
 password values including `?%74oken=`), `test_quoted_secret_values_are_redacted` (double and
-single quotes, an unclosed quote), `test_path_is_normalised` (UUIDs and long hex ids become
-`{id}`, the query is dropped), `test_location_and_frames_name_the_app_frames` (innermost
-first, no source line), `test_frames_keep_the_innermost_twenty` (a deeper traceback keeps the
-raise site and drops the outer frames), `test_fingerprint_groups_one_cause` (same cause equal,
-another location or task different).
+single quotes, an unclosed quote), `test_bracket_parameter_names_are_redacted`
+(`api[token]=…`), `test_path_is_normalised` (UUIDs and long hex ids become `{id}`, the query is
+dropped), `test_location_and_frames_name_the_app_frames` (innermost first, no source line),
+`test_frames_keep_the_innermost_twenty` (a deeper traceback keeps the raise site and drops the
+outer frames), `test_core_frames_are_named_like_the_api_frames` (`core/...`),
+`test_fingerprint_groups_one_cause` (same cause equal, another location or task different).
+
+Unit (`api/tests/test_uptime_unit.py`): `test_the_ok_answer_is_the_only_healthy_one` (200 with
+`status` and `database` `ok`), `test_everything_but_ok_is_a_failure` (a degraded database,
+another status, a non-object JSON body, a non-JSON body, HTTP 503 and 401),
+`test_a_redirect_is_not_followed` (302 is a failure and the target is not requested),
+`test_an_unreachable_healthz_is_a_failure` (`ConnectTimeout`, `ConnectError`),
+`test_a_basic_auth_gate_turns_the_probe_off` (`configured` is False behind the gate).
 
 Integration (`api/tests/test_errors.py`, `@needs_db`): `test_an_api_error_is_recorded_once_per_cause`
 (two recordings of the same cause: one row, count 2; the request's reference kept),
 `test_errors_are_pruned_to_the_keep_setting`, `test_errors_route_is_admin_only` (org admin
 sees them; a viewer gets 403; the source filter and order apply),
 `test_a_job_failure_upserts_a_job_event`, `test_recording_failure_does_not_change_the_500`
-(a recorder that raises: the answer is still the 500 with its reference).
+(a recorder that raises: the answer is still the 500 with its reference),
+`test_a_blocking_recorder_does_not_delay_the_500` (a recorder stuck past `CAPTURE_TIMEOUT_S`),
+`test_a_tracked_job_failure_is_recorded_and_raised` (the `_tracked` wrapper),
+`test_an_exception_that_cannot_be_described_still_records_nothing_breaks`.
 
 Integration (`api/tests/test_uptime.py`, `@needs_db`):
-`test_a_failing_probe_alerts_once_at_the_threshold`, `test_recovery_alerts_once_and_clears`,
+`test_a_failing_probe_alerts_once_at_the_threshold`,
+`test_recovery_alerts_once_and_clears` (the recovered payload keeps the outage's `detail`),
 `test_a_failed_send_is_retried_at_the_next_probe`, `test_the_interval_skips_a_check`,
-`test_no_webhook_or_no_public_url_does_nothing`, `test_the_webhook_is_signed`,
+`test_no_webhook_or_no_public_url_does_nothing`,
+`test_a_basic_auth_gated_install_probes_nothing`,
+`test_the_webhook_is_unsigned_without_a_secret`,
 `test_a_pending_down_is_sent_before_recovery_on_a_healthy_probe`,
 `test_a_failed_recovery_keeps_the_failure_count`,
 `test_a_healthy_probe_before_the_threshold_clears_the_streak`,

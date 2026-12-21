@@ -32,6 +32,10 @@ def test_quoted_secret_values_are_redacted() -> None:
     assert red == "connect failed password=<redacted> token=<redacted> secret=<redacted>"
 
 
+def test_bracket_parameter_names_are_redacted() -> None:
+    assert redact("POST /api/x?api[token]=abc123&page=1") == "POST /api/x?api[token]=<redacted>&page=1"
+
+
 def test_path_is_normalised() -> None:
     ident = "3f2c1a9e-2b44-4d7a-9a1e-2c3d4e5f6a7b"
     assert normalise_path(f"/api/scans/{ident}/report?token=abc#frag") == "/api/scans/{id}/report"
@@ -94,4 +98,28 @@ def test_fingerprint_groups_one_cause() -> None:
     assert a != fingerprint("api", "ValueError", "services/scans.py:11", None)
     assert a != fingerprint("job", "ValueError", "services/scans.py:10", None)
     assert a != fingerprint("api", "ValueError", "services/scans.py:10", "reap")
+    assert a != fingerprint("api", "ValueError", "core/checks/rules.py:5", None)
     assert len(a) == 64
+
+
+def _core_raise() -> BaseException:
+    """An exception raised by a frame whose file is the core package (as an installed core is)."""
+    source = "def fail():\n    raise ValueError('core said no')\n"
+    code = compile(source, "/srv/sahifa/core/src/sahifa_core/checks/rules.py", "exec")
+    space: dict[str, object] = {}
+    exec(code, space)
+    try:
+        fail = space["fail"]
+        assert callable(fail)
+        fail()
+    except ValueError as e:
+        return e
+    raise AssertionError("unreachable")
+
+
+def test_core_frames_are_named_like_the_api_frames() -> None:
+    exc = _core_raise()
+    fields = describe(exc)
+    assert fields["location"] == "core/checks/rules.py:2"
+    assert fields["frames"].splitlines()[0] == "core/checks/rules.py:2"
+    assert frames_of(exc)[0].startswith("core/checks/rules.py:")

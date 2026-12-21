@@ -279,7 +279,7 @@ def test_ops_webhook_and_uptime_defaults() -> None:
         "http://localhost/ops",
         "https://user:pw@hooks.example.org/ops",
     ):
-        with pytest.raises(ValidationError, match="ops_webhook"):
+        with pytest.raises(ValidationError, match="SAHIFA_OPS_WEBHOOK"):
             Settings(ops_webhook=bad)
     with pytest.raises(ValidationError):
         Settings(uptime_failures=0)

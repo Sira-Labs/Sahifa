@@ -59,7 +59,7 @@ from .security import (
 )
 from .services.alerts import deliver_pending
 from .services.connections import register_from_env
-from .services.errors import record_api_error
+from .services.errors import record_api_error, record_job_error
 from .services.scans import ScanRunner, mark_interrupted
 from .services.uploads import clean_uploads
 from .services.uptime import check_uptime
@@ -79,6 +79,7 @@ async def clean_uploads_hourly(db: Database, settings: Settings) -> None:
         try:
             await clean_uploads(db.system, settings)
         except Exception as e:
+            await record_job_error(db.system, settings, "clean_uploads", e)
             log.error("uploads.clean_failed", error=str(e)[:300])
         await asyncio.sleep(CLEAN_EVERY_S)
 
@@ -91,6 +92,7 @@ async def run_schedules_every_minute(db: Database, settings: Settings, runner: S
         try:
             await jobs.run_due_schedules(db.system, settings, runner=runner)
         except Exception as e:
+            await record_job_error(db.system, settings, "run_due_schedules", e)
             log.error("schedule.run_failed", error=str(e)[:300])
 
 
@@ -101,6 +103,7 @@ async def run_alerts_every_minute(db: Database, settings: Settings) -> None:
         try:
             await deliver_pending(db.system, settings)
         except Exception as e:
+            await record_job_error(db.system, settings, "deliver_alerts", e)
             log.error("alert.deliver_failed", error=str(e)[:300])
 
 
@@ -111,6 +114,7 @@ async def run_uptime_every_minute(db: Database, settings: Settings) -> None:
         try:
             await check_uptime(db.system, settings)
         except Exception as e:
+            await record_job_error(db.system, settings, "check_uptime", e)
             log.error("uptime.check_failed", error=str(e)[:300])
 
 
