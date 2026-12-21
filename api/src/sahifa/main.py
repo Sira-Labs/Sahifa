@@ -32,6 +32,7 @@ from .routers import (
     connections,
     contracts,
     custom_checks,
+    errors,
     findings,
     health,
     history,
@@ -58,8 +59,10 @@ from .security import (
 )
 from .services.alerts import deliver_pending
 from .services.connections import register_from_env
+from .services.errors import record_api_error, record_job_error
 from .services.scans import ScanRunner, mark_interrupted
 from .services.uploads import clean_uploads
+from .services.uptime import check_uptime
 from .settings import Settings, get_settings, prod_problems
 
 log = get_logger("sahifa")
@@ -76,6 +79,7 @@ async def clean_uploads_hourly(db: Database, settings: Settings) -> None:
         try:
             await clean_uploads(db.system, settings)
         except Exception as e:
+            await record_job_error(db.system, settings, "clean_uploads", e)
             log.error("uploads.clean_failed", error=str(e)[:300])
         await asyncio.sleep(CLEAN_EVERY_S)
 
@@ -88,6 +92,7 @@ async def run_schedules_every_minute(db: Database, settings: Settings, runner: S
         try:
             await jobs.run_due_schedules(db.system, settings, runner=runner)
         except Exception as e:
+            await record_job_error(db.system, settings, "run_due_schedules", e)
             log.error("schedule.run_failed", error=str(e)[:300])
 
 
@@ -98,7 +103,19 @@ async def run_alerts_every_minute(db: Database, settings: Settings) -> None:
         try:
             await deliver_pending(db.system, settings)
         except Exception as e:
+            await record_job_error(db.system, settings, "deliver_alerts", e)
             log.error("alert.deliver_failed", error=str(e)[:300])
+
+
+async def run_uptime_every_minute(db: Database, settings: Settings) -> None:
+    """Inline mode: the uptime check the worker runs every minute in queue mode (spec 052)."""
+    while True:
+        await asyncio.sleep(SCHEDULES_EVERY_S - time.time() % SCHEDULES_EVERY_S)
+        try:
+            await check_uptime(db.system, settings)
+        except Exception as e:
+            await record_job_error(db.system, settings, "check_uptime", e)
+            log.error("uptime.check_failed", error=str(e)[:300])
 
 
 async def check_rls(db: Database, settings: Settings) -> None:
@@ -164,6 +181,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             stack.callback(scheduler.cancel)
             alerter = asyncio.create_task(run_alerts_every_minute(db, settings))
             stack.callback(alerter.cancel)
+            uptime = asyncio.create_task(run_uptime_every_minute(db, settings))
+            stack.callback(uptime.cancel)
         yield
         await app.state.runner.drain()
     oidc: OidcClient | None = app.state.oidc
@@ -215,9 +234,17 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
         min_free_bytes=settings.min_free_disk_mb * MB,
         writes={DEMO_PATH: DEMO_BYTES},
     )
+
     # Inside the security headers, outside everything else (spec 023): the limits' answers
     # carry the reference, and the 500 it writes for an unexpected error gets the headers.
-    app.add_middleware(RequestIdMiddleware)
+    # Spec 052: that 500's error is also recorded in `error_events`.
+    async def capture_error(method: str, path: str, request_id: str, exc: BaseException) -> None:
+        db: Database | None = getattr(app.state, "db", None)
+        if db is None:
+            return
+        await record_api_error(db.system, settings, method=method, path=path, request_id=request_id, exc=exc)
+
+    app.add_middleware(RequestIdMiddleware, capture=capture_error)
     app.add_middleware(SecurityHeadersMiddleware, docs_enabled=docs)
 
     @app.exception_handler(NoAccessError)
@@ -264,6 +291,7 @@ def create_app(settings: Settings | None = None, *, oidc: OidcClient | None = No
     app.include_router(workspaces.router, dependencies=protected)
     app.include_router(tokens.router, dependencies=protected)
     app.include_router(audit.router, dependencies=protected)
+    app.include_router(errors.router, dependencies=protected)
     app.include_router(invitations.router, dependencies=protected)
     # A signed-in person without a workspace looks up and accepts an invitation (spec 020).
     app.include_router(invitations.token_router)

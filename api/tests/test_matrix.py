@@ -679,6 +679,16 @@ OPS: tuple[Op, ...] = (
         lambda w: ("/api/audit", {"params": {"object_id": w.tree["connection"]}}),
         listed=lambda w: w.tree["audit"],
     ),
+    # Error events (spec 052): instance-wide, no workspace row, an admin of any workspace.
+    Op(
+        "GET",
+        "/api/errors",
+        "admin",
+        "global",
+        200,
+        lambda w: ("/api/errors", {"params": {"limit": 1}}),
+        rls=False,
+    ),
     # Invitations (spec 020)
     Op(
         "POST",

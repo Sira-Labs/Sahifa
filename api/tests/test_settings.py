@@ -259,6 +259,46 @@ def test_prod_refuses_placeholder_uploads_s3_key(monkeypatch: pytest.MonkeyPatch
     assert prod_problems(good) == []
 
 
+def test_ops_webhook_and_uptime_defaults() -> None:
+    s = Settings()
+    assert (s.ops_webhook, s.ops_secret, s.uptime_interval_minutes, s.uptime_failures, s.error_keep) == (
+        None,
+        None,
+        5,
+        3,
+        200,
+    )
+    assert Settings(ops_webhook="https://hooks.example.org/ops").ops_webhook == (
+        "https://hooks.example.org/ops"
+    )
+    assert Settings(ops_webhook="  ").ops_webhook is None
+    for bad in (
+        "not-a-url",
+        "ftp://hooks.example.org/ops",
+        "http://127.0.0.1:9000/ops",
+        "http://localhost/ops",
+        "https://user:pw@hooks.example.org/ops",
+    ):
+        with pytest.raises(ValidationError, match="SAHIFA_OPS_WEBHOOK"):
+            Settings(ops_webhook=bad)
+    with pytest.raises(ValidationError):
+        Settings(uptime_failures=0)
+    with pytest.raises(ValidationError):
+        Settings(uptime_interval_minutes=0)
+    with pytest.raises(ValidationError):
+        Settings(error_keep=1)
+
+
+def test_prod_refuses_placeholder_ops_secret() -> None:
+    base = {"env": "prod", "database_url": STRONG, "access_gate": "basic-auth-at-proxy"}
+    bad = Settings(**base, ops_secret="changeme")
+    assert prod_problems(bad) == ["SAHIFA_OPS_SECRET (missing, placeholder or under 16 chars)"]
+    short = Settings(**base, ops_secret="short-one")
+    assert any("SAHIFA_OPS_SECRET" in p for p in prod_problems(short))
+    good = Settings(**base, ops_secret="ops" + "-signing-" + "0123456789abcdef")
+    assert prod_problems(good) == []
+
+
 def test_backup_settings_default_to_off() -> None:
     settings = Settings(database_url=STRONG)
     assert settings.backup_target == ""

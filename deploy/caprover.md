@@ -195,6 +195,10 @@ Rules:
     | `SAHIFA_LLM_BASE_URL`, `SAHIFA_LLM_MODEL` | unset | an OpenAI-compatible endpoint and model for the LLM gateway (spec 039); unset, the gateway is off and the routes answer 503 `llm_not_configured` |
     | `SAHIFA_LLM_API_KEY` | unset | sent as `Authorization: Bearer` to that endpoint; never stored or logged |
     | `SAHIFA_LLM_TIMEOUT_S`, `SAHIFA_LLM_MAX_OUTPUT_TOKENS` | `30`, `1024` | timeout per request and the `max_tokens` of a request |
+    | `SAHIFA_OPS_WEBHOOK` | unset | the install's own alert webhook (spec 052): `uptime_down` after `SAHIFA_UPTIME_FAILURES` failed probes of `<SAHIFA_PUBLIC_URL>/healthz` and `uptime_recovered` when it answers again. Unset (or without `SAHIFA_PUBLIC_URL`), no probe runs. **Off behind the basic-auth gate** (section 4a): the gate hides `/healthz`, so an unauthenticated probe would answer 401 (ADR-0021); use an external monitor with the password there |
+    | `SAHIFA_OPS_SECRET` | unset | signs the alert body in `X-Sahifa-Signature` (`sha256=<hmac>`, spec 035); in prod it must be 16 characters or more and no placeholder |
+    | `SAHIFA_UPTIME_INTERVAL_MINUTES`, `SAHIFA_UPTIME_FAILURES` | `5`, `3` | minutes between two probes and consecutive failures before `uptime_down` |
+    | `SAHIFA_ERROR_KEEP` | `200` | how many distinct errors `GET /api/errors` keeps (older ones by last seen are pruned) |
     | `SAHIFA_LOG_LEVEL` | `info` | |
 
     **Upload size at nginx.** CapRover's nginx refuses request bodies above its

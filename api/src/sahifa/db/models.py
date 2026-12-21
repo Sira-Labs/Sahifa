@@ -65,6 +65,8 @@ ALERT_KINDS = ("email", "webhook")
 # What triggers an alert: a finding opened or reopened, or the store's score dropping beyond its interval.
 ALERT_EVENTS = ("finding_opened", "finding_reopened", "score_drop")
 ALERT_STATUSES = ("pending", "sent", "failed")
+# Error events (spec 052): an unexpected error in a request, or a job task that raised.
+ERROR_SOURCES = ("api", "job")
 # The scanner's actions (past tense), then people's (imperative), as for check events.
 FINDING_ACTIONS = (
     "opened",
@@ -838,3 +840,50 @@ class LineageEdge(Base):
     expression: Mapped[str | None] = mapped_column(Text)
     scan_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("scans.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ErrorEvent(Base):
+    """One cause of an error, with its count (spec 052): the API's unexpected errors and the
+    failures of the job tasks. Instance-wide and not under row-level security: it holds no
+    workspace's data — the type, the message (redacted), file and line frames, the method and
+    the normalised path, the request reference and the commit, never a body, header or query.
+    `fingerprint` names the cause (source, type, location, task) and is unique."""
+
+    __tablename__ = "error_events"
+    __table_args__ = (
+        CheckConstraint(f"source IN {ERROR_SOURCES}", name="ck_error_events_source"),
+        Index("ix_error_events_last_seen", text("last_seen_at DESC")),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    source: Mapped[str] = mapped_column(String(10))
+    error_type: Mapped[str] = mapped_column(Text)
+    task: Mapped[str | None] = mapped_column(Text)
+    location: Mapped[str] = mapped_column(Text)
+    message: Mapped[str] = mapped_column(Text)
+    frames: Mapped[str] = mapped_column(Text)
+    method: Mapped[str | None] = mapped_column(Text)
+    path: Mapped[str | None] = mapped_column(Text)
+    request_id: Mapped[str | None] = mapped_column(Text)
+    commit: Mapped[str | None] = mapped_column(Text)
+    fingerprint: Mapped[str] = mapped_column(Text, unique=True)
+    count: Mapped[int] = mapped_column(Integer, server_default=text("1"))
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class UptimeState(Base):
+    """The health probe's streak and alert state (spec 052): one row, id 1."""
+
+    __tablename__ = "uptime_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    down_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_ok_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    alerted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    detail: Mapped[str | None] = mapped_column(Text)
+    down_owed: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
+    alert_failures: Mapped[int | None] = mapped_column(Integer)
