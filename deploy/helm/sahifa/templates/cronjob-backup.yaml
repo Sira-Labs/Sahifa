@@ -1,0 +1,71 @@
+{{- if .Values.backup.enabled }}
+{{- if not .Values.backup.schedule }}
+{{- fail "backup.schedule is required when backup.enabled is true: name a cron expression such as \"0 2 * * *\" (spec 054)" }}
+{{- end }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  # Kubernetes limits a CronJob name to 52 characters (the Jobs it creates add a timestamp
+  # to it); the fullname is cut to 45 before the suffix when it is longer (spec 054).
+  name: {{ printf "%s-backup" (include "sahifa.fullname" . | trunc 45 | trimSuffix "-") }}
+  labels:
+    {{- include "sahifa.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backup
+spec:
+  schedule: {{ .Values.backup.schedule | quote }}
+  {{- with .Values.backup.timeZone }}
+  timeZone: {{ . | quote }}
+  {{- end }}
+  # Never two dumps at once: the second would prune the first's file while it is still being
+  # written, and both would run pg_dump against the database (spec 054).
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: {{ .Values.backup.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ .Values.backup.failedJobsHistoryLimit }}
+  jobTemplate:
+    spec:
+      backoffLimit: {{ .Values.backup.backoffLimit }}
+      {{- if gt (int .Values.backup.activeDeadlineSeconds) 0 }}
+      activeDeadlineSeconds: {{ .Values.backup.activeDeadlineSeconds }}
+      {{- end }}
+      template:
+        metadata:
+          labels:
+            {{- include "sahifa.labels" . | nindent 12 }}
+            app.kubernetes.io/component: backup
+        spec:
+          restartPolicy: OnFailure
+          # fsGroup lets the image's user (uid 10001) write the mounted backup claim.
+          securityContext:
+            fsGroup: 10001
+          containers:
+            - name: backup
+              image: {{ include "sahifa.apiImage" . }}
+              imagePullPolicy: IfNotPresent
+              # Replaces the image's CMD (sahifa-api): no migration and no uvicorn, the backup
+              # module dumps the database straight away with the image's pg_dump 17 (spec 051).
+              command: ["python", "-m", "sahifa.backup", "dump"]
+              envFrom:
+                - configMapRef:
+                    name: {{ include "sahifa.fullname" . }}-config
+                - secretRef:
+                    name: {{ include "sahifa.secretName" . }}
+              env:
+                - name: SAHIFA_ENV
+                  value: prod
+                {{- with (include "sahifa.databaseEnv" .) }}
+                {{- . | nindent 16 }}
+                {{- end }}
+              {{- if .Values.backup.existingClaim }}
+              volumeMounts:
+                - name: backup
+                  mountPath: {{ .Values.backup.mountPath | quote }}
+              {{- end }}
+              resources:
+                {{- toYaml .Values.backup.resources | nindent 16 }}
+          {{- if .Values.backup.existingClaim }}
+          volumes:
+            - name: backup
+              persistentVolumeClaim:
+                claimName: {{ .Values.backup.existingClaim }}
+          {{- end }}
+{{- end }}

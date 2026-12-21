@@ -79,6 +79,14 @@ docker compose exec -T api python -m sahifa.backup list
 
 - `SAHIFA_BACKUP_S3` and `SAHIFA_BACKUP_DIR` are alternatives: with both set the api refuses
   to start. Left blank, nothing changes and the plain commands above are the way.
+- **Kubernetes (Helm chart):** `backup.enabled=true` renders a CronJob that runs this command
+  nightly in the api image (`deploy/helm/sahifa/README.md`, spec 054). `SAHIFA_BACKUP_KEY` and
+  `SAHIFA_BACKUP_S3` go in the chart's `existingSecret`; for `SAHIFA_BACKUP_DIR` name a claim in
+  `backup.existingClaim`, mounted at `backup.mountPath` (`/backup` by default) — the Secret's
+  `SAHIFA_BACKUP_DIR` must name that path. `backup.schedule` (default `0 2 * * *`) and
+  `backup.timeZone` (default `UTC`; example `Europe/Berlin`, Kubernetes 1.27+) set when it
+  runs; the cluster keeps the job's logs
+  (`kubectl -n sahifa logs job/<name>`).
 - `SAHIFA_BACKUP_DIR` is a path **inside the api container**: mount a host directory there,
   for example in `deploy/compose.override.yaml` (the production stack's `api` service only
   mounts `data:/data`):

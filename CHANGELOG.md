@@ -7,6 +7,15 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **A backup CronJob in the Helm chart** (spec 054). `backup.enabled=true` renders a `batch/v1`
+  CronJob (`<fullname>-backup`, `concurrencyPolicy: Forbid`) that runs `python -m sahifa.backup
+  dump` in the api image on `backup.schedule` (default `0 2 * * *`, `backup.timeZone` default
+  `UTC` or an IANA zone — Kubernetes 1.27+) — the encrypted backup of spec 051 without a host
+  cron entry. It takes
+  `SAHIFA_BACKUP_S3` and `SAHIFA_BACKUP_KEY` from the existing Secret; for `SAHIFA_BACKUP_DIR`
+  name a claim in `backup.existingClaim`, mounted at `backup.mountPath` (`/backup` by default,
+  `fsGroup: 10001`). `backup.activeDeadlineSeconds` (3600), `backup.backoffLimit` (2) and the
+  job history limits (3 each) are values; the chart README and the backup guide document them.
 - **Column lineage in the console** (spec 053). A finding's page (`/findings/{id}`) follows
   the stored lineage upstream: a **Root cause upstream** panel lists each upstream column with
   its depth, path and `root` tag and links an open finding on it (`Open {severity} finding`),

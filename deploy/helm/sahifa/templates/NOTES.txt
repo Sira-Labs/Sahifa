@@ -37,3 +37,16 @@ uploads to reach a worker on another node, set SAHIFA_UPLOADS_S3 in the Secret (
 name a ReadWriteMany uploads.existingClaim. A stopping pod waits up to
 {{ .Values.worker.terminationGracePeriodSeconds }} s for its running scan.
 {{- end }}
+{{- if .Values.backup.enabled }}
+
+A backup CronJob ({{ include "sahifa.fullname" . }}-backup) runs `python -m sahifa.backup dump` in
+the api image on schedule "{{ .Values.backup.schedule }}"{{ with .Values.backup.timeZone }} ({{ . }}){{ end }}. The Secret {{ include "sahifa.secretName" . }} must hold
+SAHIFA_BACKUP_KEY and one target: SAHIFA_BACKUP_S3, or SAHIFA_BACKUP_DIR{{ if .Values.backup.existingClaim }} set to
+{{ .Values.backup.mountPath }}, where the claim {{ .Values.backup.existingClaim }} is mounted{{ else }} with a claim
+name in backup.existingClaim and the same path in backup.mountPath (without a claim a local
+directory lives in the pod and is lost with it){{ end }}. Restore: docs/guides/backup-and-restore.md.
+{{- else }}
+
+No backup CronJob runs (backup.enabled=false): with SAHIFA_BACKUP_KEY and a target in the Secret,
+set backup.enabled=true to dump the database nightly (spec 054).
+{{- end }}
