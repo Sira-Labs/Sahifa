@@ -30,6 +30,7 @@ ScanExecution = Literal["inline", "queue"]
 SESSION_SECRET_MIN = 32
 CLIENT_SECRET_MIN = 16
 S3_SECRET_MIN = 16
+BACKUP_KEY_MIN = 16
 
 
 class Settings(BaseSettings):
@@ -55,6 +56,14 @@ class Settings(BaseSettings):
     # Spec 049: uploads go to this S3 location (`s3://bucket/prefix?credentials=…`) instead of
     # the local `data_dir/uploads`; blank keeps the local folder.
     uploads_s3: str = ""
+    # Spec 051: encrypted backups go to this S3 location or to `backup_dir`, at most one of
+    # the two; `backup_key` is the passphrase they are encrypted with (at least 16 chars).
+    backup_s3: str = ""
+    backup_dir: str = ""
+    backup_key: SecretStr | None = None
+    backup_keep: int = Field(default=14, ge=1)
+    pg_dump: str = "pg_dump"
+    pg_restore: str = "pg_restore"
     # Spec 012: token buckets per session or address; `rate_scans_per_hour` per user.
     rate_limits: bool = True
     rate_scans_per_hour: int = Field(default=60, ge=1)
@@ -175,6 +184,29 @@ class Settings(BaseSettings):
             raise ValueError(f"uploads_s3: {e}") from e
         return text
 
+    @field_validator("backup_s3")
+    @classmethod
+    def _backup_s3(cls, value: str) -> str:
+        """Spec 051: blank, or an s3:// location the backups can be written to."""
+        text = value.strip()
+        if not text:
+            return ""
+        from sahifa_core.errors import UsageError
+
+        from .services.s3 import S3Uploads
+
+        try:
+            S3Uploads.from_url(text, what="backups")
+        except UsageError as e:
+            raise ValueError(f"backup_s3: {e}") from e
+        return text
+
+    @field_validator("backup_dir", mode="before")
+    @classmethod
+    def _backup_dir(cls, value: object) -> str:
+        """Spec 051: blank, or a directory path on disk (kept as given, expanded later)."""
+        return str(value).strip() if value is not None else ""
+
     @field_validator("session_idle", "session_absolute", mode="before")
     @classmethod
     def _duration(cls, value: object) -> object:
@@ -205,6 +237,24 @@ class Settings(BaseSettings):
         if self.database_password is not None:
             self.database_url = _with_password(self.database_url, self.database_password.get_secret_value())
         return self
+
+    @model_validator(mode="after")
+    def _backup_target_and_key(self) -> Settings:
+        """Spec 051: one backup target at most, and the passphrase is long enough when set."""
+        if self.backup_s3 and self.backup_dir:
+            raise ValueError("backup_s3 and backup_dir: set one backup target, not both")
+        if self.backup_key is not None:
+            value = self.backup_key.get_secret_value()
+            if not value.strip():
+                self.backup_key = None
+            elif len(value) < BACKUP_KEY_MIN:
+                raise ValueError(f"backup_key must be at least {BACKUP_KEY_MIN} characters")
+        return self
+
+    @property
+    def backup_target(self) -> str:
+        """The configured backup target: `backup_s3`, `backup_dir` or "" (spec 051)."""
+        return self.backup_s3 or self.backup_dir
 
     @property
     def resolved_auth_mode(self) -> AuthMode:
@@ -342,11 +392,18 @@ def prod_problems(settings: Settings) -> list[str]:
         problems += _s3_problems(name, url)
     if settings.uploads_s3:
         problems += _uploads_s3_problems(settings.uploads_s3)
+    if settings.backup_s3:
+        problems += _uploads_s3_problems(settings.backup_s3, name="SAHIFA_BACKUP_S3")
+    if settings.backup_target:
+        key = settings.backup_key.get_secret_value() if settings.backup_key else None
+        if key is None or _placeholder_secret(key, BACKUP_KEY_MIN):
+            problems.append("SAHIFA_BACKUP_KEY (missing, short or placeholder passphrase)")
     return problems
 
 
-def _uploads_s3_problems(url: str) -> list[str]:
-    """Spec 049: the upload bucket set in prod must be usable, with a real secret key."""
+def _uploads_s3_problems(url: str, name: str = "SAHIFA_UPLOADS_S3") -> list[str]:
+    """Spec 049: the upload bucket set in prod must be usable, with a real secret key.
+    Spec 051: the same for the backup bucket, whose setting is named by `name`."""
     from sahifa_core.connectors.remote import DEFAULT_CREDENTIALS
     from sahifa_core.connectors.remote import parse as parse_remote
     from sahifa_core.errors import UsageError
@@ -354,12 +411,12 @@ def _uploads_s3_problems(url: str) -> list[str]:
     try:
         access = parse_remote(url).access
     except UsageError as e:
-        return [f"SAHIFA_UPLOADS_S3 ({e})"]
+        return [f"{name} ({e})"]
     if access is None or access.key_id is None or access.secret is None:
-        return ["SAHIFA_UPLOADS_S3 (needs S3 credentials: <PREFIX>_ACCESS_KEY_ID and _SECRET_ACCESS_KEY)"]
+        return [f"{name} (needs S3 credentials: <PREFIX>_ACCESS_KEY_ID and _SECRET_ACCESS_KEY)"]
     if _placeholder_secret(access.secret, S3_SECRET_MIN):
         prefix = dict(parse_qsl(urlsplit(url).query)).get("credentials", DEFAULT_CREDENTIALS)
-        return [f"{prefix}_SECRET_ACCESS_KEY of SAHIFA_UPLOADS_S3 (short or placeholder)"]
+        return [f"{prefix}_SECRET_ACCESS_KEY of {name} (short or placeholder)"]
     return []
 
 
