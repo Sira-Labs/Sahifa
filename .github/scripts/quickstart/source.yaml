@@ -1,6 +1,15 @@
 # The CI job `quickstart` only (spec 021): a Postgres source next to the bundle, holding the
 # faulty shop, reachable from the api and the worker as `source`.
 services:
+  web:
+    # The GitHub-hosted runner's egress proxy listens on 127.0.0.2:443 before the job starts
+    # (actions/runner-images#15496), and a listener on one address makes Docker's bind of
+    # 0.0.0.0:443 fail. Publish the same ports on the loopback address only; the bundle in
+    # deploy/compose.yaml still maps 80 and 443 on all addresses. `!override` replaces the
+    # base file's list instead of appending to it.
+    ports: !override
+      - "127.0.0.1:80:80"
+      - "127.0.0.1:443:443"
   source:
     image: postgres:17
     environment:

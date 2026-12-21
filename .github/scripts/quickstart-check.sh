@@ -25,30 +25,15 @@ compose=(docker compose -p sahifa-quickstart -f compose.yaml -f compose.override
 
 # What listens on the TCP ports the bundle publishes (80, 443), one line per socket; empty
 # when both are free. With sudo the lines name the process, which a plain user may not see.
+# A failed job prints this: on a red run it named `outbound-proxy` on 127.0.0.2:443, the
+# hosted runner's egress proxy (actions/runner-images#15496), which is why the CI-only
+# override publishes the bundle's web ports on 127.0.0.1 (quickstart/source.yaml).
 listeners() {
   local ss=(ss)
   sudo -n true 2>/dev/null && ss=(sudo -n ss)
   # The local address (0.0.0.0:443, [::]:80) is column 4 of `ss`, or column 5 when it prints
   # the protocol first.
   "${ss[@]}" -H -lntp 2>/dev/null | awk '$4 ~ /:(80|443)$/ || $5 ~ /:(80|443)$/' || true
-}
-
-# A hosted runner sometimes still holds port 443 when the job starts, and Docker then refuses
-# to start `web` ("address already in use"). Wait for the ports and name the holder, so a
-# start that still fails says why.
-wait_for_ports() {
-  local held
-  for _ in $(seq 60); do
-    held=$(listeners)
-    [[ -z $held ]] && return 0
-    sleep 2
-  done
-  # Once more after the last sleep, so a port freed during it still counts.
-  held=$(listeners)
-  [[ -z $held ]] && return 0
-  echo "quickstart: FAIL, ports 80 and 443 are not free after two minutes:" >&2
-  echo "$held" >&2
-  return 1
 }
 
 cleanup() {
@@ -116,13 +101,12 @@ chmod 777 exports
 # Step 4: start.
 held=$(listeners)
 if [[ -n $held ]]; then
-  echo "quickstart: ports 80 or 443 are in use before the start, waiting:" >&2
+  echo "quickstart: ports 80 or 443 are in use before the start:" >&2
   echo "$held" >&2
 fi
-wait_for_ports
 "${compose[@]}" up -d
 for _ in $(seq 90); do
-  code=$(curl -s -o /dev/null -w '%{http_code}' -u "me:$password" http://localhost/api/version || true)
+  code=$(curl -s -o /dev/null -w '%{http_code}' -u "me:$password" http://127.0.0.1/api/version || true)
   [[ $code == 200 ]] && break
   sleep 2
 done
@@ -130,11 +114,11 @@ done
 echo "quickstart: the bundle answers through the gate"
 
 # Step 5: test the logins and scan.
-python3 "$here/quickstart/check_api.py" http://localhost me "$password"
+python3 "$here/quickstart/check_api.py" http://127.0.0.1 me "$password"
 
 # docs/guides/backup-and-restore.md (spec 023): back up, restore, and the scans are still there.
 scans() {
-  curl -fsS -u "me:$password" "http://localhost/api/scans?limit=100" |
+  curl -fsS -u "me:$password" "http://127.0.0.1/api/scans?limit=100" |
     python3 -c 'import json, sys; print(" ".join(sorted(s["id"] + ":" + s["status"] for s in json.load(sys.stdin)["items"])))'
 }
 before=$(scans)
