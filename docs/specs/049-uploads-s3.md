@@ -161,8 +161,8 @@ Unit (`core/tests/test_remote.py`): `test_a_remote_object_takes_its_name_from_na
 - The two-node install story of S12-2 (the next spec; it uses this setting instead of a
   `ReadWriteMany` claim).
 - Presigned URLs, multipart uploads above one PUT, server-side encryption settings,
-  bucket creation and lifecycle rules (bucket policy), and moving existing local uploads
-  to the bucket.
+  bucket creation and lifecycle rules (bucket policy); moving existing local uploads to the
+  bucket is spec 056.
 - Changes to the Helm chart: `SAHIFA_UPLOADS_S3` and the `<PREFIX>_*` keys reach the pods
   through `existingSecret` already.
 - Changes to `deploy/compose.yaml` or `deploy/caprover.md` (the local folder stays the

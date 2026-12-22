@@ -7,6 +7,18 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Moving existing local uploads into the bucket** (spec 056). `python -m sahifa.uploads move
+  [--dry-run]` PUTs every `upload-` connection whose files still lie in
+  `SAHIFA_DATA_DIR/uploads/<batch>/` to `SAHIFA_UPLOADS_S3` under the key an upload of spec
+  049 uses (`<batch>/<file name>`), rewrites the connection's `paths` and `names` to the
+  bucket's locations (`files` and other keys such as `demo` stay), commits, and only then
+  deletes the local folder through the clean-up's guard. `--dry-run` validates and counts
+  without a PUT, a change or a deletion. A batch with a queued or running scan waits; a
+  local path outside `uploads/<batch>/`, a symlink, a missing file and an empty batch name
+  refuse only their own batch; a failed PUT removes the objects it already stored for that
+  batch and leaves the connection and the folder as they were. Running it again skips the
+  moved batches; the exit code is 2 without `SAHIFA_UPLOADS_S3` and 3 when a batch was
+  refused.
 - **A backup CronJob in the Helm chart** (spec 054). `backup.enabled=true` renders a `batch/v1`
   CronJob (`<fullname>-backup`, `concurrencyPolicy: Forbid`) that runs `python -m sahifa.backup
   dump` in the api image on `backup.schedule` (default `0 2 * * *`, `backup.timeZone` default
