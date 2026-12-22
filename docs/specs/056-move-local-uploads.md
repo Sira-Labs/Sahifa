@@ -41,9 +41,10 @@ node can scan them, without re-uploading files by hand.
   the batches of every workspace are found under row-level security (as the clean-up and
   the backup's row counts do).
 - One line per moved batch and a summary, in the style of `sahifa.backup`:
+  `moved upload-<batch>: 2 files, 123 bytes` for each moved batch, then
   `moved 2 batches, 5 files, 12345 bytes`, `skipped 1 batch already in the bucket`,
   `waiting 1 batch with an active scan`, `refused 1 batch:` followed by one indented line
-  per refusal naming the connection and the reason. With `--dry-run` the first line reads
+  per refusal naming the connection and the reason. With `--dry-run` the lines read
   `would move …`.
 - Exit codes: 0 done (also when there was nothing to move, or a batch waits for its scan),
   2 usage or settings refusal, 3 a batch was refused or the bucket failed for one.
@@ -73,10 +74,11 @@ node can scan them, without re-uploading files by hand.
   guard: a symlink, a folder outside `uploads_dir` or a non-folder is refused and reported as
   a problem while the connection stays moved). Nothing else in `uploads_dir` is touched —
   `.staging` in particular is never looked at.
-- A failed PUT (or a delete the bucket refuses) refuses that batch, not the command: objects
-  already PUT for the batch are deleted again (best effort, like a failed upload of spec
-  049), the connection is unchanged and the local folder stays. Batches are independent;
-  the command continues with the next and exits 3 at the end.
+- A failed PUT (or a delete the bucket refuses) refuses that batch, not the command: every
+  key PUT for the batch — including one whose PUT failed after the object was stored — is
+  deleted again (best effort, like a failed upload of spec 049), the connection is unchanged
+  and the local folder stays. Batches are independent; the command continues with the next
+  and exits 3 at the end. A batch folder the process cannot search refuses only its own batch.
 - Running the command twice is safe: a moved connection has only `s3://` paths and is
   skipped; a batch refused before any change is retried.
 
@@ -128,8 +130,12 @@ Unit and DB tests (`api/tests/test_move_uploads.py`, with the in-process S3 doub
 - `test_a_failed_put_leaves_the_connection_and_the_folder_and_removes_its_objects`.
 - `test_a_symlinked_batch_folder_refuses_a_local_batch`.
 - `test_the_demo_connection_is_moved_like_an_upload` (`config.demo` stays).
-- `test_main_without_uploads_s3_is_usage` (exit 2), `test_main_reports_a_move` (exit 0 with
-  the summary lines, exit 3 with a refused batch).
+- `test_main_without_uploads_s3_is_usage` (exit 2), `test_main_prints_each_moved_batch_then_the_summary`
+  (exit 0, one `moved upload-<batch>:` line per batch before the summary), `test_main_prints_the_summary_and_exits_on_problems`.
+- `test_a_put_that_stored_its_object_and_then_failed_removes_that_key`: the second PUT
+  stored its object before its answer was lost; cleanup removes both keys.
+- `test_a_batch_folder_that_cannot_be_searched_refuses_only_its_batch`: an `OSError` while
+  validating one batch's paths refuses that batch; the other batch moves.
 
 ## Out of scope
 

@@ -40,6 +40,10 @@ def _count(n: int, one: str, many: str) -> str:
 
 def _print_moved(report: Moved, *, dry_run: bool, target: str) -> None:
     lead = "would move" if dry_run else "moved"
+    for batch in report.moved:
+        print(  # noqa: T201
+            f"{lead} {batch.connection}: {_count(batch.files, 'file', 'files')}, {batch.size} bytes"
+        )
     print(  # noqa: T201
         f"{lead} {_count(report.batches, 'batch', 'batches')}, "
         f"{_count(report.files, 'file', 'files')}, {report.size} bytes to {target}"

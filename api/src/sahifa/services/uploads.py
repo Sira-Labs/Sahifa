@@ -91,6 +91,15 @@ class Cleaned:
 
 
 @dataclass(frozen=True)
+class MovedBatch:
+    """One local batch `move_local_uploads` moved (or, with `dry_run`, would move)."""
+
+    connection: str
+    files: int
+    size: int
+
+
+@dataclass(frozen=True)
 class Moved:
     """What `move_local_uploads` did (spec 056)."""
 
@@ -100,6 +109,7 @@ class Moved:
     skipped: int = 0
     waiting: int = 0
     problems: tuple[str, ...] = ()
+    moved: tuple[MovedBatch, ...] = ()
 
 
 def folder_size(path: Path) -> int:
@@ -360,6 +370,7 @@ async def move_local_uploads(
     root = settings.uploads_dir.resolve()
     batches = files = size = skipped = waiting = 0
     problems: list[str] = []
+    moved: list[MovedBatch] = []
     async with sessions() as db:
         rows = (
             (
@@ -398,7 +409,11 @@ async def move_local_uploads(
             resolved: list[tuple[str, Path]] = []
             reason = ""
             for raw in local:
-                real, reason = _local_upload_file(root, batch, raw)
+                try:
+                    real, reason = _local_upload_file(root, batch, raw)
+                except OSError as e:
+                    # A batch folder the process cannot search refuses only its own batch.
+                    real, reason = None, f"{raw}: {str(e)[:200]}"
                 if real is None:
                     break
                 resolved.append((raw, real))
@@ -414,11 +429,14 @@ async def move_local_uploads(
                 batches += 1
                 files += len(resolved)
                 size += total
+                moved.append(MovedBatch(conn.name, len(resolved), total))
                 continue
             done: list[tuple[str, str, str]] = []  # (local path, bucket key, stored path)
+            attempted: list[str] = []  # every key PUT, including one whose answer was lost
             failure = ""
             for raw, real in resolved:
                 key = f"{batch}/{real.name}"
+                attempted.append(key)
                 try:
                     digest = await anyio.to_thread.run_sync(_file_sha256, real)
                     stored = await store.put_file(real, key, digest)
@@ -427,9 +445,9 @@ async def move_local_uploads(
                     break
                 done.append((raw, key, stored))
             if failure:
-                if done:
+                if attempted:
                     try:
-                        await store.delete_objects([key for _raw, key, _stored in done])
+                        await store.delete_objects(attempted)
                     except StorageError as e:
                         log.warning("uploads.move_cleanup_failed", batch=batch, error=str(e)[:200])
                 problems.append(f"{conn.name}: {failure}")
@@ -450,6 +468,7 @@ async def move_local_uploads(
             batches += 1
             files += len(done)
             size += total
+            moved.append(MovedBatch(conn.name, len(done), total))
     log.info(
         "uploads.moved",
         batches=batches,
@@ -466,4 +485,5 @@ async def move_local_uploads(
         skipped=skipped,
         waiting=waiting,
         problems=tuple(problems),
+        moved=tuple(moved),
     )

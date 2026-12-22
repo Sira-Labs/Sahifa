@@ -371,6 +371,59 @@ async def test_a_failed_put_leaves_the_connection_and_the_folder_and_removes_its
 
 
 @needs_db
+async def test_a_put_that_stored_its_object_and_then_failed_removes_that_key(
+    owner: Engine, db: Database, tmp_path: Path, bucket: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = s3_settings(tmp_path, bucket)
+    up = make_local_upload(owner, settings.uploads_dir, {"a.csv": b"id\n1\n", "b.csv": b"id\n2\n"})
+    real_put = S3Uploads.put_file
+    calls = {"n": 0}
+
+    async def lost_answer(self: S3Uploads, source: Path, key: str, digest: str) -> str:
+        calls["n"] += 1
+        stored = await real_put(self, source, key, digest)
+        if calls["n"] == 2:
+            # The object is in the bucket, but its answer never arrives.
+            raise StorageError("connection reset after the PUT")
+        return stored
+
+    monkeypatch.setattr(S3Uploads, "put_file", lost_answer)
+    result = await move_local_uploads(db.system, settings)
+    assert (result.batches, result.files) == (0, 0)
+    assert len(result.problems) == 1 and up.name in result.problems[0]
+    assert calls["n"] == 2
+    # Both keys — the stored first and the second whose answer was lost — are removed.
+    assert bucket.keys() == [] and config_of(owner, up.name) == up.config
+    assert up.folder.exists()
+
+
+@needs_db
+async def test_a_batch_folder_that_cannot_be_searched_refuses_only_its_batch(
+    owner: Engine, db: Database, tmp_path: Path, bucket: FakeS3, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sahifa.services import uploads as uploads_service
+
+    settings = s3_settings(tmp_path, bucket)
+    blocked = make_local_upload(owner, settings.uploads_dir)
+    good = make_local_upload(owner, settings.uploads_dir)
+    real_file = uploads_service._local_upload_file
+
+    def unreadable(root: Path, batch: str, raw: str) -> tuple[Path | None, str]:
+        if batch == blocked.batch:
+            raise PermissionError(13, "Permission denied", str(root / batch))
+        return real_file(root, batch, raw)
+
+    monkeypatch.setattr(uploads_service, "_local_upload_file", unreadable)
+    result = await move_local_uploads(db.system, settings)
+    assert (result.batches, result.files) == (1, 1)
+    assert len(result.problems) == 1 and blocked.name in result.problems[0]
+    assert "Permission denied" in result.problems[0]
+    assert config_of(owner, blocked.name) == blocked.config and blocked.folder.exists()
+    assert [item.connection for item in result.moved] == [good.name]
+    assert len(bucket.keys()) == 1 and not good.folder.exists()
+
+
+@needs_db
 async def test_the_demo_connection_is_moved_like_an_upload(
     owner: Engine, db: Database, tmp_path: Path, bucket: FakeS3
 ) -> None:
@@ -385,11 +438,39 @@ async def test_the_demo_connection_is_moved_like_an_upload(
 def test_move_without_uploads_s3_is_a_usage_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert DB_URL
-    settings = Settings(data_dir=tmp_path, database_url=DB_URL, uploads_s3="", commit="test")
+    # No database is reached: the command refuses before it opens one.
+    settings = Settings(
+        data_dir=tmp_path,
+        database_url=DB_URL or "postgresql+psycopg://sahifa@localhost:5432/sahifa",
+        uploads_s3="",
+        commit="test",
+    )
     monkeypatch.setattr(uploads_cli, "get_settings", lambda: settings)
     assert uploads_cli.main(["move"]) == 2
     assert "SAHIFA_UPLOADS_S3" in capsys.readouterr().err
+
+
+@needs_db
+def test_main_prints_each_moved_batch_then_the_summary(
+    owner: Engine,
+    tmp_path: Path,
+    bucket: FakeS3,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    settings = s3_settings(tmp_path, bucket)
+    up = make_local_upload(owner, settings.uploads_dir)
+    monkeypatch.setattr(uploads_cli, "get_settings", lambda: settings)
+    assert uploads_cli.main(["move", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert f"would move {up.name}: 1 file, 12 bytes" in out
+    assert "would move 1 batch" in out and "1 file" in out
+    assert bucket.keys() == []
+    assert uploads_cli.main(["move"]) == 0
+    out = capsys.readouterr().out
+    assert f"moved {up.name}: 1 file, 12 bytes" in out
+    assert "moved 1 batch" in out and "1 file" in out
+    assert out.index(up.name) < out.index("moved 1 batch")
 
 
 @needs_db

@@ -1524,12 +1524,19 @@ databases and files, and get in by invitation link; staging serves demos.
         PUT deletes the objects it already stored for that batch and leaves the connection and
         the folder unchanged. Without `SAHIFA_UPLOADS_S3` the command exits 2; a refused batch
         or a failed PUT makes it exit 3 (batches are independent, the command goes on).
-      - Tests: `api/tests/test_move_uploads.py` (9: dry run, the move with paths/names/files and
-        the folder removed, the second run, a queued scan waiting then moving after it ends,
-        five refusals beside one good batch, a failed second PUT leaving nothing behind, the
-        demo connection, the usage exit, the summary lines and exit codes). Locally on
+      - Tests: `api/tests/test_move_uploads.py` (12: dry run, the move with paths/names/files
+        and the folder removed, the second run, a queued scan waiting then moving after it
+        ends, five refusals beside one good batch, a failed second PUT leaving nothing behind,
+        a PUT that stored its object before its answer was lost, a batch folder that cannot
+        be searched, the demo connection, the usage exit without a database, the per-batch
+        lines before the summary, the refusal exit). Locally on
         PostgreSQL 16: api suite 590 passed, 3 skipped; `ruff check`, `ruff format --check`,
         `mypy` clean. Docs: `deploy/README.md` uploads section, spec 049's out-of-scope line.
+      - CodeRabbit on #126 (4 Minor): `_local_upload_file`'s `OSError` refuses only its own
+        batch; the cleanup of a failed PUT deletes every key attempted, including the one
+        whose PUT stored the object before raising; the command prints a `moved upload-<batch>:`
+        line per batch before the summary (spec 056 requires it); the usage test no longer
+        needs a database.
 - [ ] **S12-1b Scheduled email or PDF reports** (the rest of S12-1): a report delivered on a
       schedule needs SMTP configured on the install (`SAHIFA_SMTP_*`) or a PDF renderer; not
       started. Owner: an SMTP account (or transactional mail service) for Sahifa's outgoing
