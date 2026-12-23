@@ -454,21 +454,82 @@ def test_small_files_of_a_delta_table_ignore_compacted_files(tmp_path: Path) -> 
     assert report.assets[0].population == 240
 
 
-def test_delta_partitions_are_counted_per_value_and_without_counts() -> None:
-    rows: list[tuple[Any, ...]] = [
-        ({"year": "2026", "city": "Berlin"}, 3),
-        ({"year": "2026", "city": "Berlin"}, None),
-        ({"year": "2026", "city": None}, 2),
-        ({"key": ["year"], "value": ["2025"]}, 1),  # a MAP as older DuckDB versions hand it over
-        ({}, 7),
-        (None, 1),
+def test_a_delta_file_without_statistics_gives_no_record_count(tmp_path: Path) -> None:
+    import json
+
+    folder = Path(_delta_table(tmp_path / "cities", appends=6))
+    # Two of the six commits lose the statistics a writer may leave out.
+    for entry in sorted((folder / "_delta_log").glob("*.json"))[-2:]:
+        actions = [json.loads(line) for line in entry.read_text().splitlines()]
+        for action in actions:
+            action.get("add", {}).pop("stats", None)
+        entry.write_text("\n".join(json.dumps(a) for a in actions) + "\n")
+    report = run_scan(f"delta:{folder}", ScanOptions(sample_rows=0, now=NOW))
+    items = [h for h in report.health if h.type == "store.small_files"]
+    assert [h.evidence for h in items] == ["6 data files in the whole table of the newest version."]
+    assert report.assets[0].population == 240
+
+
+def test_delta_partitions_of_several_columns_and_missing_values(tmp_path: Path) -> None:
+    import deltalake
+
+    rows = pa.table(
+        {
+            "id": pa.array(range(4), pa.int64()),
+            "year": pa.array([2026, 2026, 2025, 2025], pa.int64()),
+            "city": pa.array(["Berlin", None, "a/b=c\nd", "x" * 60]),
+        }
+    )
+    folder = tmp_path / "events"
+    for _ in range(5):
+        deltalake.write_deltalake(str(folder), rows, mode="append", partition_by=["year", "city"])
+    report = run_scan(f"delta:{folder}", ScanOptions(sample_rows=0, now=NOW))
+    items = [h for h in report.health if h.type == "store.small_files"]
+    # Columns in name order; a missing value reads NULL; a value stays on one line and short.
+    assert [h.summary for h in items] == [
+        "Delta table events has 5 data files in partition city=Berlin, year=2026.",
+        "Delta table events has 5 data files in partition city=NULL, year=2026.",
+        "Delta table events has 5 data files in partition city=a/b=c d, year=2025.",
+        f"Delta table events has 5 data files in partition city={'x' * 39}…, year=2025.",
     ]
-    assert health._delta_partitions(rows) == {
-        "year=2026/city=Berlin": (2, None),
-        "year=2026/city=": (1, 2),
-        "year=2025": (1, 1),
-        health.WHOLE_TABLE: (2, 8),
-    }
+    assert all("5 records in them" in (h.evidence or "") for h in items)
+
+
+def test_delta_partitions_shown_alike_stay_apart() -> None:
+    rows: list[tuple[Any, ...]] = [
+        ({"city": "x" * 50 + "a"}, 1),
+        ({"city": "x" * 50 + "b"}, 2),
+        ({"city": "x" * 50 + "a"}, health.DELTA_NO_COUNT),
+        ({}, 7),
+        ({}, 1),
+    ]
+    shown = "city=" + "x" * 39 + "…"
+    assert sorted(health._delta_partitions(rows)) == sorted(
+        [(shown, (2, None)), (shown, (1, 2)), (health.WHOLE_TABLE, (2, 8))]
+    )
+
+
+def test_a_delta_table_that_cannot_be_listed_keeps_the_others_items(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from sahifa_core.connectors.duckdb import DuckDBConnector
+
+    good = _delta_table(tmp_path / "good", appends=6)
+    bad = _delta_table(tmp_path / "bad", appends=6)
+    execute = DuckDBConnector._execute
+
+    def failing(self: DuckDBConnector, sql: str) -> list[tuple[Any, ...]]:
+        if "delta_list_files" in sql and "/bad'" in sql:
+            raise SourceError("the log cannot be read")
+        return execute(self, sql)
+
+    monkeypatch.setattr(DuckDBConnector, "_execute", failing)
+    with caplog.at_level("WARNING", logger="sahifa_core.health"):
+        report = run_scan([f"delta:{good}", f"delta:{bad}"], ScanOptions(sample_rows=0, now=NOW))
+    items = [h for h in report.health if h.type == "store.small_files"]
+    assert [h.asset for h in items] == ["good"]
+    assert "small_files of bad" in caplog.text
+    assert not report.assets[0].error and not report.assets[1].error
 
 
 def test_a_deleted_manifest_entry_is_not_a_live_file() -> None:

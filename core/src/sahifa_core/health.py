@@ -420,26 +420,25 @@ def _small_files(profiles: list[AssetProfile], src: Connector) -> list[HealthIte
             continue
         metadata = iceberg_file(p.ref) if iceberg_file is not None else None
         delta = delta_location(p.ref) if delta_location is not None else None
-        parts: dict[str, tuple[int, int | None]]
+        parts: list[tuple[str, tuple[int, int | None]]]
         if metadata is not None:
             literal = src.dialect.literal(metadata)
-            parts = dict(
-                _partitions(
-                    src.query(
-                        f"SELECT file_path, content, status, record_count FROM iceberg_metadata({literal})"
-                    )
-                )
-            )
+            sql = f"SELECT file_path, content, status, record_count FROM iceberg_metadata({literal})"
             kind, compact = "Iceberg", "Compact the partition into at most four files"
         elif delta is not None:
             literal = src.dialect.literal(delta)
-            parts = _delta_partitions(
-                src.query(f"SELECT partitions, cardinality FROM delta_list_files({literal})")
-            )
+            sql = f"SELECT partitions, cardinality FROM delta_list_files({literal})"
             kind, compact = "Delta", "Compact the partition into at most four files (OPTIMIZE)"
         else:
             continue
-        for partition, (files, records) in sorted(parts.items()):
+        try:
+            rows = src.query(sql)
+        except SourceError as e:
+            # One table whose files cannot be listed does not cost the others their items.
+            log.warning("health.failed small_files of %s: %s", p.ref.label, e)
+            continue
+        parts = list(_partitions(rows).items()) if metadata is not None else _delta_partitions(rows)
+        for partition, (files, records) in sorted(parts, key=lambda x: x[0]):
             if files <= SMALL_FILES_LIMIT:
                 continue
             where = f"in partition {partition}" if partition != WHOLE_TABLE else "in the whole table"
@@ -456,27 +455,43 @@ def _small_files(profiles: list[AssetProfile], src: Connector) -> list[HealthIte
     return _sorted(out)
 
 
-def _delta_partitions(rows: list[tuple[Any, ...]]) -> dict[str, tuple[int, int | None]]:
-    """Live data files and records per partition of a Delta table, from `delta_list_files`.
+#: `delta_list_files` gives this as the record count of a file whose log entry has no
+#: statistics: the largest UBIGINT, not NULL.
+DELTA_NO_COUNT = 2**64 - 1
+#: A partition value is shown up to this length.
+PARTITION_VALUE_MAX = 40
 
-    The records of a partition are None when the log holds no count for one of its files."""
-    out: dict[str, tuple[int, int | None]] = {}
+
+def _delta_partitions(rows: list[tuple[Any, ...]]) -> list[tuple[str, tuple[int, int | None]]]:
+    """Live data files and records per partition of a Delta table, from `delta_list_files`:
+    the partition as shown, its files and its records.
+
+    The records of a partition are None when the log holds no count for one of its files.
+    Partitions are told apart by their full values, so two that are shown alike (long values
+    with one beginning) stay two entries."""
+    out: dict[tuple[tuple[str, str], ...], tuple[int, int | None]] = {}
     for values, records in rows:
-        partition = _delta_partition_of(values)
-        files, have = out.get(partition, (0, 0))
-        total = None if have is None or records is None else have + int(records)
-        out[partition] = (files + 1, total)
-    return out
+        key = tuple((str(k), str(v)) for k, v in values.items()) if isinstance(values, dict) else ()
+        files, have = out.get(key, (0, 0))
+        unknown = records is None or int(records) >= DELTA_NO_COUNT
+        total = None if have is None or unknown else have + int(records)
+        out[key] = (files + 1, total)
+    return [(_delta_partition_of(dict(key)), counts) for key, counts in out.items()]
 
 
 def _delta_partition_of(values: Any) -> str:
-    """`column=value/column=value` in the table's own order. DuckDB hands a MAP over as a dict,
-    older versions as its keys and values in two lists."""
-    if isinstance(values, dict) and set(values) == {"key", "value"} and isinstance(values["key"], list):
-        values = dict(zip(values["key"], values["value"], strict=False))
+    """`column=value, column=value` as DuckDB hands the partition values over: a dict in the
+    order of the column names (not the table's own order), a missing value as the text `NULL`.
+
+    A value is data: it is shown on one line and up to `PARTITION_VALUE_MAX` characters."""
     if not isinstance(values, dict) or not values:
         return WHOLE_TABLE
-    return "/".join(f"{k}={'' if v is None else v}" for k, v in values.items())
+    return ", ".join(f"{_one_line(k)}={_one_line(v)}" for k, v in values.items())
+
+
+def _one_line(value: Any) -> str:
+    text = "".join(ch if ch.isprintable() else " " for ch in str(value))
+    return text if len(text) <= PARTITION_VALUE_MAX else text[: PARTITION_VALUE_MAX - 1] + "…"
 
 
 def _partitions(rows: list[tuple[Any, ...]]) -> dict[str, tuple[int, int]]:

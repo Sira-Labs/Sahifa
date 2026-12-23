@@ -205,10 +205,16 @@ def parse(raw: str, env: Mapping[str, str] | None = None) -> RemoteSource:
 
 
 def _one_folder(location: str, delta: bool) -> None:
-    """A Delta table is one folder (spec 057): DuckDB would read `*` or `[` in its location as
-    a pattern."""
-    if delta and any(ch in location for ch in GLOB_CHARS):
+    """A Delta table is one folder (spec 057), named as it is. DuckDB would read `*` or `[` in
+    its location as a pattern; the Delta reader turns `%20` into a space where the listing
+    that checks the folder does not, and `\\` is an escape to that listing: with either, one
+    folder would be checked and another read."""
+    if not delta:
+        return
+    if any(ch in location for ch in GLOB_CHARS):
         raise UsageError("a Delta table is one folder; its location takes no * or [")
+    if "%" in location or "\\" in location or any(not ch.isprintable() for ch in location):
+        raise UsageError("a Delta table's location takes no %, no \\ and no control characters")
 
 
 def table_folder(location: str) -> str:

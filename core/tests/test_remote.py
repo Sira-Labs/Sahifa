@@ -624,6 +624,10 @@ def test_delta_sources_are_recognised_and_taken_apart() -> None:
         ("delta:s3://lake/warehouse/*/orders", "takes no * or ["),
         ("delta:s3://lake/warehouse/[ab]", "takes no * or ["),
         ("delta:s3://lake/t?secret=TOPSECRETVALUE", "unknown option 'secret'"),
+        ("delta:/data/a%20b", "takes no %"),
+        ("delta:s3://lake/warehouse%2Forders", "takes no %"),
+        ("delta:/data/a\\b", "takes no %"),
+        ("delta:/data/a\tb", "takes no %"),
     ],
 )
 def test_a_wrong_delta_source_is_said_plainly(source: str, said: str) -> None:
@@ -655,6 +659,9 @@ def test_a_delta_table_on_s3_scans_like_a_local_parquet_file(  # type: ignore[no
     with open_source(f"delta:{location}?credentials=LAKE") as src:
         report = src.access_report()
         assert report.verdict == "unknown" and "Delta table: its folder" in (report.advice or "")
+        # The keys are set for the table's folder and nothing wider.
+        scopes = src.con.execute("SELECT scope FROM duckdb_secrets()").fetchall()  # type: ignore[attr-defined]
+        assert scopes == [([f"{location}/"],)]
 
 
 def _local_delta(folder: Path, appends: int = 3) -> None:
@@ -723,8 +730,18 @@ def test_files_an_iceberg_and_a_delta_table_scan_together(
         orders = next(a for a in src.list_assets() if a.name == "orders")
         assert src.delta_table_location(cities) == str(folder)
         assert src.delta_table_location(orders) is None and src.iceberg_metadata_file(cities) is None
-    # Two tables that would share a name are refused, whatever their formats.
+    # On S3 the two table formats open together too, each with its own scope.
     delta, _ = orders_delta
+    with open_source(
+        [f"delta:{delta}?credentials=LAKE", f"s3://lake/shop/customers{suffix}?credentials=LAKE"]
+    ) as src:
+        assert sorted((a.name, a.kind) for a in src.list_assets()) == [
+            ("customers", "file"),
+            ("orders", "table"),
+        ]
+        assert src.query('SELECT count(*) FROM "orders"')[0][0] > 0
+        assert src.query('SELECT count(*) FROM "customers"')[0][0] > 0
+    # Two tables that would share a name are refused, whatever their formats.
     with pytest.raises(UsageError, match="both be called 'orders'"):
         open_source([f"iceberg:{iceberg}?credentials=LAKE", f"delta:{delta}?credentials=LAKE"])
 

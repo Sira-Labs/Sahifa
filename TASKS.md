@@ -1156,19 +1156,29 @@ databases and files, and get in by invitation link; staging serves demos.
       - A Delta table's keys are scoped to its folder, not to the bucket as for Iceberg: its
         log names files relative to the folder. A shallow clone with absolute paths is out of
         scope.
-      - A location with `*` or `[` is refused: DuckDB would read it as a pattern. A folder
+      - A location with `*` or `[` is refused: DuckDB would read it as a pattern. So is one
+        with `%` or `\`: the reader decodes `%20` and the listing that checks the folder does
+        not, so `a%20b` was checked and `a b` read (found by the independent review). A folder
         without `_delta_log` entries is refused by Sahifa before the reader is asked, so the
         message is plain and carries no option.
       - Small files come from `delta_list_files` (the log's live files with partition values
         and record counts): no data file is opened, and files a compaction removed are not
-        counted. Where the log holds no record count for a file, the evidence leaves the
-        count out instead of showing a lower number.
+        counted. A file without statistics comes back with the largest UBIGINT as its count,
+        not NULL: the evidence then leaves the count out (the first version summed it to 36
+        quintillion records; found by the independent review, as was the next point).
+      - A table whose listing fails is skipped and logged on its own; before, one failure
+        dropped the items of every table, Iceberg included.
+      - Partition values are shown as DuckDB hands them over: in the order of the column
+        names, a missing value as `NULL` (so NULL and the text `NULL` are one partition), on
+        one line and up to 40 characters. The folder path would give the table's order but is
+        no rule of the format (random prefixes, column mapping).
       - The health check asks the connector through `getattr`, as before: the suite's
         stand-in sources are not `Connector` subclasses.
-      - Tests: `core/tests/test_remote.py` (+17: parsing, refusals, scope, a table on the
+      - Tests: `core/tests/test_remote.py` (+21: parsing, refusals, scope, a table on the
         local S3 server scanning like the Parquet file, newest version after a delete and a
         compaction, no log, three formats together, the access report),
-        `core/tests/test_store_health.py` (+3), `api/tests/test_settings.py` (the prod guard).
+        `core/tests/test_store_health.py` (+6, on real tables: a
+        log without statistics, two partition columns, a failing listing), `api/tests/test_settings.py` (the prod guard).
         `deltalake` writes the tables, a development dependency of `core/` only.
       - Not confirmed on staging: its api app has been down since 21 Dec (see *Maintenance*).
 - [ ] Still open from S11-2: unused tables for DuckDB or from query logs, index advice

@@ -43,14 +43,17 @@ files, S3 objects and Iceberg tables.
 
 - **Whose files.** The live data files of the table's newest version, from DuckDB's
   `delta_list_files`, with the partition values and the record count the transaction log
-  holds for each. A file's partition is its partition values as `column=value`, joined by
-  `/` in the order of the table's partition columns; a table without partition columns is
-  one partition, shown as `(whole table)`.
+  holds for each. A file's partition is its partition values as DuckDB hands them over,
+  shown as `column=value`, joined by `, `, in the order of the column names (not the table's
+  own order); a missing value reads `NULL`. A value is shown on one line and up to 40
+  characters; partitions are told apart by their full values. A table without partition
+  columns is one partition, shown as `(whole table)`.
 - **Reported when** a partition holds more than four data files (`SMALL_FILES_LIMIT`).
 - **Summary:** `Delta table <table> has <n> data files in partition <partition>.` (or `in the
   whole table.`). **Evidence:** `<n> data files <where> of the newest version, <rows> records
-  in them.`; when the log holds no record count for one of the files, the sentence ends
-  after `version`. **Next step:** `Compact the partition into at most four files (OPTIMIZE),
+  in them.`; when the log holds no record count for one of the files (an entry without
+  statistics, which DuckDB reports as the largest UBIGINT), the sentence ends after
+  `version`. **Next step:** `Compact the partition into at most four files (OPTIMIZE),
   and have the writer produce fewer, larger files.`
 
 ### Connector
@@ -70,7 +73,9 @@ build time for the runtime user. The extension is MIT-licensed and builds on `de
    behaviour 1 and 2. What follows is an `s3://` location or a local folder; anything else
    with `://` in it, and an empty rest, is a `UsageError`. A local table takes no options.
    A location with `*` or `[` in it is a `UsageError`: a Delta table is one folder, and
-   DuckDB would read the characters as a pattern.
+   DuckDB would read the characters as a pattern. So is one with `%`, `\` or a control
+   character: the Delta reader turns `%20` into a space and the listing of behaviour 4 does
+   not (`\` is an escape to that listing), so one folder would be checked and another read.
 2. The connector loads `delta` (and `httpfs` for a table on S3). Where the extension is
    neither installed nor fetchable it raises `SourceError` saying how to install it.
 3. For a table on S3 the temporary secret's scope is the table's folder
@@ -79,8 +84,9 @@ build time for the runtime user. The extension is MIT-licensed and builds on `de
 4. A folder without `_delta_log/` entries is a `SourceError`: `no Delta table at <location>:
    no _delta_log there`. The location is shown without options.
 5. One view over `delta_scan(<location>)`, kind `table`, named after the table's folder. The
-   table is read at its newest version; deletion vectors and removed files are honoured by
-   the reader. Two sources that would give the same table name are refused as in spec 032.
+   table is read at its newest version: files a later version removed are not read.
+   Deletion vectors are left to the reader and are not covered by a test (the writer of the
+   tests rewrites a file instead of writing one). Two sources that would give the same table name are refused as in spec 032.
 6. The location reaches SQL only as a literal rendered by `sql.py`, the table name only as an
    identifier.
 7. `access_report()`: a Delta table in a local folder is checked like local files (its
@@ -89,9 +95,10 @@ build time for the runtime user. The extension is MIT-licensed and builds on `de
 8. In `prod` the API refuses to start when the secret key of a `delta:s3://` source
    registered through `SAHIFA_CONN_*` is short or a placeholder (spec 032, behaviour 10).
 9. `store.small_files` runs one `delta_list_files` query per Delta table of the scan, counted
-   in `scan.stats.queries`; a table whose listing fails gives no item and does not fail the
-   scan (spec 045's rule for health items). A compacted table lists its live files only:
-   files a later version removed are not counted.
+   in `scan.stats.queries`; a table whose listing fails gives no item, is logged as a
+   warning, and costs neither the scan nor the other tables (Iceberg ones included) their
+   items. A compacted table lists its live files only: files a later version removed are not
+   counted.
 
 ## Acceptance criteria
 
@@ -99,14 +106,16 @@ build time for the runtime user. The extension is MIT-licensed and builds on `de
       same rows.
 - [x] A Delta table in a local folder opens as one table named after the folder, with the
       rows of its newest version (appends, a delete and a compaction are honoured).
-- [x] A folder that is no Delta table, a pattern in the location, options on a local table,
-      another store than S3 and an empty source are refused with a plain message that repeats
-      no option value.
-- [x] A table on S3 gets its keys for its own folder only; files, an Iceberg table and a Delta
-      table scan together.
+- [x] A folder that is no Delta table, a pattern, `%`, `\` or a control character in the
+      location, options on a local table, another store than S3 and an empty source are
+      refused with a plain message that repeats no option value.
+- [x] A table on S3 gets its keys for its own folder only (the secret's scope is asserted);
+      files, an Iceberg table and a Delta table scan together, and so do an S3 object and a
+      Delta table on S3.
 - [x] A Delta partition with more than four data files gives `store.small_files`; one with
       four or fewer is silent; an unpartitioned table is one partition; after a compaction
-      the removed files are not counted.
+      the removed files are not counted; a file without statistics leaves the record count
+      out; a table that cannot be listed keeps the other tables' items.
 - [x] A local Delta table in a writable folder is reported as `can_write`.
 - [x] `prod` refuses a placeholder secret of a `delta:s3://` source.
 - [x] The API image installs the `delta` extension at build time (the build fails when it is
@@ -130,8 +139,11 @@ with `deltalake`, a development dependency only):
 Store health (`core/tests/test_store_health.py`):
 `test_small_files_lists_a_delta_partition_of_more_than_four_files`,
 `test_small_files_of_a_delta_table_ignore_compacted_files`,
-`test_delta_partitions_are_counted_per_value_and_without_counts` (several partition columns,
-an empty value, a file without a record count).
+`test_a_delta_file_without_statistics_gives_no_record_count` (a real log without `stats`),
+`test_delta_partitions_of_several_columns_and_missing_values` (two partition columns, a
+missing value, a value with `/`, `=` and a line break, a long value),
+`test_delta_partitions_shown_alike_stay_apart`,
+`test_a_delta_table_that_cannot_be_listed_keeps_the_others_items`.
 
 API (`api/tests/test_settings.py`): `test_prod_refuses_placeholder_s3_secret` covers a
 `delta:s3://` source.
@@ -148,5 +160,12 @@ API (`api/tests/test_settings.py`): `test_prod_refuses_placeholder_s3_secret` co
   032.
 - File sizes in bytes: the item counts files, as for Iceberg. `delta_list_files` does not
   return a size.
+- A missing partition value and the text `NULL` in a partition column: DuckDB hands both over
+  as `NULL`, so their files count as one partition.
+- Partition values are shown as they are, as for Iceberg; a partition column that holds
+  personal data shows in the item.
+- A reader error (a damaged log, a reader feature the extension lacks) is a `SourceError`
+  whose text ends with DuckDB's echo of the view statement, as for any file source: no key
+  is in it.
 - The other open points of S11-2 (unused tables for DuckDB or from query logs, index advice
   beyond the foreign key) stay in TASKS.md.
