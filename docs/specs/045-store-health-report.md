@@ -100,7 +100,8 @@ when they are present.
   **Summary:** `Iceberg table <table> has <n> data files in one partition (<partition>).`
   **Next step:** `Compact the partition into at most four files, and have the writer produce
   fewer, larger files.`
-- **Delta** tables: Sahifa has no Delta reader (spec 032); no item, deferred in TASKS.md.
+- **Delta** tables: added by spec 057, which reads the table's live files from its
+  transaction log.
 
 ### Where health is computed
 
