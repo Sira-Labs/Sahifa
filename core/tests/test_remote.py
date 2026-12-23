@@ -14,6 +14,7 @@ from sahifa_core.connectors import open_source
 from sahifa_core.connectors.remote import (
     RemoteSource,
     is_remote,
+    delta_name,
     newest_metadata,
     parse,
     s3_access,
@@ -606,7 +607,7 @@ def test_delta_sources_are_recognised_and_taken_apart() -> None:
     assert src.access is not None and (src.access.key_id, src.access.region) == (KEY_ID, "eu-central-1")
     local = parse("delta:/data/warehouse/orders", {})
     assert local == RemoteSource(location="/data/warehouse/orders", iceberg=False, access=None, delta=True)
-    assert table_name(local.location) == "orders" and table_name("s3://lake/t/orders/") == "orders"
+    assert delta_name(local.location) == "orders" and delta_name("s3://lake/t/orders/") == "orders"
     # An Iceberg and a plain S3 source are no Delta tables.
     assert not parse("iceberg:/data/orders", {}).delta and not parse("s3://lake/a.csv", {}).delta
 
@@ -750,4 +751,14 @@ def test_a_writable_local_delta_table_is_reported(tmp_path: Path) -> None:
     folder = tmp_path / "cities"
     _local_delta(folder, appends=1)
     with open_source(f"delta:{folder}") as src:
+        assert src.access_report().verdict == "can_write"
+
+
+def test_a_delta_folder_named_like_an_iceberg_metadata_file_keeps_its_name(tmp_path: Path) -> None:
+    folder = tmp_path / "lake" / "metadata" / "orders.metadata.json"
+    _local_delta(folder, appends=1)
+    with open_source(f"delta:{folder}") as src:
+        assert [a.name for a in src.list_assets()] == ["orders.metadata.json"]
+        assert src.query('SELECT count(*) FROM "orders.metadata.json"')[0][0] == 2
+        # The folder that is checked is the table's own, not one two levels up.
         assert src.access_report().verdict == "can_write"

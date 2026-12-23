@@ -19,7 +19,16 @@ from ..errors import SourceError, UsageError
 from ..models import AssetInfo, AssetRef, ColumnInfo, ForeignKey, LogicalType, SourceAccess
 from ..sql import DuckDBDialect
 from .base import Connector, Relation
-from .remote import GLOB_CHARS, RemoteSource, S3Access, newest_metadata, shown, table_folder, table_name
+from .remote import (
+    GLOB_CHARS,
+    RemoteSource,
+    S3Access,
+    delta_name,
+    newest_metadata,
+    shown,
+    table_folder,
+    table_name,
+)
 
 FILE_READERS: dict[str, str] = {
     ".csv": "read_csv",
@@ -257,7 +266,7 @@ class DuckDBConnector(Connector):
             return
         if source.delta:
             self._extension("delta")
-            name = table_name(source.location)
+            name = delta_name(source.location)
             location = self._delta_table(source.location)
             self._view(name, f"delta_scan({self.dialect.literal(location)})", "table", source.location)
             self._delta[name] = location
@@ -481,7 +490,11 @@ class DuckDBConnector(Connector):
         paths = [self._database] if self._database is not None else list(self._files)
         # An Iceberg or Delta table in a local folder is files like any other: its folder is
         # checked.
-        paths += [Path(table_folder(r.location)) for r in self._remote if r.access is None]
+        paths += [
+            Path(r.location if r.delta else table_folder(r.location))
+            for r in self._remote
+            if r.access is None
+        ]
         folders = sorted({p.parent for p in paths})
         writable = [p.name for p in paths if _writable(p)]
         writable += [f"{f}/" for f in folders if _writable(f)]

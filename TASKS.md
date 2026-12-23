@@ -1174,7 +1174,7 @@ databases and files, and get in by invitation link; staging serves demos.
         no rule of the format (random prefixes, column mapping).
       - The health check asks the connector through `getattr`, as before: the suite's
         stand-in sources are not `Connector` subclasses.
-      - Tests: `core/tests/test_remote.py` (+21: parsing, refusals, scope, a table on the
+      - Tests: `core/tests/test_remote.py` (+22: parsing, refusals, scope, a table on the
         local S3 server scanning like the Parquet file, newest version after a delete and a
         compaction, no log, three formats together, the access report),
         `core/tests/test_store_health.py` (+6, on real tables: a

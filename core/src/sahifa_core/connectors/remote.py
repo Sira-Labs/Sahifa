@@ -218,8 +218,7 @@ def _one_folder(location: str, delta: bool) -> None:
 
 
 def table_folder(location: str) -> str:
-    """The folder of an Iceberg or Delta table, also when an Iceberg source names a metadata
-    file inside it."""
+    """The folder of an Iceberg table, also when the source names a metadata file inside it."""
     folder = location.rstrip("/")
     head, _, leaf = folder.rpartition("/")
     if leaf.endswith(".metadata.json") and head.endswith("/metadata"):
@@ -228,8 +227,14 @@ def table_folder(location: str) -> str:
 
 
 def table_name(location: str) -> str:
-    """The name of an Iceberg or Delta table from where it lies: its folder."""
+    """The name of an Iceberg table from where it lies: its folder."""
     return table_folder(location).rsplit("/", 1)[-1] or "table"
+
+
+def delta_name(location: str) -> str:
+    """The name of a Delta table: the last part of its folder, whatever it is called (a
+    folder named like an Iceberg metadata file is still the table's own folder)."""
+    return location.rstrip("/").rsplit("/", 1)[-1] or "table"
 
 
 # `v12.metadata.json` (written without a catalog) and `00012-<uuid>.metadata.json` (written by
