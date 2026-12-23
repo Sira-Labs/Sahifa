@@ -1,5 +1,5 @@
 """Open a source from what the user typed: paths, a `duckdb://` URL, a `postgresql://` URL,
-an `s3://` location or an `iceberg:` table."""
+an `s3://` location, an `iceberg:` table or a `delta:` table."""
 
 from __future__ import annotations
 
@@ -39,7 +39,8 @@ def open_source(
     """Open a read-only connector.
 
     `source` is one Postgres URL, one `duckdb:///path.duckdb` URL, or one or more paths to
-    files, directories or globs, `s3://bucket/...` locations and `iceberg:` tables (spec 032).
+    files, directories or globs, `s3://bucket/...` locations, `iceberg:` tables (spec 032) and
+    `delta:` tables (spec 057).
     `names` maps a file path to the asset name to show (uploads keep their original names
     while being stored under random ones).
     """

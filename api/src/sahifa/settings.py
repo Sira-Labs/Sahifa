@@ -465,9 +465,9 @@ def _llm_problems(settings: Settings) -> list[str]:
 
 
 def _s3_problems(name: str, url: str) -> list[str]:
-    """An S3 source (spec 032) whose secret key is a placeholder. A source that cannot be read
+    """An S3 source (spec 032, 057) whose secret key is a placeholder. A source that cannot be read
     at all is not a reason to refuse the start: its connection test says what is wrong."""
-    if not url.startswith(("s3://", "iceberg:")):
+    if not url.startswith(("s3://", "iceberg:", "delta:")):
         return []  # before the import: most installs have no such source
     from sahifa_core.connectors.remote import DEFAULT_CREDENTIALS
     from sahifa_core.connectors.remote import parse as parse_remote

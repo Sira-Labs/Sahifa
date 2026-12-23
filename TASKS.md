@@ -1147,9 +1147,32 @@ databases and files, and get in by invitation link; staging serves demos.
         plain limit above the bound), `core/tests/test_postgres_health.py` (+2, Postgres
         16/pgserver).
       - Spec 045 behaviour 4 and 9 and its out-of-scope list point to spec 047.
-- [ ] Follow-up of S11-2: `store.small_files` for Delta tables — blocked on a Delta reader
-      (spec 032 reads Iceberg only); also open: unused tables for DuckDB or from query
-      logs, index advice beyond the foreign key (Dexter, HypoPG).
+- [x] **Follow-up of S11-2: Delta tables as a source, and `store.small_files` for them** —
+      `docs/specs/057-delta-tables.md` (24 Dec)
+      - The "missing Delta reader" was a decision, not an owner item: DuckDB's `delta`
+        extension (MIT, on `delta-kernel-rs`, Apache-2.0; ADR-0008) reads a table by its
+        folder, locally and on S3 with the scoped secret of spec 032. `delta:` sits next to
+        `iceberg:` and reuses its options, its keys by reference and its name rules.
+      - A Delta table's keys are scoped to its folder, not to the bucket as for Iceberg: its
+        log names files relative to the folder. A shallow clone with absolute paths is out of
+        scope.
+      - A location with `*` or `[` is refused: DuckDB would read it as a pattern. A folder
+        without `_delta_log` entries is refused by Sahifa before the reader is asked, so the
+        message is plain and carries no option.
+      - Small files come from `delta_list_files` (the log's live files with partition values
+        and record counts): no data file is opened, and files a compaction removed are not
+        counted. Where the log holds no record count for a file, the evidence leaves the
+        count out instead of showing a lower number.
+      - The health check asks the connector through `getattr`, as before: the suite's
+        stand-in sources are not `Connector` subclasses.
+      - Tests: `core/tests/test_remote.py` (+17: parsing, refusals, scope, a table on the
+        local S3 server scanning like the Parquet file, newest version after a delete and a
+        compaction, no log, three formats together, the access report),
+        `core/tests/test_store_health.py` (+3), `api/tests/test_settings.py` (the prod guard).
+        `deltalake` writes the tables, a development dependency of `core/` only.
+      - Not confirmed on staging: its api app has been down since 21 Dec (see *Maintenance*).
+- [ ] Still open from S11-2: unused tables for DuckDB or from query logs, index advice
+      beyond the foreign key (Dexter, HypoPG).
 
 ## Maintenance (nightly runs)
 

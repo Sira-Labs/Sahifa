@@ -7,6 +7,16 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Delta tables as a source, and their small files** (spec 057). `delta:s3://bucket/path/table`
+  and `delta:/folder/table` scan like the same rows in a Parquet file, at the table's newest
+  version (removed files and deletion vectors are honoured), next to files, S3 objects and
+  Iceberg tables. The options and the keys by reference are those of S3 sources; a table's
+  keys are used for its own folder only. A folder without `_delta_log`, a pattern in the
+  location and options on a local table are refused. `store.small_files` now lists a Delta
+  partition that lies in more than four data files, from the table's transaction log; a
+  compacted table's removed files are not counted. The API image carries DuckDB's `delta`
+  extension, so a scan downloads nothing; in prod a placeholder secret of a `delta:s3://`
+  source refuses the start.
 - **Moving existing local uploads into the bucket** (spec 056). `python -m sahifa.uploads move
   [--dry-run]` PUTs every `upload-` connection whose files still lie in
   `SAHIFA_DATA_DIR/uploads/<batch>/` to `SAHIFA_UPLOADS_S3` under the key an upload of spec

@@ -1,5 +1,5 @@
 """DuckDB connector: uploaded and local files, `.duckdb` databases (ADR-0002), and objects
-on S3 and Iceberg tables (spec 032)."""
+on S3 and Iceberg tables (spec 032), Delta tables (spec 057)."""
 
 from __future__ import annotations
 
@@ -150,6 +150,8 @@ class DuckDBConnector(Connector):
         self._scopes: list[tuple[str, S3Access]] = []
         # The metadata file each Iceberg view is read at (spec 045, `store.small_files`).
         self._iceberg: dict[str, str] = {}
+        # Where each Delta view's table lies (spec 057, `store.small_files`).
+        self._delta: dict[str, str] = {}
         if files:
             self._register_files(files, names or {})
         for number, source in enumerate(self._remote):
@@ -183,7 +185,7 @@ class DuckDBConnector(Connector):
             raise SourceError(f"cannot read {shown}: {_clean(str(e))}") from e
         self._views[name] = AssetRef(name=name, kind=kind)
 
-    # -- S3 and Iceberg (spec 032) ------------------------------------------------------------
+    # -- S3 and Iceberg (spec 032), Delta (spec 057) ------------------------------------------
 
     def _extension(self, name: str) -> None:
         """Load a DuckDB extension, fetching it once where it is not installed yet."""
@@ -253,6 +255,13 @@ class DuckDBConnector(Connector):
             self._view(name, f"iceberg_scan({self.dialect.literal(metadata)})", "table", source.location)
             self._iceberg[name] = metadata
             return
+        if source.delta:
+            self._extension("delta")
+            name = table_name(source.location)
+            location = self._delta_table(source.location)
+            self._view(name, f"delta_scan({self.dialect.literal(location)})", "table", source.location)
+            self._delta[name] = location
+            return
         for location in self._objects(source.location):
             leaf = location.rsplit("/", 1)[-1]
             suffix = _suffix(location)
@@ -284,6 +293,22 @@ class DuckDBConnector(Connector):
     def iceberg_metadata_file(self, ref: AssetRef) -> str | None:
         return self._iceberg.get(ref.name)
 
+    def _delta_table(self, location: str) -> str:
+        """The folder a Delta source is read at, once its transaction log is seen to be there:
+        without the check the reader's own error would be the only word on a wrong folder."""
+        folder = location.rstrip("/")
+        pattern = f"{folder}/_delta_log/*"
+        try:
+            rows = self.con.execute(f"SELECT 1 FROM glob({self.dialect.literal(pattern)}) LIMIT 1").fetchall()
+        except duckdb.Error as e:
+            raise SourceError(f"cannot list {location}: {_clean(str(e))}") from e
+        if not rows:
+            raise SourceError(f"no Delta table at {location}: no _delta_log there")
+        return folder
+
+    def delta_table_location(self, ref: AssetRef) -> str | None:
+        return self._delta.get(ref.name)
+
     def _objects(self, location: str) -> list[str]:
         """The objects a location names: itself, a glob's matches, or what lies directly under
         a prefix that ends in `/`; only file types Sahifa reads."""
@@ -292,7 +317,7 @@ class DuckDBConnector(Connector):
             if _suffix(location) not in SUPPORTED_EXTENSIONS:
                 raise UsageError(
                     f"unsupported file type: {leaf}. For a folder end the location with /, "
-                    f"for an Iceberg table start it with iceberg:"
+                    f"for an Iceberg table start it with iceberg:, for a Delta table with delta:"
                 )
             return [location]
         pattern = f"{location}*" if location.endswith("/") else location
@@ -454,7 +479,8 @@ class DuckDBConnector(Connector):
         """Whether this process could change the files or the `.duckdb` file it reads (spec 021):
         the file itself, or its folder, where a file could be replaced or deleted."""
         paths = [self._database] if self._database is not None else list(self._files)
-        # An Iceberg table in a local folder is files like any other: its folder is checked.
+        # An Iceberg or Delta table in a local folder is files like any other: its folder is
+        # checked.
         paths += [Path(table_folder(r.location)) for r in self._remote if r.access is None]
         folders = sorted({p.parent for p in paths})
         writable = [p.name for p in paths if _writable(p)]
@@ -472,7 +498,8 @@ class DuckDBConnector(Connector):
             readable=len(self._views),
             reason="Sahifa cannot see what its S3 key may do beyond reading these objects.",
             advice="Give Sahifa a key whose policy allows s3:GetObject and s3:ListBucket where "
-            "this data lies (for an Iceberg table: its metadata and data files) and nothing else.",
+            "this data lies (for an Iceberg table: its metadata and data files; for a Delta "
+            "table: its folder) and nothing else.",
         )
 
     def close(self) -> None:

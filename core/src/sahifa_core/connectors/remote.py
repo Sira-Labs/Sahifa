@@ -1,5 +1,5 @@
-"""Objects on S3 and Iceberg tables as DuckDB sources (spec 032): what a source string means,
-and where its credentials come from.
+"""Objects on S3, Iceberg tables (spec 032) and Delta tables (spec 057) as DuckDB sources: what
+a source string means, and where its credentials come from.
 
 A source names where the data is and, at most, which environment variables hold the keys. It
 never holds a key: `s3://lake/raw/*.parquet?credentials=SALES` reads `SALES_ACCESS_KEY_ID` and
@@ -18,6 +18,7 @@ from ..errors import UsageError
 
 S3 = "s3://"
 ICEBERG = "iceberg:"
+DELTA = "delta:"
 S3_ALIASES = ("s3a://", "s3n://")
 # Settings a source may carry after `?`. None of them is a secret.
 OPTIONS = frozenset({"credentials", "region", "endpoint", "url_style", "use_ssl"})
@@ -48,20 +49,23 @@ class S3Access:
 @dataclass(frozen=True)
 class RemoteSource:
     """One source as typed, taken apart: the location without its options, whether it is an
-    Iceberg table, and the S3 access it needs (None for a local Iceberg table)."""
+    Iceberg or a Delta table, and the S3 access it needs (None for a table in a local folder)."""
 
     location: str
     iceberg: bool
     access: S3Access | None
+    delta: bool = False
 
     @property
     def scope(self) -> str:
         """The part of S3 this source's keys are used for: the whole bucket for an Iceberg
-        table (its metadata says where the data files lie), else the location up to the last
-        `/` before a pattern."""
+        table (its metadata says where the data files lie), the folder of a Delta table (its
+        files lie under it), else the location up to the last `/` before a pattern."""
         bucket, slash, _ = self.location[len(S3) :].partition("/")
         if self.iceberg or not slash:
             return f"{S3}{bucket}/"
+        if self.delta:
+            return self.location.rstrip("/") + "/"
         fixed = self.location
         for ch in GLOB_CHARS:
             fixed = fixed.split(ch, 1)[0]
@@ -89,8 +93,9 @@ def shown(raw: str) -> str:
 
 
 def is_remote(raw: str) -> bool:
-    """Whether a source is one this module handles: an S3 location or an Iceberg table."""
-    return raw.startswith((S3, ICEBERG))
+    """Whether a source is one this module handles: an S3 location, an Iceberg table or a
+    Delta table."""
+    return raw.startswith((S3, ICEBERG, DELTA))
 
 
 def _flag(name: str, value: str) -> bool:
@@ -169,15 +174,19 @@ def parse(raw: str, env: Mapping[str, str] | None = None) -> RemoteSource:
     """Take a source apart; raises `UsageError` for what it cannot be."""
     env = os.environ if env is None else env
     iceberg = raw.startswith(ICEBERG)
-    rest = raw.removeprefix(ICEBERG) if iceberg else raw
+    delta = raw.startswith(DELTA)
+    rest = raw.removeprefix(ICEBERG) if iceberg else raw.removeprefix(DELTA)
+    table = "a Delta table" if delta else "an Iceberg table"
     if not rest.startswith(S3):
-        if not iceberg or "://" in rest:
-            raise UsageError(f"not an S3 location or an Iceberg table: {shown(raw)}")
+        if not (iceberg or delta) or "://" in rest:
+            raise UsageError(f"not an S3 location or {table}: {shown(raw)}")
         if not rest:
-            raise UsageError("iceberg: needs the table's folder or its metadata file")
+            needs = "the table's folder" if delta else "the table's folder or its metadata file"
+            raise UsageError(f"{DELTA if delta else ICEBERG} needs {needs}")
         if "?" in rest:
-            raise UsageError("an Iceberg table in a local folder takes no options")
-        return RemoteSource(location=rest, iceberg=True, access=None)
+            raise UsageError(f"{table} in a local folder takes no options")
+        _one_folder(rest, delta)
+        return RemoteSource(location=rest, iceberg=iceberg, access=None, delta=delta)
     try:
         parts = urlsplit(rest)
     except ValueError as e:
@@ -188,13 +197,23 @@ def parse(raw: str, env: Mapping[str, str] | None = None) -> RemoteSource:
         raise UsageError(f"unknown option {unknown[0]!r}; a source takes {', '.join(sorted(OPTIONS))}")
     if not BUCKET.fullmatch(parts.netloc) or parts.fragment:
         raise UsageError("an S3 location is s3://bucket/path; a pattern may stand in the path only")
-    return RemoteSource(
-        location=f"{S3}{parts.netloc}{parts.path}", iceberg=iceberg, access=s3_access(options, env)
-    )
+    location = f"{S3}{parts.netloc}{parts.path}"
+    _one_folder(location, delta)
+    if delta and not parts.path.strip("/"):
+        raise UsageError("delta: needs the table's folder, not a bucket alone")
+    return RemoteSource(location=location, iceberg=iceberg, access=s3_access(options, env), delta=delta)
+
+
+def _one_folder(location: str, delta: bool) -> None:
+    """A Delta table is one folder (spec 057): DuckDB would read `*` or `[` in its location as
+    a pattern."""
+    if delta and any(ch in location for ch in GLOB_CHARS):
+        raise UsageError("a Delta table is one folder; its location takes no * or [")
 
 
 def table_folder(location: str) -> str:
-    """The folder of an Iceberg table, also when the source names a metadata file inside it."""
+    """The folder of an Iceberg or Delta table, also when an Iceberg source names a metadata
+    file inside it."""
     folder = location.rstrip("/")
     head, _, leaf = folder.rpartition("/")
     if leaf.endswith(".metadata.json") and head.endswith("/metadata"):
@@ -203,7 +222,7 @@ def table_folder(location: str) -> str:
 
 
 def table_name(location: str) -> str:
-    """The name of an Iceberg table from where it lies: its folder."""
+    """The name of an Iceberg or Delta table from where it lies: its folder."""
     return table_folder(location).rsplit("/", 1)[-1] or "table"
 
 

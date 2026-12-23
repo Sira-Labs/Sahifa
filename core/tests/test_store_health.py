@@ -401,6 +401,76 @@ def test_a_partitioned_table_reports_each_partition(tmp_path: Path) -> None:
     assert not [h for h in report3.health if h.type == "store.small_files"]
 
 
+def _delta_table(folder: Path, appends: int, partitioned: bool = False) -> str:
+    import deltalake
+
+    rows = pa.table({"id": pa.array(range(40), pa.int64()), "city": pa.array(["Berlin", "Paris"] * 20)})
+    for _ in range(appends):
+        deltalake.write_deltalake(
+            str(folder), rows, mode="append", partition_by=["city"] if partitioned else None
+        )
+    return str(folder)
+
+
+def test_small_files_lists_a_delta_partition_of_more_than_four_files(tmp_path: Path) -> None:
+    six = _delta_table(tmp_path / "six" / "cities", appends=6)
+    report = run_scan(f"delta:{six}", ScanOptions(sample_rows=0, now=NOW))
+    items = [h for h in report.health if h.type == "store.small_files"]
+    assert [(h.asset, h.summary) for h in items] == [
+        ("cities", "Delta table cities has 6 data files in the whole table.")
+    ]
+    assert items[0].evidence == (
+        "6 data files in the whole table of the newest version, 240 records in them."
+    )
+    assert items[0].next_step == (
+        "Compact the partition into at most four files (OPTIMIZE), and have the writer produce "
+        "fewer, larger files."
+    )
+
+    four = _delta_table(tmp_path / "four" / "cities", appends=4)
+    report4 = run_scan(f"delta:{four}", ScanOptions(sample_rows=0, now=NOW))
+    assert not [h for h in report4.health if h.type == "store.small_files"]
+
+    part = _delta_table(tmp_path / "part" / "cities", appends=5, partitioned=True)
+    report5 = run_scan(f"delta:{part}", ScanOptions(sample_rows=0, now=NOW))
+    items5 = [h for h in report5.health if h.type == "store.small_files"]
+    assert [h.summary for h in items5] == [
+        "Delta table cities has 5 data files in partition city=Berlin.",
+        "Delta table cities has 5 data files in partition city=Paris.",
+    ]
+    assert items5[0].evidence == (
+        "5 data files in partition city=Berlin of the newest version, 100 records in them."
+    )
+
+
+def test_small_files_of_a_delta_table_ignore_compacted_files(tmp_path: Path) -> None:
+    import deltalake
+
+    folder = _delta_table(tmp_path / "cities", appends=6)
+    deltalake.DeltaTable(folder).optimize.compact()
+    assert len(list(Path(folder).glob("*.parquet"))) == 7, "the six old files are still in the folder"
+    report = run_scan(f"delta:{folder}", ScanOptions(sample_rows=0, now=NOW))
+    assert not [h for h in report.health if h.type == "store.small_files"]
+    assert report.assets[0].population == 240
+
+
+def test_delta_partitions_are_counted_per_value_and_without_counts() -> None:
+    rows: list[tuple[Any, ...]] = [
+        ({"year": "2026", "city": "Berlin"}, 3),
+        ({"year": "2026", "city": "Berlin"}, None),
+        ({"year": "2026", "city": None}, 2),
+        ({"key": ["year"], "value": ["2025"]}, 1),  # a MAP as older DuckDB versions hand it over
+        ({}, 7),
+        (None, 1),
+    ]
+    assert health._delta_partitions(rows) == {
+        "year=2026/city=Berlin": (2, None),
+        "year=2026/city=": (1, 2),
+        "year=2025": (1, 1),
+        health.WHOLE_TABLE: (2, 8),
+    }
+
+
 def test_a_deleted_manifest_entry_is_not_a_live_file() -> None:
     rows = [
         ("s3://lake/orders/data/city=Berlin/a.parquet", "DATA", "ADDED", 10),
