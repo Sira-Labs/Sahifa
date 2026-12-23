@@ -754,11 +754,25 @@ def test_a_writable_local_delta_table_is_reported(tmp_path: Path) -> None:
         assert src.access_report().verdict == "can_write"
 
 
-def test_a_delta_folder_named_like_an_iceberg_metadata_file_keeps_its_name(tmp_path: Path) -> None:
+def test_a_delta_folder_named_like_an_iceberg_metadata_file_keeps_its_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sahifa_core.connectors import duckdb as connector
+
     folder = tmp_path / "lake" / "metadata" / "orders.metadata.json"
     _local_delta(folder, appends=1)
+    checked: list[Path] = []
+    writable = connector._writable
+
+    def recording(path: Path) -> bool:
+        checked.append(path)
+        return writable(path)
+
+    monkeypatch.setattr(connector, "_writable", recording)
     with open_source(f"delta:{folder}") as src:
         assert [a.name for a in src.list_assets()] == ["orders.metadata.json"]
         assert src.query('SELECT count(*) FROM "orders.metadata.json"')[0][0] == 2
-        # The folder that is checked is the table's own, not one two levels up.
         assert src.access_report().verdict == "can_write"
+    # The folders that are checked are the table's own and its parent, not `lake`, which the
+    # rule for an Iceberg metadata file would give.
+    assert checked == [folder, folder.parent]
