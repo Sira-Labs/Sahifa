@@ -1217,7 +1217,12 @@ databases and files, and get in by invitation link; staging serves demos.
       - What a run cannot see: the api app's log and state in CapRover, the database app, the
         host's disk. The entrypoint migrates before it serves, so a database that does not
         answer, a failed image pull or a full disk would all look like this from outside.
-      - Owner: staging's api app needs a look in CapRover (`sahifa-api`: deployment and app
+      - 23 Dec, 22:06 UTC: still down, and the deploy of `43842d4` (release run of that
+        commit) failed one step earlier than before: CapRover's own deploy endpoint answered
+        `HTTP 502`, so no app was updated and the web app stays on `1e50da2`. The trouble is
+        the CapRover host or its captain service, not only the api app.
+      - Owner: staging's host needs a look (CapRover itself answers 502 to a deploy; then
+        `sahifa-api`: deployment and app
         logs since 21 Dec, 21:23 UTC; the database app; free disk on the host). It blocks
         confirming any deploy on staging. Until it is back, runs merge on green CI and report
         staging as not confirmed.
