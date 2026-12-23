@@ -481,7 +481,7 @@ Each item carries its evidence and a next step (spec 045).
 | `sap.deletion_flag_share` | rows flagged for deletion in an SAP table's `LOEKZ`/`LOEVM`/`LVORM` column (spec 036) | R2 |
 | `store.unused_table` | Postgres tables with no reads in a statistics window of at least 90 days (`pg_stat_user_tables`, snapshot taken before the scan reads; spec 045) | R3 |
 | `store.duplicate_tables` | tables with the same columns whose sampled rows overlap (MinHash, spec 045) | R3 |
-| `store.small_files` | Iceberg partitions with more than four data files (spec 045; Delta deferred until Sahifa reads Delta) | R3 |
+| `store.small_files` | Iceberg and Delta partitions with more than four data files (spec 045, Delta: spec 057) | R3 |
 | `store.missing_index` | Postgres foreign keys without an index (spec 045; Dexter and HypoPG advice later) | R3 |
 
 ## Accuracy benchmark (release 0.1)

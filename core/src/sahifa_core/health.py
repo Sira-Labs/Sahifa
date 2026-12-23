@@ -2,7 +2,7 @@
 
 The profile-based items of spec 003/036 come first, then the R3 items of spec 045: unused
 tables and missing indexes on Postgres, tables that hold the same rows on any source, and
-small files of an Iceberg partition. No item changes a score.
+small files of an Iceberg or Delta partition. No item changes a score.
 """
 
 from __future__ import annotations
@@ -407,39 +407,91 @@ def _minhash(src: Connector, p: AssetProfile) -> tuple[list[int], int]:
     return sig or [], len(rows)
 
 
-# -- store.small_files (Iceberg, spec 045) ------------------------------------------------------
+# -- store.small_files (Iceberg: spec 045, Delta: spec 057) --------------------------------------
 
 
 def _small_files(profiles: list[AssetProfile], src: Connector) -> list[HealthItem]:
-    get_file = getattr(src, "iceberg_metadata_file", None)
-    if get_file is None:
-        return []
+    # A source that is not a `Connector` subclass (a stand-in) has neither kind of table.
+    iceberg_file = getattr(src, "iceberg_metadata_file", None)
+    delta_location = getattr(src, "delta_table_location", None)
     out: list[HealthItem] = []
     for p in sorted(profiles, key=lambda x: x.ref.label):
         if p.error:
             continue
-        metadata = get_file(p.ref)
-        if metadata is None:
+        metadata = iceberg_file(p.ref) if iceberg_file is not None else None
+        delta = delta_location(p.ref) if delta_location is not None else None
+        parts: list[tuple[str, tuple[int, int | None]]]
+        if metadata is not None:
+            literal = src.dialect.literal(metadata)
+            sql = f"SELECT file_path, content, status, record_count FROM iceberg_metadata({literal})"
+            kind, compact = "Iceberg", "Compact the partition into at most four files"
+        elif delta is not None:
+            literal = src.dialect.literal(delta)
+            sql = f"SELECT partitions, cardinality FROM delta_list_files({literal})"
+            kind, compact = "Delta", "Compact the partition into at most four files (OPTIMIZE)"
+        else:
             continue
-        literal = src.dialect.literal(metadata)
-        rows = src.query(f"SELECT file_path, content, status, record_count FROM iceberg_metadata({literal})")
-        parts = _partitions(rows)
-        for partition, (files, records) in sorted(parts.items()):
+        try:
+            rows = src.query(sql)
+        except SourceError as e:
+            # One table whose files cannot be listed does not cost the others their items.
+            log.warning("health.failed small_files of %s: %s", p.ref.label, e)
+            continue
+        parts = list(_partitions(rows).items()) if metadata is not None else _delta_partitions(rows)
+        for partition, (files, records) in sorted(parts, key=lambda x: x[0]):
             if files <= SMALL_FILES_LIMIT:
                 continue
             where = f"in partition {partition}" if partition != WHOLE_TABLE else "in the whole table"
+            counted = "." if records is None else f", {records:,} records in them."
             out.append(
                 HealthItem(
                     type="store.small_files",
                     asset=p.ref.label,
-                    summary=f"Iceberg table {p.ref.label} has {files} data files {where}.",
-                    evidence=f"{files} data files {where} of the newest version, "
-                    f"{records:,} records in them.",
-                    next_step="Compact the partition into at most four files, and have the writer "
-                    "produce fewer, larger files.",
+                    summary=f"{kind} table {p.ref.label} has {files} data files {where}.",
+                    evidence=f"{files} data files {where} of the newest version{counted}",
+                    next_step=f"{compact}, and have the writer produce fewer, larger files.",
                 )
             )
     return _sorted(out)
+
+
+#: `delta_list_files` gives this as the record count of a file whose log entry has no
+#: statistics: the largest UBIGINT, not NULL.
+DELTA_NO_COUNT = 2**64 - 1
+#: A partition value is shown up to this length.
+PARTITION_VALUE_MAX = 40
+
+
+def _delta_partitions(rows: list[tuple[Any, ...]]) -> list[tuple[str, tuple[int, int | None]]]:
+    """Live data files and records per partition of a Delta table, from `delta_list_files`:
+    the partition as shown, its files and its records.
+
+    The records of a partition are None when the log holds no count for one of its files.
+    Partitions are told apart by their full values, so two that are shown alike (long values
+    with one beginning) stay two entries."""
+    out: dict[tuple[tuple[str, str], ...], tuple[int, int | None]] = {}
+    for values, records in rows:
+        key = tuple((str(k), str(v)) for k, v in values.items()) if isinstance(values, dict) else ()
+        files, have = out.get(key, (0, 0))
+        unknown = records is None or int(records) >= DELTA_NO_COUNT
+        total = None if have is None or unknown else have + int(records)
+        out[key] = (files + 1, total)
+    return [(_delta_partition_of(dict(key)), counts) for key, counts in out.items()]
+
+
+def _delta_partition_of(values: Any) -> str:
+    """`column=value, column=value` as DuckDB hands the partition values over: a dict in the
+    order of the column names (not the table's own order), a missing value as the text `NULL`.
+
+    A value is data: it is shown on one line and up to `PARTITION_VALUE_MAX` characters."""
+    if not isinstance(values, dict) or not values:
+        return WHOLE_TABLE
+    return ", ".join(f"{_one_line(k)}={_one_line(v)}" for k, v in values.items())
+
+
+def _one_line(value: Any) -> str:
+    text = "".join(ch if ch.isprintable() else " " for ch in str(value))
+    return text if len(text) <= PARTITION_VALUE_MAX else text[: PARTITION_VALUE_MAX - 1] + "…"
 
 
 def _partitions(rows: list[tuple[Any, ...]]) -> dict[str, tuple[int, int]]:

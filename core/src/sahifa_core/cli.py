@@ -136,7 +136,8 @@ def main(argv: list[str] | None = None) -> int:
     scan.add_argument(
         "source",
         nargs="+",
-        help="files, folders, globs, duckdb:///file, postgresql:// URL, s3://bucket/path, iceberg:<table>",
+        help="files, folders, globs, duckdb:///file, postgresql:// URL, s3://bucket/path, "
+        "iceberg:<table>, delta:<table>",
     )
     scan.add_argument("--sample-rows", type=int, default=100_000)
     scan.add_argument("--all-rows", action="store_true", help="read every row (no sampling)")

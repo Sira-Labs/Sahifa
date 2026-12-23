@@ -192,7 +192,7 @@ a test renders an item of an older report without them.
 
 ## Out of scope
 
-- Delta small files: Sahifa has no Delta reader (TASKS.md, follow-up of spec 032).
+- Delta small files: done in spec 057, which also adds the Delta reader.
 - Unused tables from query logs or for DuckDB sources (no statistics to read).
 - Index advice beyond a missing foreign-key index (Dexter, HypoPG): a later spec.
 - Schema normal-form advice: the `next_step` of each item carries Sahifa's advice (e.g. for

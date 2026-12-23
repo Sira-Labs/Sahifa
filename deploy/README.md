@@ -218,7 +218,9 @@ wherever its metadata and data files lie; the data files can be outside the tabl
 must be in the same bucket, and where the metadata is not in the folder's `metadata/` the
 source names the metadata file, `iceberg:s3://bucket/path/<file>.metadata.json?credentials=LAKE`;
 a named file is read as it is, so later versions of the table are not picked up until the source
-names the new one). The image carries the
+names the new one). A Delta table is named by its folder,
+`SAHIFA_CONN_EVENTS=delta:s3://bucket/warehouse/shop/events?credentials=LAKE` (spec 057); its
+key needs that folder only, and the newest version is read. The image carries the
 DuckDB extensions this needs, so a scan downloads nothing.
 
 ## Schema migrations

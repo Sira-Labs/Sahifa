@@ -41,6 +41,11 @@ def test_prod_refuses_placeholder_s3_secret(monkeypatch: pytest.MonkeyPatch) -> 
     assert prod_problems(ok) == ["LAKE_SECRET_ACCESS_KEY of SAHIFA_CONN_LAKE (short or placeholder)"]
     monkeypatch.setenv("LAKE_SECRET_ACCESS_KEY", "long-" * 5)  # made up, and long enough
     assert prod_problems(ok) == []
+    # A Delta table on S3 is held to the same rule (spec 057).
+    monkeypatch.delenv("SAHIFA_CONN_LAKE")
+    monkeypatch.setenv("SAHIFA_CONN_ORDERS", "delta:s3://lake/warehouse/orders?credentials=LAKE")
+    monkeypatch.setenv("LAKE_SECRET_ACCESS_KEY", "changeme")
+    assert prod_problems(ok) == ["LAKE_SECRET_ACCESS_KEY of SAHIFA_CONN_ORDERS (short or placeholder)"]
 
 
 def test_prod_accepts_public_and_unreadable_s3_sources(monkeypatch: pytest.MonkeyPatch) -> None:

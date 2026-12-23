@@ -95,6 +95,11 @@ class Connector(ABC):
         (spec 045: the store health item `store.small_files` lists its data files)."""
         return None
 
+    def delta_table_location(self, ref: AssetRef) -> str | None:
+        """Where the Delta table behind an asset lies (spec 057); None for any other asset
+        (`store.small_files` lists its data files)."""
+        return None
+
     @abstractmethod
     def close(self) -> None: ...
 

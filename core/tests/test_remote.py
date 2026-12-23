@@ -1,4 +1,4 @@
-"""S3 and Iceberg sources (spec 032), against a local S3 server."""
+"""S3 and Iceberg sources (spec 032) and Delta sources (spec 057), against a local S3 server."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import pytest
 from sahifa_core.connectors import open_source
 from sahifa_core.connectors.remote import (
     RemoteSource,
+    delta_name,
     is_remote,
     newest_metadata,
     parse,
@@ -565,3 +566,199 @@ def test_a_remote_object_takes_its_name_from_names(s3: str) -> None:
         (asset,) = src.list_assets()
         assert asset.name == "orders" and asset.kind == "file"
         assert src.query(f"SELECT count(*) FROM {src.dialect.ident(asset.name)}")[0][0] == 2
+
+
+# -- Delta tables (spec 057) ------------------------------------------------------------------
+
+
+def _delta_options(endpoint: str) -> dict[str, str]:
+    """How the Delta writer of the tests reaches the local S3 server."""
+    return {
+        "AWS_ACCESS_KEY_ID": KEY_ID,
+        "AWS_SECRET_ACCESS_KEY": SECRET,
+        "AWS_ENDPOINT_URL": f"http://{endpoint}",
+        "AWS_REGION": "us-east-1",
+        "AWS_ALLOW_HTTP": "true",
+        "AWS_S3_ALLOW_UNSAFE_RENAME": "true",
+    }
+
+
+@pytest.fixture(scope="module")
+def orders_delta(s3: str, orders_table: tuple[str, Path]) -> tuple[str, Path]:
+    """The shop's orders as a Delta table on S3, written in three appends; returns the
+    table's location and the local Parquet file with the same rows."""
+    import deltalake
+
+    _, parquet = orders_table
+    rows = duckdb.connect().sql(f"SELECT * FROM read_parquet('{parquet}')").to_arrow_table()
+    location = "s3://lake/delta/shop/orders"
+    third = rows.num_rows // 3
+    for part in (rows.slice(0, third), rows.slice(third, third), rows.slice(2 * third)):
+        deltalake.write_deltalake(location, part, mode="append", storage_options=_delta_options(s3))
+    return location, parquet
+
+
+def test_delta_sources_are_recognised_and_taken_apart() -> None:
+    assert is_remote("delta:s3://lake/warehouse/shop/orders")
+    assert is_remote("delta:/data/warehouse/orders")
+    env = {"LAKE_ACCESS_KEY_ID": KEY_ID, "LAKE_SECRET_ACCESS_KEY": SECRET}
+    src = parse("delta:s3://lake/warehouse/shop/orders?credentials=LAKE&region=eu-central-1", env)
+    assert (src.location, src.delta, src.iceberg) == ("s3://lake/warehouse/shop/orders", True, False)
+    assert src.access is not None and (src.access.key_id, src.access.region) == (KEY_ID, "eu-central-1")
+    local = parse("delta:/data/warehouse/orders", {})
+    assert local == RemoteSource(location="/data/warehouse/orders", iceberg=False, access=None, delta=True)
+    assert delta_name(local.location) == "orders" and delta_name("s3://lake/t/orders/") == "orders"
+    # An Iceberg and a plain S3 source are no Delta tables.
+    assert not parse("iceberg:/data/orders", {}).delta and not parse("s3://lake/a.csv", {}).delta
+
+
+@pytest.mark.parametrize(
+    ("source", "said"),
+    [
+        ("delta:", "needs the table's folder"),
+        ("delta:s3://lake", "not a bucket alone"),
+        ("delta:s3://lake/", "not a bucket alone"),
+        ("delta:gs://lake/t", "not an S3 location or a Delta table"),
+        ("delta:https://host/t", "not an S3 location or a Delta table"),
+        ("delta:/data/orders?credentials=LAKE", "takes no options"),
+        ("delta:/data/orders_*", "takes no * or ["),
+        ("delta:s3://lake/warehouse/*/orders", "takes no * or ["),
+        ("delta:s3://lake/warehouse/[ab]", "takes no * or ["),
+        ("delta:s3://lake/t?secret=TOPSECRETVALUE", "unknown option 'secret'"),
+        ("delta:/data/a%20b", "takes no %"),
+        ("delta:s3://lake/warehouse%2Forders", "takes no %"),
+        ("delta:/data/a\\b", "takes no %"),
+        ("delta:/data/a\tb", "takes no %"),
+    ],
+)
+def test_a_wrong_delta_source_is_said_plainly(source: str, said: str) -> None:
+    with pytest.raises(UsageError) as e:
+        parse(source, {})
+    assert said in str(e.value)
+    assert "TOPSECRETVALUE" not in str(e.value)
+
+
+def test_a_delta_tables_keys_are_scoped_to_its_folder() -> None:
+    for source in ("delta:s3://lake/warehouse/shop/orders", "delta:s3://lake/warehouse/shop/orders/"):
+        table = parse(source, {})
+        assert table.scope == "s3://lake/warehouse/shop/orders/"
+        assert table.scopes == ["s3://lake/warehouse/shop/orders/"]
+
+
+def test_a_delta_table_on_s3_scans_like_a_local_parquet_file(  # type: ignore[no-untyped-def]
+    orders_delta: tuple[str, Path], shop_now
+) -> None:
+    location, parquet = orders_delta
+    options = ScanOptions(sample_rows=0, now=shop_now)
+    remote = run_scan(f"delta:{location}?credentials=LAKE", options)
+    local = run_scan(str(parquet), options)
+    assert [(a.ref.name, a.ref.kind) for a in remote.assets] == [("orders", "table")]
+    assert remote.assets[0].population == local.assets[0].population
+    assert findings_of(remote) == findings_of(local)
+    assert findings_of(remote), "the faulty orders have findings"
+    assert remote.score == local.score
+    with open_source(f"delta:{location}?credentials=LAKE") as src:
+        report = src.access_report()
+        assert report.verdict == "unknown" and "Delta table: its folder" in (report.advice or "")
+        # The keys are set for the table's folder and nothing wider.
+        scopes = src.con.execute("SELECT scope FROM duckdb_secrets()").fetchall()  # type: ignore[attr-defined]
+        assert scopes == [([f"{location}/"],)]
+
+
+def _local_delta(folder: Path, appends: int = 3) -> None:
+    import deltalake
+    import pyarrow as pa
+
+    for i in range(appends):
+        rows = pa.table({"id": pa.array([2 * i, 2 * i + 1], pa.int64()), "city": ["Berlin", "Paris"]})
+        deltalake.write_deltalake(str(folder), rows, mode="append")
+
+
+def test_a_local_delta_table_is_read_at_its_newest_version(tmp_path: Path) -> None:
+    import deltalake
+
+    folder = tmp_path / "warehouse" / "cities"
+    _local_delta(folder)
+    table = deltalake.DeltaTable(str(folder))
+    table.delete("id = 3")
+    table.optimize.compact()
+    # The folder still holds the files the newer versions removed.
+    assert len(list(folder.glob("*.parquet"))) > 1
+    for source in (f"delta:{folder}", f"delta:{folder}/"):
+        with open_source(source) as src:
+            assert [(a.name, a.kind) for a in src.list_assets()] == [("cities", "table")]
+            ids = [r[0] for r in src.query('SELECT id FROM "cities" ORDER BY 1')]
+            assert ids == [0, 1, 2, 4, 5]
+
+
+def test_a_folder_without_a_log_is_no_delta_table(tmp_path: Path, orders_table: tuple[str, Path]) -> None:
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "plain" / "a.parquet").write_bytes(b"")
+    for name in ("plain", "missing"):
+        with pytest.raises(SourceError) as local:
+            open_source(f"delta:{tmp_path / name}")
+        assert str(local.value) == f"no Delta table at {tmp_path / name}: no _delta_log there"
+    # On S3 too, and the message carries no option: an Iceberg table's folder is no Delta table.
+    location, _ = orders_table
+    with pytest.raises(SourceError) as e:
+        open_source(f"delta:{location}?credentials=LAKE")
+    assert str(e.value) == f"no Delta table at {location}: no _delta_log there"
+
+
+def test_files_an_iceberg_and_a_delta_table_scan_together(
+    shop_on_s3: str,
+    orders_table: tuple[str, Path],
+    orders_delta: tuple[str, Path],
+    tmp_path: Path,
+    shop: Path,
+) -> None:
+    iceberg, _ = orders_table
+    folder = tmp_path / "cities"
+    _local_delta(folder)
+    suffix = next(f.suffix for f in sorted(shop.iterdir()) if f.stem == "customers")
+    sources = [
+        f"s3://lake/shop/customers{suffix}?credentials=LAKE",
+        f"iceberg:{iceberg}?credentials=LAKE",
+        f"delta:{folder}",
+    ]
+    with open_source(sources) as src:
+        assert sorted((a.name, a.kind) for a in src.list_assets()) == [
+            ("cities", "table"),
+            ("customers", "file"),
+            ("orders", "table"),
+        ]
+        cities = next(a for a in src.list_assets() if a.name == "cities")
+        orders = next(a for a in src.list_assets() if a.name == "orders")
+        assert src.delta_table_location(cities) == str(folder)
+        assert src.delta_table_location(orders) is None and src.iceberg_metadata_file(cities) is None
+    # On S3 the two table formats open together too, each with its own scope.
+    delta, _ = orders_delta
+    with open_source(
+        [f"delta:{delta}?credentials=LAKE", f"s3://lake/shop/customers{suffix}?credentials=LAKE"]
+    ) as src:
+        assert sorted((a.name, a.kind) for a in src.list_assets()) == [
+            ("customers", "file"),
+            ("orders", "table"),
+        ]
+        assert src.query('SELECT count(*) FROM "orders"')[0][0] > 0
+        assert src.query('SELECT count(*) FROM "customers"')[0][0] > 0
+    # Two tables that would share a name are refused, whatever their formats.
+    with pytest.raises(UsageError, match="both be called 'orders'"):
+        open_source([f"iceberg:{iceberg}?credentials=LAKE", f"delta:{delta}?credentials=LAKE"])
+
+
+def test_a_writable_local_delta_table_is_reported(tmp_path: Path) -> None:
+    folder = tmp_path / "cities"
+    _local_delta(folder, appends=1)
+    with open_source(f"delta:{folder}") as src:
+        assert src.access_report().verdict == "can_write"
+
+
+def test_a_delta_folder_named_like_an_iceberg_metadata_file_keeps_its_name(tmp_path: Path) -> None:
+    folder = tmp_path / "lake" / "metadata" / "orders.metadata.json"
+    _local_delta(folder, appends=1)
+    with open_source(f"delta:{folder}") as src:
+        assert [a.name for a in src.list_assets()] == ["orders.metadata.json"]
+        assert src.query('SELECT count(*) FROM "orders.metadata.json"')[0][0] == 2
+        # The folder that is checked is the table's own, not one two levels up.
+        assert src.access_report().verdict == "can_write"

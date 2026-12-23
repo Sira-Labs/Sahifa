@@ -164,8 +164,8 @@ API (`api/tests/test_settings.py`): `test_prod_refuses_placeholder_s3_secret`,
 - An Iceberg table whose data files lie in another bucket than the table: the keys are set
   for the table's bucket only, so those files are read without them and the scan fails
   unless that bucket is public. Keep a table's files in one bucket.
-- Delta Lake and Hudi tables; Google Cloud Storage and Azure Blob Storage: later R2 stories,
-  on the same mechanism.
+- Hudi tables; Google Cloud Storage and Azure Blob Storage: later stories, on the same
+  mechanism. Delta tables are spec 057.
 - Credentials from an instance role or a web identity: only static keys and session tokens
   from the environment.
 - Partitioned folders read as one table (`year=2026/month=12/…`): each object is a table; a

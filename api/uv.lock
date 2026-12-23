@@ -1592,6 +1592,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "boto3", marker = "extra == 'dev'", specifier = ">=1.34" },
+    { name = "deltalake", marker = "extra == 'dev'", specifier = ">=1.0" },
     { name = "duckdb", specifier = ">=2.0" },
     { name = "jsonschema", marker = "extra == 'dev'", specifier = ">=4.20" },
     { name = "moto", extras = ["server"], marker = "extra == 'dev'", specifier = ">=5" },

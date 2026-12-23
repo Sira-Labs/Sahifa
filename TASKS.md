@@ -1147,9 +1147,42 @@ databases and files, and get in by invitation link; staging serves demos.
         plain limit above the bound), `core/tests/test_postgres_health.py` (+2, Postgres
         16/pgserver).
       - Spec 045 behaviour 4 and 9 and its out-of-scope list point to spec 047.
-- [ ] Follow-up of S11-2: `store.small_files` for Delta tables — blocked on a Delta reader
-      (spec 032 reads Iceberg only); also open: unused tables for DuckDB or from query
-      logs, index advice beyond the foreign key (Dexter, HypoPG).
+- [x] **Follow-up of S11-2: Delta tables as a source, and `store.small_files` for them** —
+      `docs/specs/057-delta-tables.md` (24 Dec)
+      - The "missing Delta reader" was a decision, not an owner item: DuckDB's `delta`
+        extension (MIT, on `delta-kernel-rs`, Apache-2.0; ADR-0008) reads a table by its
+        folder, locally and on S3 with the scoped secret of spec 032. `delta:` sits next to
+        `iceberg:` and reuses its options, its keys by reference and its name rules.
+      - A Delta table's keys are scoped to its folder, not to the bucket as for Iceberg: its
+        log names files relative to the folder. A shallow clone with absolute paths is out of
+        scope.
+      - A location with `*` or `[` is refused: DuckDB would read it as a pattern. So is one
+        with `%` or `\`: the reader decodes `%20` and the listing that checks the folder does
+        not, so `a%20b` was checked and `a b` read (found by the independent review). A folder
+        without `_delta_log` entries is refused by Sahifa before the reader is asked, so the
+        message is plain and carries no option.
+      - Small files come from `delta_list_files` (the log's live files with partition values
+        and record counts): no data file is opened, and files a compaction removed are not
+        counted. A file without statistics comes back with the largest UBIGINT as its count,
+        not NULL: the evidence then leaves the count out (the first version summed it to 36
+        quintillion records; found by the independent review, as was the next point).
+      - A table whose listing fails is skipped and logged on its own; before, one failure
+        dropped the items of every table, Iceberg included.
+      - Partition values are shown as DuckDB hands them over: in the order of the column
+        names, a missing value as `NULL` (so NULL and the text `NULL` are one partition), on
+        one line and up to 40 characters. The folder path would give the table's order but is
+        no rule of the format (random prefixes, column mapping).
+      - The health check asks the connector through `getattr`, as before: the suite's
+        stand-in sources are not `Connector` subclasses.
+      - Tests: `core/tests/test_remote.py` (+22: parsing, refusals, scope, a table on the
+        local S3 server scanning like the Parquet file, newest version after a delete and a
+        compaction, no log, three formats together, the access report),
+        `core/tests/test_store_health.py` (+6, on real tables: a
+        log without statistics, two partition columns, a failing listing), `api/tests/test_settings.py` (the prod guard).
+        `deltalake` writes the tables, a development dependency of `core/` only.
+      - Not confirmed on staging: its api app has been down since 21 Dec (see *Maintenance*).
+- [ ] Still open from S11-2: unused tables for DuckDB or from query logs, index advice
+      beyond the foreign key (Dexter, HypoPG).
 
 ## Maintenance (nightly runs)
 
