@@ -13,8 +13,8 @@ import pytest
 from sahifa_core.connectors import open_source
 from sahifa_core.connectors.remote import (
     RemoteSource,
-    is_remote,
     delta_name,
+    is_remote,
     newest_metadata,
     parse,
     s3_access,
