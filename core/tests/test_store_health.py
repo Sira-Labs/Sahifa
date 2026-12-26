@@ -551,3 +551,177 @@ def test_a_failing_health_query_loses_only_its_group(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(health, "_duplicate_tables", broken)
     items = health_items([_profile("empty", population=0)], _FakeSource("duckdb", []), None, NOW)
     assert [h.type for h in items] == ["store.empty_table"]
+
+
+# -- index advice (spec 058), with the catalog rows and the statistics handed in ----------------
+
+
+class _IndexSource:
+    """A stand-in Postgres source that answers the two catalog queries of the index advice."""
+
+    kind = "postgres"
+
+    def __init__(self, indexes: list[tuple[Any, ...]], fks: list[tuple[Any, ...]] | None = None) -> None:
+        self.dialect = PostgresDialect()
+        self._answers = {health.INDEX_CATALOG_SQL: indexes, health.FOREIGN_KEYS_SQL: fks or []}
+        self.asked: list[str] = []
+
+    def query(self, sql: str) -> list[tuple[Any, ...]]:
+        self.asked.append(sql)
+        return self._answers[sql]
+
+
+def _index_row(name: str, columns: list[str | None], **kw: Any) -> tuple[Any, ...]:
+    """One row of `INDEX_CATALOG_SQL`, for an index on `public.orders` unless `table` says otherwise."""
+    # The real `indkey` holds attribute numbers; the column names tell indexes apart as well.
+    key = " ".join("0" if c is None else c for c in columns)
+    return (
+        "public",
+        kw.get("table", "orders"),
+        name,
+        kw.get("method", "btree"),
+        kw.get("unique", False),
+        kw.get("constraints", []),
+        columns,
+        kw.get("key_columns", len(columns)),
+        kw.get("indkey", key),
+        "1978",
+        "0",
+        "0",
+        kw.get("exprs"),
+        kw.get("pred"),
+        kw.get("size", 16384),
+    )
+
+
+def _facts(days: int, **kw: Any) -> StoreFacts:
+    return StoreFacts(window_start=NOW - timedelta(days=days), reset=kw.pop("reset", True), **kw)
+
+
+def _index_items(src: _IndexSource, facts: StoreFacts | None, unused_days: int = 90) -> list[HealthItem]:
+    return health._index_advice([_profile("orders")], src, facts, NOW, unused_days)  # type: ignore[arg-type]
+
+
+def test_unused_index_needs_a_long_enough_window() -> None:
+    rows = [_index_row("orders_note_idx", ["note"], size=3 * 1024**2)]
+    scans = {("public", "orders_note_idx"): 0}
+    young = _index_items(_IndexSource(rows), _facts(89, index_scans=scans))
+    assert young == []
+    src = _IndexSource(rows)
+    items = _index_items(src, _facts(90, index_scans=scans))
+    assert [(h.type, h.asset) for h in items] == [("store.unused_index", "public.orders")]
+    assert items[0].summary == (
+        "Index orders_note_idx on public.orders was not used in the 90 days of the server's statistics."
+    )
+    assert items[0].evidence == (
+        "No index scans (idx_scan 0) in the 90 days of statistics since the statistics were reset "
+        "on 2026-07-04; the index takes 3.0 MB."
+    )
+    assert (items[0].next_step or "").endswith('then: DROP INDEX "public"."orders_note_idx";')
+    # The foreign keys are only read once the window is long enough.
+    assert src.asked == [health.INDEX_CATALOG_SQL, health.FOREIGN_KEYS_SQL]
+    # A used index, one the statistics do not list, and no snapshot at all give nothing.
+    assert _index_items(_IndexSource(rows), _facts(90, index_scans={("public", "orders_note_idx"): 3})) == []
+    assert _index_items(_IndexSource(rows), _facts(90, index_scans={})) == []
+    assert _index_items(_IndexSource(rows), _facts(90)) == []
+    assert _index_items(_IndexSource(rows), None) == []
+
+
+def test_unused_index_spares_what_a_constraint_or_a_foreign_key_needs() -> None:
+    rows = [
+        _index_row("orders_pkey", ["id"], unique=True, constraints=["orders_pkey"]),
+        _index_row("orders_code_key", ["code"], unique=True),
+        _index_row("orders_slot_excl", ["slot"], constraints=["orders_slot_excl"]),
+        _index_row("orders_customer_idx", ["customer_id", "note"], key_columns=1),
+        _index_row("orders_note_customer", ["note", "customer_id"]),
+        _index_row("orders_partial", ["customer_id"], pred="(slot > 0)"),
+        _index_row('odd"name', ["note"]),
+    ]
+    fks = [("public", "orders", "orders_customer_id_fkey", ["customer_id"], "public", "customers")]
+    scans = {("public", str(r[2])): 0 for r in rows}
+    items = _index_items(_IndexSource(rows, fks), _facts(400, index_scans=scans, reset=False))
+    # In the catalog's order: the query sorts by name, these rows are as written above.
+    assert [h.summary.split(" on ")[0] for h in items] == [
+        "Index orders_note_customer",
+        "Index orders_partial",
+        'Index odd"name',
+    ]
+    assert "since the server started on" in (items[0].evidence or "")
+    assert (items[2].next_step or "").endswith('then: DROP INDEX "public"."odd""name";')
+
+
+def test_duplicate_indexes_are_grouped_by_their_whole_definition() -> None:
+    rows = [
+        _index_row("a", ["note"]),
+        _index_row("b", ["note"]),
+        _index_row("c", ["note"], method="hash"),
+        _index_row("d", ["note"], pred="(id > 0)"),
+        _index_row("e", ["note"], pred="(id > 0)"),
+        _index_row("f", [None], exprs="lower(note)"),
+        _index_row("g", [None], exprs="upper(note)"),
+        _index_row("a", ["note"], table="items"),  # a table the scan did not cover
+    ]
+    items = _index_items(_IndexSource(rows), _facts(0, index_scans={}))
+    assert [(h.summary, h.evidence) for h in items] == [
+        (
+            "public.orders has 2 indexes with the same definition: a, b.",
+            "Each is a btree index on (note); together they take 32 kB.",
+        ),
+        (
+            "public.orders has 2 indexes with the same definition: d, e.",
+            "Each is a btree index on (note), partial; together they take 32 kB.",
+        ),
+    ]
+    assert items[0].next_step == 'Keep a and drop the rest: DROP INDEX "public"."b";'
+
+
+def test_sequential_scans_thresholds() -> None:
+    def items(scans: health.TableScans | None) -> list[HealthItem]:
+        table_scans = {} if scans is None else {("public", "orders"): scans}
+        return health._sequential_scans([_profile("orders")], _facts(30, table_scans=table_scans), NOW)
+
+    reported = items(health.TableScans(seq_scan=100, seq_tup_read=5_000_000, idx_scan=99, live_rows=100_000))
+    assert [h.summary for h in reported] == [
+        "public.orders (100,000 rows) was read by 100 sequential scans and 99 index scans."
+    ]
+    assert reported[0].evidence == (
+        "seq_scan 100, idx_scan 99, 50,000 rows read per sequential scan of about 100,000 live rows, "
+        "in the 30 days of statistics since the statistics were reset on 2026-09-02."
+    )
+    # One step below each threshold is silent.
+    assert items(health.TableScans(100, 5_000_000, 99, 99_999)) == []
+    assert items(health.TableScans(99, 5_000_000, 0, 100_000)) == []
+    assert items(health.TableScans(100, 5_000_000, 100, 100_000)) == []
+    assert items(health.TableScans(100, 4_999_900, 99, 100_000)) == []
+    assert items(None) == []
+    # A view, a table whose profile failed, and a scan without a snapshot.
+    view = _profile("orders")
+    view.ref = AssetRef(namespace="public", name="orders", kind="view")
+    busy = {("public", "orders"): health.TableScans(500, 90_000_000, 0, 200_000)}
+    assert health._sequential_scans([view], _facts(30, table_scans=busy), NOW) == []
+    assert health._sequential_scans([_profile("orders")], _facts(30), NOW) == []
+    assert health._sequential_scans([_profile("orders")], None, NOW) == []
+
+
+def test_sizes_are_shown_in_readable_units() -> None:
+    assert [health._size(n) for n in (0, 1023, 1024, 16384, 1024**2 - 1, 1024**2, 5 * 1024**3 // 2)] == [
+        "0 bytes",
+        "1023 bytes",
+        "1 kB",
+        "16 kB",
+        "1,024 kB",
+        "1.0 MB",
+        "2.5 GB",
+    ]
+
+
+def test_a_duckdb_source_gets_no_index_advice(tmp_path: Path) -> None:
+    con = duckdb.connect(str(tmp_path / "shop.duckdb"))
+    con.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, note VARCHAR)")
+    con.execute("CREATE INDEX a ON orders (note)")
+    con.execute("CREATE INDEX b ON orders (note)")
+    con.execute("INSERT INTO orders VALUES (1, 'x')")
+    con.close()
+    report = run_scan(str(tmp_path / "shop.duckdb"), ScanOptions(sample_rows=0, now=NOW, unused_days=0))
+    types = {h.type for h in report.health}
+    assert not types & {"store.unused_index", "store.duplicate_index", "store.sequential_scans"}

@@ -1181,8 +1181,34 @@ databases and files, and get in by invitation link; staging serves demos.
         log without statistics, two partition columns, a failing listing), `api/tests/test_settings.py` (the prod guard).
         `deltalake` writes the tables, a development dependency of `core/` only.
       - Not confirmed on staging: its api app has been down since 21 Dec (see *Maintenance*).
-- [ ] Still open from S11-2: unused tables for DuckDB or from query logs, index advice
-      beyond the foreign key (Dexter, HypoPG).
+- [x] **The rest of S11-2: index advice beyond the foreign key** —
+      `docs/specs/058-index-advice.md` (27 Dec)
+      - Not Dexter, not HypoPG: both need an extension in the source and statements run
+        there, which ADR-0006 rules out. The catalog and the statistics views give three
+        items instead: `store.unused_index`, `store.duplicate_index`,
+        `store.sequential_scans`.
+      - The counts are snapshotted with the facts of spec 045, before the scan reads: the
+        scan's own index and sequential scans would otherwise hide an unused index or add to
+        a table's count. A failing snapshot costs the new items only.
+      - An unused index is not reported when it is unique, backs a constraint or starts with
+        a foreign key's columns (`store.missing_index` would ask for it back). A foreign key's
+        own entry in `pg_constraint.conindid` points at the referenced table's index and is
+        not counted as "backs a constraint".
+      - Duplicates are exact only: the same method, columns, order, operator classes,
+        collations, sort options, expressions and predicate. A prefix index (`(a)` next to
+        `(a, b)`) is left alone. An index a duplicate item says to drop is not listed again
+        as unused.
+      - `store.sequential_scans` names no column to index: that needs the query texts, which
+        hold literals. Its thresholds (100,000 rows, 100 scans, half the table per scan, more
+        sequential than index scans) are constants, not options.
+      - The CI job `python core` gets a Postgres service: until now it had none, so the
+        Postgres tests of `core/` (27 of them) were skipped there and ran only where
+        `SAHIFA_TEST_SOURCE_URL` was set by hand.
+      - Tests: `core/tests/test_postgres_health.py` (+7, live Postgres),
+        `core/tests/test_store_health.py` (+6, catalog rows and statistics handed in).
+      - The other half of the old line is closed without work: DuckDB keeps no read
+        statistics, so there is nothing to tell an unused table by; warehouse query logs come
+        with S7-1 and S7-2.
 
 ## Maintenance (nightly runs)
 

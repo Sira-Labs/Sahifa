@@ -21,6 +21,23 @@ jobs:
     timeout-minutes: 20
     defaults:
       run: { working-directory: core }
+    # A throwaway Postgres as a source to scan: without it the tests of the Postgres connector
+    # and of the store health items that read its statistics are skipped (spec 058).
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: sahifa
+          POSTGRES_PASSWORD: sahifa
+          POSTGRES_DB: sahifa
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U sahifa"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      SAHIFA_TEST_SOURCE_URL: postgresql://sahifa:sahifa@localhost:5432/sahifa
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7

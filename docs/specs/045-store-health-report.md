@@ -195,7 +195,8 @@ a test renders an item of an older report without them.
 
 - Delta small files: done in spec 057, which also adds the Delta reader.
 - Unused tables from query logs or for DuckDB sources (no statistics to read).
-- Index advice beyond a missing foreign-key index (Dexter, HypoPG): a later spec.
+- Index advice beyond a missing foreign-key index: spec 058 (unused and duplicate indexes,
+  tables read by sequential scans; it says why Dexter and HypoPG are not used).
 - Schema normal-form advice: the `next_step` of each item carries Sahifa's advice (e.g. for
   `store.numbers_as_text`).
 - An order-independent sample for `store.duplicate_tables`: done in spec 047 (the 200 lowest
