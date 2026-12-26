@@ -1258,6 +1258,9 @@ databases and files, and get in by invitation link; staging serves demos.
         commit) failed one step earlier than before: CapRover's own deploy endpoint answered
         `HTTP 502`, so no app was updated and the web app stays on `1e50da2`. The trouble is
         the CapRover host or its captain service, not only the api app.
+      - 26 Dec, 21:23 UTC: the host no longer answers at all. A request to
+        `https://sahifa-stg.siralabs.org/` ends with "connection reset by peer", for the web
+        app too, which still answered on 23 Dec.
       - Owner: staging's host needs a look (CapRover itself answers 502 to a deploy; then
         `sahifa-api`: deployment and app
         logs since 21 Dec, 21:23 UTC; the database app; free disk on the host). It blocks
