@@ -1181,8 +1181,45 @@ databases and files, and get in by invitation link; staging serves demos.
         log without statistics, two partition columns, a failing listing), `api/tests/test_settings.py` (the prod guard).
         `deltalake` writes the tables, a development dependency of `core/` only.
       - Not confirmed on staging: its api app has been down since 21 Dec (see *Maintenance*).
-- [ ] Still open from S11-2: unused tables for DuckDB or from query logs, index advice
-      beyond the foreign key (Dexter, HypoPG).
+- [x] **The rest of S11-2: index advice beyond the foreign key** —
+      `docs/specs/058-index-advice.md` (27 Dec)
+      - Not Dexter, not HypoPG: both need an extension in the source and statements run
+        there, which ADR-0006 rules out. The catalog and the statistics views give two items
+        instead: `store.unused_index` and `store.duplicate_index`.
+      - `store.sequential_scans` (a large table read mostly row by row) was written and taken
+        out again in the same PR. The independent review measured that Sahifa's own scans add
+        1 to 11 full sequential scans per table and run, so after some 20 to 100 nightly
+        scans the item reported every large idle table because of Sahifa. It needs Sahifa's
+        reads subtracted, from counters kept between scans: a spec of its own.
+      - The same review showed the limit of the snapshot: it keeps a scan from changing its
+        own items, not later ones. A scan can use an index, and the next scan then no longer
+        calls it unused. The item can miss an index only Sahifa uses; it reports none because
+        of Sahifa. `store.unused_table` (spec 045) has the same limit and is unchanged.
+      - A duplicate group is one index as far as use goes. The first version listed the kept
+        member as unused too, so the two items together said to drop both, the used one
+        included (review). Now no member is called unused, the evidence shows each one's
+        scans, and the kept one is the one a constraint needs, else unique, else clustered,
+        else the most used.
+      - What makes two indexes the same is everything that changes what they do or cost:
+        operator-class and storage parameters, tablespace, NULL treatment, a deferrable
+        constraint and an exclusion constraint's operators included (CodeRabbit found the
+        NULL treatment, the review the rest). A prefix index is left alone.
+      - The catalog query names the scan's schemas and takes no lock; sizes are asked only
+        for the indexes in an item, and a failure costs the size. The first version measured
+        every index of the database, so an open `TRUNCATE` in another schema cost both items.
+      - A foreign key's own entry in `pg_constraint.conindid` points at the referenced
+        table's index and is not counted as "backs a constraint".
+      - The CI job `python core` gets a Postgres service: until now it had none, so the
+        Postgres tests of `core/` (26 of them) were skipped there and ran only where
+        `SAHIFA_TEST_SOURCE_URL` was set by hand.
+      - Tests: `core/tests/test_postgres_health.py` (+9, live Postgres),
+        `core/tests/test_store_health.py` (+9, catalog rows and statistics handed in).
+      - The other half of the old line is closed without work: DuckDB keeps no read
+        statistics, so there is nothing to tell an unused table by; warehouse query logs come
+        with S7-1 and S7-2.
+- [ ] `store.sequential_scans` and a `store.unused_table` that survives Sahifa's own scans:
+      both need the statistics counters kept between scans (in the API's database) so that
+      Sahifa's reads can be taken out (spec 058, *Out of scope*). Not started.
 
 ## Maintenance (nightly runs)
 

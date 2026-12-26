@@ -68,6 +68,9 @@ class StoreFacts:
     reset: bool
     #: Reads per (schema, table) when the scan started: `seq_scan + idx_scan`.
     reads: dict[tuple[str, str], int] = field(default_factory=dict)
+    #: Spec 058. Index scans per (schema, index) when the scan started; None when the
+    #: snapshot could not be read or the server does not count (`track_counts = off`).
+    index_scans: dict[tuple[str, str], int] | None = None
 
 
 def collect_facts(src: Connector) -> StoreFacts | None:
@@ -97,7 +100,26 @@ def collect_facts(src: Connector) -> StoreFacts | None:
         "GROUP BY rn.nspname, rc.relname"
     ):
         reads[(str(schema), str(table))] = int(n or 0)
-    return StoreFacts(window_start=window_start, reset=reset_at is not None, reads=reads)
+    facts = StoreFacts(window_start=window_start, reset=reset_at is not None, reads=reads)
+    try:
+        _index_facts(src, facts)
+    except SourceError as e:  # the index advice is lost, the facts above stand (spec 058)
+        log.warning("health.index_facts_failed: %s", e)
+        facts.index_scans = None
+    return facts
+
+
+def _index_facts(src: Connector, facts: StoreFacts) -> None:
+    """Snapshot how often each index was used, before the scan reads (spec 058). A server
+    that does not count (`track_counts = off`) has zeros for every index: no snapshot then."""
+    rows = src.query(
+        "SELECT schemaname, indexrelname, coalesce(idx_scan, 0), current_setting('track_counts') "
+        "FROM pg_stat_user_indexes"
+    )
+    if any(str(row[3]) != "on" for row in rows):
+        log.warning("health.index_facts_skipped: track_counts is off")
+        return
+    facts.index_scans = {(str(schema), str(index)): int(n or 0) for schema, index, n, _ in rows}
 
 
 def health_items(
@@ -113,6 +135,7 @@ def health_items(
     if src.kind == "postgres":
         items += _safe(_unused_tables, profiles, src, facts, now, unused_days)
         items += _safe(_missing_indexes, profiles, src)
+        items += _safe(_index_advice, profiles, src, facts, now, unused_days)
     items += _safe(_duplicate_tables, profiles, src)
     items += _safe(_small_files, profiles, src)
     return items
@@ -330,6 +353,272 @@ def _covered(indexes: list[list[str | None]], fk_cols: list[str]) -> bool:
         if sorted(str(c) for c in prefix) == wanted:
             return True
     return False
+
+
+# -- store.unused_index, store.duplicate_index (Postgres, spec 058) -----------------------------
+
+#: The indexes of the tables in the scan's schemas, with what tells two indexes apart. The
+#: schemas are named in the statement, so no other part of the database is read; nothing here
+#: takes a lock on an index (sizes are asked for separately, see `_sizes`). A constraint an
+#: index backs is a primary key, a unique or an exclusion constraint; a foreign key names the
+#: referenced table's index in `conindid` too and is left out. `{schemas}` is a list of
+#: literals rendered by `sql.py`.
+INDEX_CATALOG_SQL = """
+SELECT n.nspname, c.relname, ic.relname, am.amname, i.indisunique, i.indisclustered,
+       ARRAY(SELECT con.conname FROM pg_constraint con
+              WHERE con.conindid = i.indexrelid AND con.contype IN ('p', 'u', 'x') ORDER BY 1),
+       (SELECT array_agg(a.attname ORDER BY k.ord)
+          FROM unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
+          LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum AND k.attnum > 0),
+       i.indnkeyatts,
+       concat_ws('|', i.indkey::text, i.indclass::text, i.indcollation::text, i.indoption::text,
+                 pg_get_expr(i.indexprs, i.indrelid), ic.reloptions::text, ic.reltablespace::text,
+                 -- NULLS NOT DISTINCT exists from Postgres 15 on; through the row as JSON an
+                 -- older server gives NULL instead of an error.
+                 to_jsonb(i) ->> 'indnullsnotdistinct',
+                 -- Operator-class parameters, such as the signature length of a GiST index.
+                 (SELECT string_agg(a.attnum::text || ':' || a.attoptions::text, ',' ORDER BY a.attnum)
+                    FROM pg_attribute a WHERE a.attrelid = i.indexrelid AND a.attoptions IS NOT NULL),
+                 -- What a constraint can add to its index beyond uniqueness: being checked
+                 -- at the end of the transaction, and the operators of an exclusion.
+                 (SELECT string_agg(con.contype::text || con.condeferred::text
+                                    || coalesce(con.conexclop::text, ''), ',' ORDER BY con.conname)
+                    FROM pg_constraint con
+                   WHERE con.conindid = i.indexrelid
+                     AND (con.contype = 'x' OR (con.contype IN ('p', 'u') AND con.condeferrable)))),
+       pg_get_expr(i.indpred, i.indrelid)
+FROM pg_index i
+JOIN pg_class ic ON ic.oid = i.indexrelid
+JOIN pg_class c ON c.oid = i.indrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_am am ON am.oid = ic.relam
+WHERE i.indisvalid AND ic.relkind = 'i' AND c.relkind IN ('r', 'm')
+  AND n.nspname IN ({schemas})
+ORDER BY 1, 2, 3
+"""
+
+#: The size of the indexes an item names. `pg_relation_size` waits for a lock on each index
+#: it measures, so only these are asked for, and a failure costs the size and not the item.
+INDEX_SIZES_SQL = """
+SELECT n.nspname, ic.relname, pg_relation_size(ic.oid)
+FROM pg_class ic JOIN pg_namespace n ON n.oid = ic.relnamespace
+WHERE ic.relkind = 'i' AND (n.nspname, ic.relname) IN ({indexes})
+"""
+
+
+@dataclass(frozen=True)
+class _Index:
+    schema: str
+    table: str
+    name: str
+    method: str
+    unique: bool
+    clustered: bool
+    constraints: tuple[str, ...]
+    columns: tuple[str | None, ...]  # None at an expression position; included columns last
+    key_columns: int
+    definition: tuple[str, ...]  # what two indexes must share to be the same index
+    partial: bool
+
+    @property
+    def shown(self) -> str:
+        """`(a, b) INCLUDE (c)`, an expression position as `<expression>`."""
+        names = [_plain(c) if c is not None else "<expression>" for c in self.columns]
+        key, included = names[: self.key_columns], names[self.key_columns :]
+        return f"({', '.join(key)})" + (f" INCLUDE ({', '.join(included)})" if included else "")
+
+    @property
+    def protected(self) -> bool:
+        """Whether something beyond its reads needs this index: a constraint, uniqueness, or
+        a `CLUSTER` that sorts the table by it."""
+        return bool(self.constraints) or self.unique or self.clustered
+
+
+def _plain(name: str) -> str:
+    """An index or column name as a summary shows it: as it is when it is a plain word, else
+    quoted and on one line, so that `a, b` reads as one name and not as two."""
+    if name.replace("_", "a").isalnum():
+        return name
+    text = "".join(ch if ch.isprintable() else " " for ch in name)
+    return '"' + text.replace('"', '""') + '"'
+
+
+def _indexes(src: Connector, profiles: list[AssetProfile]) -> list[_Index]:
+    tables = {(p.ref.namespace, p.ref.name) for p in profiles if not p.error and p.ref.kind == "table"}
+    schemas = sorted({schema for schema, _ in tables})
+    if not schemas:
+        return []
+    sql = INDEX_CATALOG_SQL.format(schemas=", ".join(src.dialect.literal(x) for x in schemas))
+    out: list[_Index] = []
+    for row in src.query(sql):
+        schema, table, name, method, unique, clustered, constraints, columns, key_columns = row[:9]
+        rest, pred = row[9:]
+        if (str(schema), str(table)) not in tables:
+            continue
+        out.append(
+            _Index(
+                schema=str(schema),
+                table=str(table),
+                name=str(name),
+                method=str(method),
+                unique=bool(unique),
+                clustered=bool(clustered),
+                constraints=tuple(str(c) for c in constraints or []),
+                columns=tuple(None if c is None else str(c) for c in columns or []),
+                key_columns=int(key_columns or 0),
+                definition=(str(method), str(key_columns), str(rest or ""), str(pred or "")),
+                partial=pred is not None,
+            )
+        )
+    return out
+
+
+def _sizes(src: Connector, indexes: list[_Index]) -> dict[tuple[str, str], int]:
+    """The bytes each of these indexes takes; empty when the server would not say (an index
+    locked by a rebuild, for one): the items then leave the size out."""
+    if not indexes:
+        return {}
+    lit = src.dialect.literal
+    pairs = ", ".join(f"({lit(i.schema)}, {lit(i.name)})" for i in indexes)
+    try:
+        rows = src.query(INDEX_SIZES_SQL.format(indexes=pairs))
+    except SourceError as e:
+        log.warning("health.index_sizes_failed: %s", e)
+        return {}
+    return {(str(schema), str(name)): int(size or 0) for schema, name, size in rows}
+
+
+def _index_advice(
+    profiles: list[AssetProfile],
+    src: Connector,
+    facts: StoreFacts | None,
+    now: datetime | None,
+    unused_days: int,
+) -> list[HealthItem]:
+    if facts is None or facts.index_scans is None:
+        return []
+    indexes = _indexes(src, profiles)
+    if not indexes:
+        return []
+    scans = facts.index_scans
+    groups: dict[tuple[str, str, tuple[str, ...]], list[_Index]] = {}
+    for index in indexes:
+        groups.setdefault((index.schema, index.table, index.definition), []).append(index)
+    duplicates = [sorted(g, key=lambda i: i.name) for g in groups.values() if len(g) > 1]
+    # An index of a duplicate group is that group's business: which of them is used says
+    # which to keep, and the one that is kept is not called unused in the same breath.
+    grouped = {(i.schema, i.name) for g in duplicates for i in g}
+    unused: list[_Index] = []
+    if now is not None and (now - facts.window_start).days >= max(unused_days, 0):
+        foreign_keys: dict[tuple[str, str], list[list[str]]] = {}
+        for schema, table, _name, cols, _rs, _rt in src.query(FOREIGN_KEYS_SQL):
+            foreign_keys.setdefault((str(schema), str(table)), []).append([str(c) for c in cols or []])
+        for index in indexes:
+            if index.protected or (index.schema, index.name) in grouped:
+                continue
+            if scans.get((index.schema, index.name)) != 0:
+                continue
+            # A partial index covers no foreign key (spec 045), so it is not kept for one.
+            keys = foreign_keys.get((index.schema, index.table), [])
+            key_columns = [list(index.columns[: index.key_columns])]
+            if not index.partial and any(fk and _covered(key_columns, fk) for fk in keys):
+                continue
+            unused.append(index)
+    sizes = _sizes(src, unused + [i for g in duplicates for i in g])
+    out = [_duplicate_item(g, src, scans, sizes) for g in duplicates]
+    if now is not None:
+        out += [_unused_item(i, src, facts, now, sizes) for i in unused]
+    return _sorted(out)
+
+
+def _window(facts: StoreFacts, now: datetime) -> tuple[int, str]:
+    """The days the statistics cover and the words for where they start."""
+    since = "the statistics were reset on" if facts.reset else "the server started on"
+    return (now - facts.window_start).days, f"{since} {facts.window_start.date().isoformat()}"
+
+
+def _drop(src: Connector, index: _Index) -> str:
+    ident = src.dialect.ident
+    return f"DROP INDEX {ident(index.schema)}.{ident(index.name)};"
+
+
+def _unused_item(
+    index: _Index, src: Connector, facts: StoreFacts, now: datetime, sizes: dict[tuple[str, str], int]
+) -> HealthItem:
+    days, since = _window(facts, now)
+    table = label_of(index.schema, index.table)
+    size = sizes.get((index.schema, index.name))
+    takes = "" if size is None else f"; the index takes {_size(size)}"
+    return HealthItem(
+        type="store.unused_index",
+        asset=table,
+        summary=f"Index {_plain(index.name)} on {table} was not used in the {days:,} days of the "
+        f"server's statistics.",
+        evidence=f"No index scans (idx_scan 0) in the {days:,} days of statistics since {since}{takes}.",
+        next_step="Confirm that it is not new (Postgres does not record when an index was made), "
+        "that no rare job needs it (a month-end report) and that no replica uses it "
+        f"(statistics are kept per server), then: {_drop(src, index)}",
+    )
+
+
+def _duplicate_item(
+    group: list[_Index],
+    src: Connector,
+    scans: dict[tuple[str, str], int],
+    sizes: dict[tuple[str, str], int],
+) -> HealthItem:
+    first = group[0]
+    table = label_of(first.schema, first.table)
+
+    def used(index: _Index) -> int:
+        return scans.get((index.schema, index.name), 0)
+
+    # Kept: what a constraint needs, else a unique one, else the one a CLUSTER sorts by, else
+    # the one the planner uses most; by name when nothing tells them apart.
+    kept = min(group, key=lambda i: (not i.constraints, not i.unique, not i.clustered, -used(i), i.name))
+    drops = [i for i in group if i is not kept and not i.protected]
+    names = ", ".join(_plain(i.name) for i in group)
+    if drops:
+        # Only what the statements drop is named: a protected index of the group stays.
+        stay = [_plain(i.name) for i in group if i is not kept and i not in drops]
+        also = f" ({', '.join(stay)} stays too: unique, clustered or under a constraint)" if stay else ""
+        next_step = (
+            f"Keep {_plain(kept.name)}{also} and drop {', '.join(_plain(i.name) for i in drops)}: "
+            + " ".join(_drop(src, i) for i in drops)
+        )
+    elif all(i.constraints for i in group):
+        constraints = ", ".join(_plain(c) for i in group for c in i.constraints)
+        next_step = (
+            f"These constraints enforce the same thing ({constraints}); drop all but one, "
+            f"keeping one a foreign key references."
+        )
+    else:
+        next_step = (
+            "Each is unique, clustered or under a constraint; drop the one no constraint, no "
+            "ON CONFLICT clause and no CLUSTER names."
+        )
+    known = [sizes[(i.schema, i.name)] for i in group if (i.schema, i.name) in sizes]
+    take = f"; together they take {_size(sum(known))}" if len(known) == len(group) else ""
+    counts = ", ".join(f"{_plain(i.name)} {used(i):,}" for i in group)
+    return HealthItem(
+        type="store.duplicate_index",
+        asset=table,
+        summary=f"{table} has {len(group)} indexes with the same definition: {names}.",
+        evidence=f"Each is a {first.method} index on {first.shown}"
+        f"{', partial' if first.partial else ''}{take}. Index scans so far: {counts}.",
+        next_step=next_step,
+    )
+
+
+def _size(size: int) -> str:
+    """A size in bytes as a person reads it: powers of 1024, one decimal from MB up."""
+    if size < 1024:
+        return f"{size} bytes"
+    if size < 1024**2:
+        return f"{round(size / 1024):,} kB"
+    if size < 1024**3:
+        return f"{size / 1024**2:.1f} MB"
+    return f"{size / 1024**3:.1f} GB"
 
 
 # -- store.duplicate_tables (any source, spec 045) ----------------------------------------------
