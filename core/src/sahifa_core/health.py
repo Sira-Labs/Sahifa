@@ -394,7 +394,10 @@ SELECT n.nspname, c.relname, ic.relname, am.amname, i.indisunique,
           LEFT JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum AND k.attnum > 0),
        i.indnkeyatts, i.indkey::text, i.indclass::text, i.indcollation::text, i.indoption::text,
        pg_get_expr(i.indexprs, i.indrelid), pg_get_expr(i.indpred, i.indrelid),
-       pg_relation_size(i.indexrelid)
+       pg_relation_size(i.indexrelid),
+       -- NULLS NOT DISTINCT; the column exists from Postgres 15 on, and reading it through
+       -- the row as JSON gives NULL on an older server instead of an error.
+       to_jsonb(i) ->> 'indnullsnotdistinct'
 FROM pg_index i
 JOIN pg_class ic ON ic.oid = i.indexrelid
 JOIN pg_class c ON c.oid = i.indrelid
@@ -429,7 +432,7 @@ def _indexes(src: Connector, known: set[str]) -> list[_Index]:
     out: list[_Index] = []
     for row in src.query(INDEX_CATALOG_SQL):
         schema, table, name, method, unique, constraints, columns, key_columns = row[:8]
-        indkey, indclass, indcollation, indoption, exprs, pred, size = row[8:]
+        indkey, indclass, indcollation, indoption, exprs, pred, size, nulls = row[8:]
         if label_of(str(schema), str(table)) not in known:
             continue
         out.append(
@@ -451,6 +454,8 @@ def _indexes(src: Connector, known: set[str]) -> list[_Index]:
                     str(indoption),
                     str(exprs or ""),
                     str(pred or ""),
+                    # Two unique indexes that treat NULLs differently enforce different rules.
+                    str(nulls or "false"),
                 ),
                 partial=pred is not None,
                 size=int(size or 0),
@@ -547,7 +552,12 @@ def _duplicate_indexes(
         drops = [i for i in droppable if i is not kept]
         dropped.update((i.schema, i.name) for i in drops)
         if drops:
-            next_step = f"Keep {kept.name} and drop the rest: " + " ".join(_drop(src, i) for i in drops)
+            # Only what the statements drop is named: another unique index of the group stays.
+            stay = [i.name for i in group if i is not kept and i not in drops]
+            also = f" ({', '.join(stay)} is unique and stays too)" if stay else ""
+            next_step = f"Keep {kept.name}{also} and drop {', '.join(i.name for i in drops)}: " + " ".join(
+                _drop(src, i) for i in drops
+            )
         elif all(i.constraints for i in group):
             names = ", ".join(c for i in group for c in i.constraints)
             next_step = f"Two constraints enforce the same thing; drop one of the constraints ({names})."

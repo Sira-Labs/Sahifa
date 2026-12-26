@@ -591,6 +591,7 @@ def _index_row(name: str, columns: list[str | None], **kw: Any) -> tuple[Any, ..
         kw.get("exprs"),
         kw.get("pred"),
         kw.get("size", 16384),
+        kw.get("nulls_not_distinct"),
     )
 
 
@@ -672,7 +673,24 @@ def test_duplicate_indexes_are_grouped_by_their_whole_definition() -> None:
             "Each is a btree index on (note), partial; together they take 32 kB.",
         ),
     ]
-    assert items[0].next_step == 'Keep a and drop the rest: DROP INDEX "public"."b";'
+    assert items[0].next_step == 'Keep a and drop b: DROP INDEX "public"."b";'
+
+    # A constraint, a unique index and a plain one: only the plain one is dropped and named.
+    mixed = [
+        _index_row("orders_code_idx", ["code"]),
+        _index_row("orders_code_key", ["code"], unique=True, constraints=["orders_code_key"]),
+        _index_row("orders_code_uniq", ["code"], unique=True),
+        _index_row("orders_code_nulls", ["code"], unique=True, nulls_not_distinct="true"),
+    ]
+    (item,) = _index_items(_IndexSource(mixed), _facts(0, index_scans={}))
+    assert item.summary == (
+        "public.orders has 3 indexes with the same definition: "
+        "orders_code_idx, orders_code_key, orders_code_uniq."
+    )
+    assert item.next_step == (
+        "Keep orders_code_key (orders_code_uniq is unique and stays too) and drop orders_code_idx: "
+        'DROP INDEX "public"."orders_code_idx";'
+    )
 
 
 def test_sequential_scans_thresholds() -> None:

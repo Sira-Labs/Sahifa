@@ -51,12 +51,14 @@ a score, a finding or a check.
 
 - **Reported when** two or more valid indexes of one table have the same access method, the
   same columns and expressions in the same order (included columns too), the same operator
-  classes, collations and sort options, and the same predicate. One item per group.
+  classes, collations and sort options, the same predicate and the same treatment of NULLs
+  (`NULLS NOT DISTINCT`, Postgres 15 and later). One item per group.
 - **Summary:** `<table> has <n> indexes with the same definition: <a>, <b>.` (in name order).
   **Evidence:** `Each is a <method> index on (<columns>)<, partial>; together they take
   <size>.` An expression position reads `<expression>`.
   **Next step:** the indexes that back no constraint and are not unique can go: `Keep <kept>
-  and drop the rest: DROP INDEX <schema>.<index>; …`. Kept is the first index that backs a
+  and drop <names>: DROP INDEX <schema>.<index>; …`, naming only what the statements drop
+  (another unique index of the group is said to stay). Kept is the first index that backs a
   constraint, else the first unique one, else the first by name. When every index of the
   group backs a constraint: `Two constraints enforce the same thing; drop one of the
   constraints (<names>).` When none can simply go but not all back a constraint (a unique

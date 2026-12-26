@@ -182,8 +182,9 @@ def test_an_index_without_scans_is_reported_until_it_is_used(schema: str) -> Non
         con.execute(f"INSERT INTO {schema}.orders SELECT g, 'n' || g FROM generate_series(1, 2000) g")
         con.execute(f"CREATE INDEX orders_note_idx ON {schema}.orders (note)")
         con.execute(f"ANALYZE {schema}.orders")
-    # The window is the server's uptime: too short for the default of 90 days.
-    assert _advice(schema, "store.unused_index") == []
+    # A window the server's statistics cannot cover, however long it has been up; the exact
+    # boundary is the unit test's.
+    assert _advice(schema, "store.unused_index", unused_days=1_000_000) == []
     report = run_scan(_url(schema), ScanOptions(sample_rows=0, workers=1, unused_days=0))
     items = [h for h in report.health if h.type == "store.unused_index"]
     assert [(h.asset, h.summary.split(" was not used")[0]) for h in items] == [
@@ -230,11 +231,11 @@ def test_two_indexes_with_one_definition_are_one_item(schema: str) -> None:
     assert [(h.summary, h.next_step) for h in items] == [
         (
             f"{schema}.orders has 2 indexes with the same definition: a_note, b_note.",
-            f'Keep a_note and drop the rest: DROP INDEX "{schema}"."b_note";',
+            f'Keep a_note and drop b_note: DROP INDEX "{schema}"."b_note";',
         ),
         (
             f"{schema}.orders has 2 indexes with the same definition: c_lower, d_lower.",
-            f'Keep c_lower and drop the rest: DROP INDEX "{schema}"."d_lower";',
+            f'Keep c_lower and drop d_lower: DROP INDEX "{schema}"."d_lower";',
         ),
     ]
     assert items[0].evidence == "Each is a btree index on (note); together they take 16 kB."
@@ -261,6 +262,9 @@ def test_indexes_that_differ_are_not_duplicates(schema: str) -> None:
             ("uppered", "(upper(a))"),
         ):
             con.execute(f"CREATE INDEX {name} ON {schema}.orders {definition}")
+        # Two unique constraints on one column that treat NULLs differently are two rules.
+        con.execute(f"ALTER TABLE {schema}.orders ADD CONSTRAINT b_once UNIQUE (b)")
+        con.execute(f"ALTER TABLE {schema}.orders ADD CONSTRAINT b_once_nulls UNIQUE NULLS NOT DISTINCT (b)")
     assert _advice(schema, "store.duplicate_index") == []
 
 
@@ -286,7 +290,7 @@ def test_a_primary_key_and_a_unique_constraint_on_one_column(schema: str) -> Non
         ),
         (
             f"{schema}.orders has 2 indexes with the same definition: orders_id_idx, orders_pkey.",
-            f'Keep orders_pkey and drop the rest: DROP INDEX "{schema}"."orders_id_idx";',
+            f'Keep orders_pkey and drop orders_id_idx: DROP INDEX "{schema}"."orders_id_idx";',
         ),
     ]
 
