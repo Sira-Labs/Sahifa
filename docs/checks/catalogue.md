@@ -483,9 +483,8 @@ Each item carries its evidence and a next step (spec 045).
 | `store.duplicate_tables` | tables with the same columns whose sampled rows overlap (MinHash, spec 045) | R3 |
 | `store.small_files` | Iceberg and Delta partitions with more than four data files (spec 045, Delta: spec 057) | R3 |
 | `store.missing_index` | Postgres foreign keys without an index (spec 045) | R3 |
-| `store.unused_index` | Postgres indexes without a scan in a statistics window of at least 90 days; unique indexes, constraint indexes and indexes under a foreign key are left out (spec 058) | R3 |
-| `store.duplicate_index` | Postgres indexes of one table with the same definition (spec 058) | R3 |
-| `store.sequential_scans` | Postgres tables of 100,000 rows or more read mostly by sequential scans that read at least half the table (spec 058; Dexter and HypoPG are ruled out by ADR-0006) | R3 |
+| `store.unused_index` | Postgres indexes without a scan in a statistics window of at least 90 days; unique, clustered and constraint indexes, indexes under a foreign key and members of a duplicate group are left out (spec 058) | R3 |
+| `store.duplicate_index` | Postgres indexes of one table with the same definition; the one a constraint needs or the planner uses is kept (spec 058; Dexter and HypoPG are ruled out by ADR-0006) | R3 |
 
 ## Accuracy benchmark (release 0.1)
 

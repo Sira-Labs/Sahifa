@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from collections.abc import Iterator
 
@@ -153,16 +154,27 @@ def test_duplicate_tables_with_close_row_counts_are_still_found(schema: str) -> 
 
 # -- index advice (spec 058) -------------------------------------------------------------------
 
-INDEX_TYPES = ("store.unused_index", "store.duplicate_index", "store.sequential_scans")
+INDEX_TYPES = ("store.unused_index", "store.duplicate_index")
 
 
-def _advice(schema: str, kind: str, **options: object) -> list[tuple[str, str]]:
+def _items(schema: str, kind: str, **options: object) -> list[tuple[str, str, str]]:
     report = run_scan(_url(schema), ScanOptions(sample_rows=0, workers=1, **options))  # type: ignore[arg-type]
-    return [(h.summary, h.next_step or "") for h in report.health if h.type == kind]
+    return [(h.summary, h.evidence or "", h.next_step or "") for h in report.health if h.type == kind]
 
 
-def _wait_for_index_scan(schema: str, index: str) -> None:
-    deadline = time.monotonic() + 5
+def _names(schema: str, kind: str, **options: object) -> list[str]:
+    """The index names an item's summary leads with (unused) or lists (duplicates)."""
+    out = []
+    for summary, _, _ in _items(schema, kind, **options):
+        if kind == "store.unused_index":
+            out.append(summary.removeprefix("Index ").split(" on ")[0])
+        else:
+            out.append(summary.split("definition: ")[1].rstrip("."))
+    return out
+
+
+def _wait_for_index_scans(schema: str, index: str, at_least: int = 1) -> None:
+    deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         with psycopg.connect(URL, autocommit=True) as con:
             row = con.execute(
@@ -170,10 +182,20 @@ def _wait_for_index_scan(schema: str, index: str) -> None:
                 "WHERE schemaname = %s AND indexrelname = %s",
                 (schema, index),
             ).fetchone()
-        if row and row[1]:
+        if row and row[1] >= at_least:
             return
         time.sleep(0.2)
-    raise AssertionError(f"no scan recorded for {schema}.{index}")
+    raise AssertionError(f"fewer than {at_least} scans recorded for {schema}.{index}")
+
+
+def _use(schema: str, index: str, sql: str, times: int = 1) -> None:
+    """Run a query that can only be answered through an index, and wait until its scans show."""
+    with psycopg.connect(URL, autocommit=True) as con:
+        con.execute("SET enable_seqscan = off")
+        con.execute("SET enable_bitmapscan = off")
+        for _ in range(times):
+            con.execute(sql).fetchall()
+    _wait_for_index_scans(schema, index, times)
 
 
 def test_an_index_without_scans_is_reported_until_it_is_used(schema: str) -> None:
@@ -184,33 +206,29 @@ def test_an_index_without_scans_is_reported_until_it_is_used(schema: str) -> Non
         con.execute(f"ANALYZE {schema}.orders")
     # A window the server's statistics cannot cover, however long it has been up; the exact
     # boundary is the unit test's.
-    assert _advice(schema, "store.unused_index", unused_days=1_000_000) == []
-    report = run_scan(_url(schema), ScanOptions(sample_rows=0, workers=1, unused_days=0))
-    items = [h for h in report.health if h.type == "store.unused_index"]
-    assert [(h.asset, h.summary.split(" was not used")[0]) for h in items] == [
-        (f"{schema}.orders", f"Index orders_note_idx on {schema}.orders")
-    ]
-    assert (items[0].evidence or "").startswith("No index scans (idx_scan 0) in the ")
-    assert (items[0].evidence or "").endswith(" kB.")
-    assert (items[0].next_step or "").endswith(f'then: DROP INDEX "{schema}"."orders_note_idx";')
+    assert _items(schema, "store.unused_index", unused_days=1_000_000) == []
+    ((summary, evidence, next_step),) = _items(schema, "store.unused_index", unused_days=0)
+    assert summary.startswith(f"Index orders_note_idx on {schema}.orders was not used in the ")
+    assert evidence.startswith("No index scans (idx_scan 0) in the ")
+    assert evidence.endswith(" kB.") and "; the index takes " in evidence
+    assert next_step.endswith(f'then: DROP INDEX "{schema}"."orders_note_idx";')
 
-    with psycopg.connect(URL, autocommit=True) as con:
-        con.execute("SET enable_seqscan = off")
-        con.execute(f"SELECT * FROM {schema}.orders WHERE note = 'n7'").fetchall()
-    _wait_for_index_scan(schema, "orders_note_idx")
-    assert _advice(schema, "store.unused_index", unused_days=0) == []
+    _use(schema, "orders_note_idx", f"SELECT * FROM {schema}.orders WHERE note = 'n7'")
+    assert _items(schema, "store.unused_index", unused_days=0) == []
 
 
-def test_indexes_a_constraint_or_a_foreign_key_needs_are_not_called_unused(schema: str) -> None:
+def test_indexes_something_else_needs_are_not_called_unused(schema: str) -> None:
     with psycopg.connect(URL, autocommit=True) as con:
         con.execute(f"CREATE TABLE {schema}.customers (id int PRIMARY KEY, email text UNIQUE)")
         con.execute(
             f"CREATE TABLE {schema}.orders (id int PRIMARY KEY, customer_id int "
-            f"REFERENCES {schema}.customers(id), slot int, note text, "
+            f"REFERENCES {schema}.customers(id), slot int, note text, day date, "
             f"EXCLUDE USING btree (slot WITH =))"
         )
         con.execute(f"CREATE INDEX orders_customer_idx ON {schema}.orders (customer_id) INCLUDE (note)")
         con.execute(f"CREATE UNIQUE INDEX orders_note_key ON {schema}.orders (note)")
+        con.execute(f"CREATE INDEX orders_day_idx ON {schema}.orders (day)")
+        con.execute(f"ALTER TABLE {schema}.orders CLUSTER ON orders_day_idx")
         # The one index nothing needs; a partial index under the foreign key covers no key.
         con.execute(f"CREATE INDEX orders_partial ON {schema}.orders (customer_id) WHERE slot > 0")
     report = run_scan(_url(schema), ScanOptions(sample_rows=0, workers=1, unused_days=0))
@@ -219,16 +237,17 @@ def test_indexes_a_constraint_or_a_foreign_key_needs_are_not_called_unused(schem
     assert not [h for h in report.health if h.type == "store.missing_index"]
 
 
-def test_two_indexes_with_one_definition_are_one_item(schema: str) -> None:
+def test_duplicate_indexes_are_one_item_and_the_used_one_is_kept(schema: str) -> None:
     with psycopg.connect(URL, autocommit=True) as con:
         con.execute(f"CREATE TABLE {schema}.orders (id int PRIMARY KEY, note text)")
+        con.execute(f"INSERT INTO {schema}.orders SELECT g, 'n' || g FROM generate_series(1, 2000) g")
         con.execute(f"CREATE INDEX a_note ON {schema}.orders (note)")
         con.execute(f"CREATE INDEX b_note ON {schema}.orders (note)")
         con.execute(f"CREATE INDEX c_lower ON {schema}.orders (lower(note))")
         con.execute(f"CREATE INDEX d_lower ON {schema}.orders (lower(note))")
-    report = run_scan(_url(schema), ScanOptions(sample_rows=0, workers=1, unused_days=0))
-    items = [h for h in report.health if h.type == "store.duplicate_index"]
-    assert [(h.summary, h.next_step) for h in items] == [
+        con.execute(f"ANALYZE {schema}.orders")
+    items = _items(schema, "store.duplicate_index", unused_days=0)
+    assert [(summary, step) for summary, _, step in items] == [
         (
             f"{schema}.orders has 2 indexes with the same definition: a_note, b_note.",
             f'Keep a_note and drop b_note: DROP INDEX "{schema}"."b_note";',
@@ -238,16 +257,48 @@ def test_two_indexes_with_one_definition_are_one_item(schema: str) -> None:
             f'Keep c_lower and drop d_lower: DROP INDEX "{schema}"."d_lower";',
         ),
     ]
-    assert items[0].evidence == "Each is a btree index on (note); together they take 16 kB."
-    assert (items[1].evidence or "").startswith("Each is a btree index on (<expression>); ")
-    # The index a duplicate item drops is not listed again as unused; the kept one is.
-    unused = [h.summary.split(" on ")[0] for h in report.health if h.type == "store.unused_index"]
-    assert unused == ["Index a_note", "Index c_lower"]
+    assert re.fullmatch(
+        r"Each is a btree index on \(note\); together they take \d+ kB\. "
+        r"Index scans so far: a_note 0, b_note 0\.",
+        items[0][1],
+    )
+    assert items[1][1].startswith("Each is a btree index on (<expression>); together they take ")
+    # The members of a duplicate group are that item's business: none is listed as unused,
+    # or the two items together would say to drop both.
+    assert _names(schema, "store.unused_index", unused_days=0) == []
+
+    # Postgres uses one of two equal indexes, here the newer one. That one is kept.
+    with psycopg.connect(URL, autocommit=True) as con:
+        con.execute("SET enable_seqscan = off")
+        con.execute("SET enable_bitmapscan = off")
+        for g in range(5):
+            con.execute(f"SELECT * FROM {schema}.orders WHERE note = 'n{g}'").fetchall()
+    deadline = time.monotonic() + 10
+    used: dict[str, int] = {}
+    while time.monotonic() < deadline and sum(used.values()) < 5:
+        with psycopg.connect(URL, autocommit=True) as con:
+            con.execute("SELECT pg_stat_clear_snapshot()")
+            used = dict(
+                con.execute(
+                    "SELECT indexrelname, idx_scan FROM pg_stat_user_indexes WHERE schemaname = %s "
+                    "AND indexrelname IN ('a_note', 'b_note')",
+                    (schema,),
+                ).fetchall()
+            )
+        time.sleep(0.2)
+    assert sum(used.values()) == 5 and 0 in used.values(), used
+    busy = max(used, key=lambda name: used[name])
+    idle = min(used, key=lambda name: used[name])
+    first = _items(schema, "store.duplicate_index", unused_days=0)[0]
+    assert first[1].endswith(f"Index scans so far: a_note {used['a_note']}, b_note {used['b_note']}.")
+    assert first[2] == f'Keep {busy} and drop {idle}: DROP INDEX "{schema}"."{idle}";'
 
 
 def test_indexes_that_differ_are_not_duplicates(schema: str) -> None:
     with psycopg.connect(URL, autocommit=True) as con:
-        con.execute(f"CREATE TABLE {schema}.orders (id int PRIMARY KEY, a text, b text)")
+        con.execute(
+            f"CREATE TABLE {schema}.orders (id int PRIMARY KEY, a text, b text, r int4range, words tsvector)"
+        )
         for name, definition in (
             ("plain", "(a)"),
             ("descending", "(a DESC)"),
@@ -260,79 +311,123 @@ def test_indexes_that_differ_are_not_duplicates(schema: str) -> None:
             ("hashed", "USING hash (a)"),
             ("lowered", "(lower(a))"),
             ("uppered", "(upper(a))"),
+            # Storage and operator-class parameters change what an index costs and holds.
+            ("packed", "(a) WITH (fillfactor = 50)"),
+            ("coarse", "USING brin (id) WITH (pages_per_range = 128)"),
+            ("fine", "USING brin (id) WITH (pages_per_range = 1)"),
+            ("short_signature", "USING gist (words tsvector_ops (siglen = 8))"),
+            ("long_signature", "USING gist (words tsvector_ops (siglen = 200))"),
         ):
             con.execute(f"CREATE INDEX {name} ON {schema}.orders {definition}")
-        # Two unique constraints on one column that treat NULLs differently are two rules.
+        # Two unique constraints on one column that treat NULLs differently are two rules,
         con.execute(f"ALTER TABLE {schema}.orders ADD CONSTRAINT b_once UNIQUE (b)")
         con.execute(f"ALTER TABLE {schema}.orders ADD CONSTRAINT b_once_nulls UNIQUE NULLS NOT DISTINCT (b)")
-    assert _advice(schema, "store.duplicate_index") == []
+        # as are a deferred and an immediate one,
+        con.execute(f"ALTER TABLE {schema}.orders ADD CONSTRAINT id_late UNIQUE (id) DEFERRABLE")
+        # and two exclusion constraints with different operators.
+        con.execute(f"ALTER TABLE {schema}.orders ADD CONSTRAINT no_overlap EXCLUDE USING gist (r WITH &&)")
+        con.execute(f"ALTER TABLE {schema}.orders ADD CONSTRAINT no_equal EXCLUDE USING gist (r WITH =)")
+    assert _names(schema, "store.duplicate_index") == []
 
 
-def test_a_primary_key_and_a_unique_constraint_on_one_column(schema: str) -> None:
+def test_duplicates_among_constraints_unique_and_clustered_indexes(schema: str) -> None:
     with psycopg.connect(URL, autocommit=True) as con:
         # Added afterwards: within one CREATE TABLE Postgres folds the two into one index.
         con.execute(f"CREATE TABLE {schema}.customers (id int PRIMARY KEY)")
         con.execute(f"ALTER TABLE {schema}.customers ADD CONSTRAINT again UNIQUE (id)")
+        con.execute(f"ALTER TABLE {schema}.customers ADD CONSTRAINT third UNIQUE (id)")
         con.execute(f"CREATE TABLE {schema}.orders (id int PRIMARY KEY)")
         con.execute(f"CREATE INDEX orders_id_idx ON {schema}.orders (id)")
         con.execute(f"CREATE TABLE {schema}.items (id int)")
         con.execute(f"CREATE UNIQUE INDEX items_one ON {schema}.items (id)")
         con.execute(f"ALTER TABLE {schema}.items ADD CONSTRAINT items_two UNIQUE (id)")
-    assert _advice(schema, "store.duplicate_index") == [
-        (
-            f"{schema}.customers has 2 indexes with the same definition: again, customers_pkey.",
-            "Two constraints enforce the same thing; drop one of the constraints (again, customers_pkey).",
-        ),
-        (
-            f"{schema}.items has 2 indexes with the same definition: items_one, items_two.",
-            "Each is unique or backs a constraint; drop the one no constraint and no ON CONFLICT "
-            "clause names.",
-        ),
-        (
-            f"{schema}.orders has 2 indexes with the same definition: orders_id_idx, orders_pkey.",
-            f'Keep orders_pkey and drop orders_id_idx: DROP INDEX "{schema}"."orders_id_idx";',
-        ),
-    ]
+        con.execute(f"CREATE TABLE {schema}.days (day date)")
+        con.execute(f"CREATE INDEX days_a ON {schema}.days (day)")
+        con.execute(f"CREATE INDEX days_b ON {schema}.days (day)")
+        con.execute(f"ALTER TABLE {schema}.days CLUSTER ON days_b")
+    found = {summary.split(" has ")[0]: step for summary, _, step in _items(schema, "store.duplicate_index")}
+    assert found == {
+        f"{schema}.customers": "These constraints enforce the same thing (again, customers_pkey, third); "
+        "drop all but one, keeping one a foreign key references.",
+        f"{schema}.days": f'Keep days_b and drop days_a: DROP INDEX "{schema}"."days_a";',
+        f"{schema}.items": "Each is unique, clustered or under a constraint; drop the one no "
+        "constraint, no ON CONFLICT clause and no CLUSTER names.",
+        f"{schema}.orders": "Keep orders_pkey and drop orders_id_idx: "
+        f'DROP INDEX "{schema}"."orders_id_idx";',
+    }
+    # Every statement a next step gives runs.
+    with psycopg.connect(URL) as con:
+        for step in found.values():
+            if "DROP INDEX" in step:
+                con.execute(step.split(": ", 1)[1])
+        con.rollback()
 
 
-def test_a_large_table_read_by_sequential_scans_is_reported(
+def test_odd_index_names_stay_one_name_and_drop_the_right_index(schema: str) -> None:
+    with psycopg.connect(URL, autocommit=True) as con:
+        con.execute(f"CREATE TABLE {schema}.orders (id int PRIMARY KEY, note text)")
+        con.execute(f'CREATE INDEX "a, b" ON {schema}.orders (note)')
+        con.execute(f'CREATE INDEX "c""d\ne" ON {schema}.orders (note)')
+        con.execute(f'CREATE INDEX "Plain; DROP TABLE x" ON {schema}.orders (id, note)')
+    # One scan for both kinds: a scan's own reads can use an index, and the next scan sees that.
+    report = run_scan(_url(schema), ScanOptions(sample_rows=0, workers=1, unused_days=0))
+    (duplicate,) = [h for h in report.health if h.type == "store.duplicate_index"]
+    summary, evidence, step = duplicate.summary, duplicate.evidence or "", duplicate.next_step or ""
+    assert summary == f'{schema}.orders has 2 indexes with the same definition: "a, b", "c""d e".'
+    assert "\n" not in summary + evidence
+    assert step.startswith('Keep "a, b" and drop "c""d e": DROP INDEX ')
+    (item,) = [h for h in report.health if h.type == "store.unused_index"]
+    assert item.summary.startswith(f'Index "Plain; DROP TABLE x" on {schema}.orders was not used')
+    unused = item.next_step or ""
+    with psycopg.connect(URL) as con:
+        for statement in (step.split(": ", 1)[1], unused.split("then: ", 1)[1]):
+            con.execute(statement)
+        left = con.execute(
+            "SELECT indexrelname FROM pg_stat_user_indexes WHERE schemaname = %s ORDER BY 1", (schema,)
+        ).fetchall()
+        con.rollback()
+    assert [name for (name,) in left] == ["a, b", "orders_pkey"]
+
+
+def test_a_lock_elsewhere_in_the_database_costs_no_item(schema: str) -> None:
+    other = f"{schema}_other"
+    with psycopg.connect(URL, autocommit=True) as con:
+        con.execute(f"DROP SCHEMA IF EXISTS {other} CASCADE")
+        con.execute(f"CREATE SCHEMA {other}")
+        con.execute(f"CREATE TABLE {other}.busy (id int PRIMARY KEY)")
+        con.execute(f"CREATE TABLE {schema}.orders (id int PRIMARY KEY, note text)")
+        con.execute(f"CREATE INDEX a_note ON {schema}.orders (note)")
+        con.execute(f"CREATE INDEX b_note ON {schema}.orders (note)")
+    try:
+        with psycopg.connect(URL) as holder:
+            holder.execute(f"TRUNCATE {other}.busy")  # holds its lock until the block ends
+            assert _names(schema, "store.duplicate_index") == ["a_note, b_note"]
+            holder.rollback()
+    finally:
+        with psycopg.connect(URL, autocommit=True) as con:
+            con.execute(f"DROP SCHEMA IF EXISTS {other} CASCADE")
+
+
+def test_an_index_whose_size_cannot_be_read_is_still_reported(
     schema: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from sahifa_core import health
+    from sahifa_core.connectors.postgres import PostgresConnector
+    from sahifa_core.errors import SourceError
 
-    monkeypatch.setattr(health, "SEQ_SCAN_ROWS", 1000)
-    monkeypatch.setattr(health, "SEQ_SCAN_MIN", 5)
     with psycopg.connect(URL, autocommit=True) as con:
-        con.execute(f"CREATE TABLE {schema}.events (id int, kind text)")
-        con.execute(f"INSERT INTO {schema}.events SELECT g, 'k' || g % 7 FROM generate_series(1, 2000) g")
-        con.execute(f"CREATE TABLE {schema}.small (id int)")
-        con.execute(f"INSERT INTO {schema}.small SELECT g FROM generate_series(1, 10) g")
-        # No ANALYZE here: it would set the live rows, and the insert's own count, which
-        # Postgres reports a moment later, would be added on top.
-        for _ in range(6):
-            con.execute(f"SELECT count(*) FROM {schema}.events WHERE kind = 'k3'").fetchone()
-            con.execute(f"SELECT count(*) FROM {schema}.small").fetchone()
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        with psycopg.connect(URL, autocommit=True) as con:
-            row = con.execute(
-                "SELECT pg_stat_clear_snapshot(), seq_scan, n_live_tup FROM pg_stat_user_tables "
-                "WHERE schemaname = %s AND relname = 'events'",
-                (schema,),
-            ).fetchone()
-        if row and row[1] >= 6 and row[2] >= 2000:
-            break
-        time.sleep(0.2)
-    report = run_scan(_url(schema), ScanOptions(sample_rows=0, workers=1))
-    items = [h for h in report.health if h.type == "store.sequential_scans"]
-    assert [h.asset for h in items] == [f"{schema}.events"]
-    assert items[0].summary == (
-        f"{schema}.events (2,000 rows) was read by 6 sequential scans and 0 index scans."
-    )
-    assert (items[0].evidence or "").startswith(
-        "seq_scan 6, idx_scan 0, 2,000 rows read per sequential scan of about 2,000 live rows, in the "
-    )
-    assert (items[0].next_step or "").startswith("Find the queries that filter or join this table")
+        con.execute(f"CREATE TABLE {schema}.orders (id int PRIMARY KEY, note text)")
+        con.execute(f"CREATE INDEX a_note ON {schema}.orders (note)")
+        con.execute(f"CREATE INDEX b_note ON {schema}.orders (note)")
+    execute = PostgresConnector._execute
+
+    def failing(self: PostgresConnector, sql: str):  # type: ignore[no-untyped-def]
+        if "pg_relation_size" in sql:
+            raise SourceError("canceling statement due to lock timeout")
+        return execute(self, sql)
+
+    monkeypatch.setattr(PostgresConnector, "_execute", failing)
+    ((_, evidence, _),) = _items(schema, "store.duplicate_index")
+    assert evidence == "Each is a btree index on (note). Index scans so far: a_note 0, b_note 0."
 
 
 def test_a_failing_index_snapshot_keeps_the_unused_tables(

@@ -7,17 +7,17 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
-- **Index advice from Postgres statistics** (spec 058). Three more store health items for a
-  Postgres source, read from the catalog and the statistics views without writing anything:
-  `store.unused_index` (no index scan in a statistics window of at least `unused_days`, with
-  the index's size and a `DROP INDEX` statement; unique indexes, indexes that back a
-  constraint and indexes under a foreign key are left out), `store.duplicate_index` (indexes
-  of one table with the same method, columns, order, operator classes, collations and
-  predicate, saying which to keep) and `store.sequential_scans` (a table of 100,000 rows or
-  more read by at least 100 sequential scans, more of them than index scans, each reading
-  half the table or more). The counts are a snapshot taken before the scan reads, so the scan
-  does not change its own items. Dexter and HypoPG are not used: both need an extension or
-  statements in the source.
+- **Index advice from Postgres statistics** (spec 058). Two more store health items for a
+  Postgres source, read from the catalog and the statistics views without writing anything.
+  `store.unused_index`: no index scan in a statistics window of at least `unused_days`, with
+  the index's size and a `DROP INDEX` statement; unique and clustered indexes, indexes that
+  back a constraint and indexes under a foreign key are left out. `store.duplicate_index`:
+  indexes of one table with the same definition (method, columns, order, operator classes
+  and their parameters, collations, predicate, storage parameters, NULL treatment), with
+  each one's scans; the next step keeps the one a constraint needs or the planner uses and
+  drops only what nothing else needs. A duplicate group counts as one index, so the two
+  items never say together to drop both. The counts are a snapshot taken before the scan
+  reads. Dexter and HypoPG are not used: both need an extension or statements in the source.
 - **Delta tables as a source, and their small files** (spec 057). `delta:s3://bucket/path/table`
   and `delta:/folder/table` scan like the same rows in a Parquet file, at the table's newest
   version (files a later version removed are not read), next to files, S3 objects and
