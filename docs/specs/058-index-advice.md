@@ -170,8 +170,9 @@ Integration (`core/tests/test_postgres_health.py`, a live Postgres from
   two 120,000-row tables nothing else read, one scan added 1 to 11 sequential scans per
   table, each of at least the whole table, so after some 20 to 100 nightly scans the item
   reported every large idle table, and the queries it told the reader to look for were
-  Sahifa's. It needs Sahifa's own reads taken out first: counters kept between scans in the
-  API's database and compared, which is a spec of its own. The same holds for
+  Sahifa's. It needs Sahifa's own reads taken out first. The way first put down here,
+  counters kept between scans and compared, was tried and does not hold: ADR-0022 has the
+  measurements and moves the question to the query statistics. The same limit holds for
   `store.unused_table` of spec 045, which a scan of the table also un-reports.
 - Which column to index: that needs the queries (`pg_stat_statements` texts, which hold
   literals and may hold personal data; a later spec would parse them with SQLGlot and keep

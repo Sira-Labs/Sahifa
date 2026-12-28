@@ -53,7 +53,9 @@ when they are present.
 
 - **Whose statistics.** The rows of `pg_stat_user_tables` and `pg_stat_database.stats_reset` of
   the current database are read **when the scan starts**, before the scan itself reads any
-  table; the scan's own reads therefore never make a table look used. Without a reset time
+  table; a scan's own reads therefore never make a table look used to that scan. They do to
+  the next one: the statistics do not say who read, so a table only Sahifa reads is reported
+  by the first scan of a statistics window and not again (ADR-0022). Without a reset time
   (`stats_reset` is NULL) the window starts at `pg_postmaster_start_time()`.
 - **Window.** `options.unused_days` (default 90) is the shortest statistics window that can
   call a table unused: `now − window start ≥ unused_days`. A younger window reports nothing,
