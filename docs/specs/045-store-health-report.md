@@ -53,7 +53,13 @@ when they are present.
 
 - **Whose statistics.** The rows of `pg_stat_user_tables` and `pg_stat_database.stats_reset` of
   the current database are read **when the scan starts**, before the scan itself reads any
-  table; the scan's own reads therefore never make a table look used. Without a reset time
+  table; a scan's own reads therefore never make a table look used to that scan. They do to
+  a later one, once Postgres has reported them: the statistics do not say who read
+  (ADR-0022). A table is reported only while no earlier scan's read of it is in the
+  statistics, so a table that is scanned regularly is not reported at all (its first scan
+  reads it before the window covers `unused_days`); the item can appear, for a table nobody
+  else has read, when its first scan comes on a server whose statistics already cover the
+  threshold. Without a reset time
   (`stats_reset` is NULL) the window starts at `pg_postmaster_start_time()`.
 - **Window.** `options.unused_days` (default 90) is the shortest statistics window that can
   call a table unused: `now − window start ≥ unused_days`. A younger window reports nothing,

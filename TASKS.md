@@ -1217,9 +1217,25 @@ databases and files, and get in by invitation link; staging serves demos.
       - The other half of the old line is closed without work: DuckDB keeps no read
         statistics, so there is nothing to tell an unused table by; warehouse query logs come
         with S7-1 and S7-2.
-- [ ] `store.sequential_scans` and a `store.unused_table` that survives Sahifa's own scans:
-      both need the statistics counters kept between scans (in the API's database) so that
-      Sahifa's reads can be taken out (spec 058, *Out of scope*). Not started.
+- [x] **`store.sequential_scans` and a `store.unused_table` that survives Sahifa's own
+      scans: closed by a decision** — `docs/adr/0022-read-statistics-cannot-be-attributed.md`
+      (29 Dec)
+      - The plan of spec 058 (counters kept between scans, Sahifa's reads taken out) does not
+        hold. Table statistics do not say who read, and both ways for Sahifa to count its own
+        reads are wrong in the direction one of the items needs: a transaction's own counters
+        see the leader only (measured: 1 of 3 sequential scans and a third of the rows with
+        two parallel workers), and the difference of the server's counters across a scan
+        counts every other reader in that time as Sahifa.
+      - No code. `store.unused_table` stays as it is, and its spec and the catalogue now say
+        what that means: it shows only for a table no earlier scan in the statistics window
+        has read, so with the 90-day threshold not for a table that is scanned regularly
+        (CodeRabbit's review of the ADR made the point). `store.sequential_scans` is not
+        built on table statistics.
+- [ ] **Index advice from the query statistics** (ADR-0022, decision 5): the columns frequent
+      statements filter on that no index starts with, from `pg_stat_statements` where the
+      source has it, with the statements of Sahifa's own login left out by user. Needs a spec;
+      a test server with the extension preloaded (CI: set `shared_preload_libraries` in the
+      Postgres service and restart it). Not started.
 
 ## Maintenance (nightly runs)
 
