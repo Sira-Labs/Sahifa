@@ -22,11 +22,12 @@ snapshots the counters before it reads, which protects that scan's items and no 
 Once the statistics hold a scan's read of a table, `store.unused_table` is silent for it, and
 `store.sequential_scans` would in time have reported every large idle table. For
 `store.unused_table` that means: a scan reports a table only when no earlier scan in the
-statistics window has read it. With the default threshold of 90 days, an install that scans
-a table regularly never reports it, because its first scan reads the table long before the
-window is 90 days old. The item appears for a table scanned for the first time on a server
-whose statistics are already old enough, and for scans that overlap (two scans of one
-connection running at once both take their snapshot before either has read).
+statistics window has read it. With a threshold of `unused_days` (90 by default), an install
+that scans a table regularly never reports it, because its first scan reads the table long
+before the window is that old. The item can appear, for a table nobody else has read, when
+its first scan comes on a server whose statistics already cover the threshold, and for scans
+that overlap (two scans of one connection running at once both take their snapshot before
+either has read).
 
 Spec 058 put down the remedy as: keep the counters between scans in the API's database and
 take Sahifa's reads out. This run tried to design that and measured the two ways Sahifa could
@@ -92,7 +93,8 @@ No combination of the two gives a number that is exact in the direction each ite
 ## Consequences
 
 - A table nothing but Sahifa reads is reported as unused at most by the first scan that
-  covers it in a statistics window, and only if the window is already 90 days old then. On an
+  covers it in a statistics window, and only if the window already covers `unused_days` (90
+  by default) then. On an
   install with a schedule the item is in practice absent. A report that does show it should
   be acted on or noted then.
 - No item says "read by sequential scans". The question it answered (which large table
