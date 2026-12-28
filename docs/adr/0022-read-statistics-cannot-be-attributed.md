@@ -18,9 +18,15 @@ Two store health items rest on how often a Postgres table was read
 
 Sahifa's own scans read every table they assess, so both are disturbed by Sahifa itself. The
 review of spec 058 measured one scan adding 1 to 11 full sequential scans per table. A scan
-snapshots the counters before it reads, which protects that scan's items and no later one:
-from the second scan on, `store.unused_table` is silent for every table the scan covers, and
-`store.sequential_scans` would in time have reported every large idle table.
+snapshots the counters before it reads, which protects that scan's items and no later one.
+Once the statistics hold a scan's read of a table, `store.unused_table` is silent for it, and
+`store.sequential_scans` would in time have reported every large idle table. For
+`store.unused_table` that means: a scan reports a table only when no earlier scan in the
+statistics window has read it. With the default threshold of 90 days, an install that scans
+a table regularly never reports it, because its first scan reads the table long before the
+window is 90 days old. The item appears for a table scanned for the first time on a server
+whose statistics are already old enough, and for scans that overlap (two scans of one
+connection running at once both take their snapshot before either has read).
 
 Spec 058 put down the remedy as: keep the counters between scans in the API's database and
 take Sahifa's reads out. This run tried to design that and measured the two ways Sahifa could
@@ -66,25 +72,29 @@ No combination of the two gives a number that is exact in the direction each ite
 1. Sahifa keeps no read counters between scans, and builds no advice on a difference of
    `pg_stat_user_tables` counters. The TASKS.md line is closed without code.
 2. `store.sequential_scans` is not built on table statistics.
-3. `store.unused_table` stays as it is: reported from the snapshot of a scan's start, so in
-   practice by the first scan of a table in a statistics window, and silent afterwards. Its
-   specification (spec 045) and the catalogue say so, and so does the item's next step, which
-   already asks the reader to confirm that nothing reads the table.
+3. `store.unused_table` stays as it is: reported from the snapshot of a scan's start, so only
+   while no earlier scan's read of the table is in the statistics. Spec 045 and the catalogue
+   now say when that is, and that a regularly scanned table is not reported at all. The
+   item's next step already asks the reader to confirm that nothing reads the table.
 4. `store.unused_index` (spec 058) is unchanged: Sahifa's reads can only hide an unused
    index, never produce one.
 5. Advice about *how a table is read* comes from a source that names the reader:
    `pg_stat_statements`, where the source has it and the login may read it. Each row carries
    the user that ran the statement, so the statements of Sahifa's own login are left out
-   exactly; the texts are normalised by the server (constants replaced by `$n`), and Sahifa
-   keeps only the tables and columns a statement filters on. That is a spec of its own (index
-   advice from the query statistics: the columns frequent statements filter on that no index
-   starts with). It needs nothing installed by Sahifa: where the view is missing the item is
+   exactly. The server replaces constants in most statement texts by `$n`, but not in all
+   (utility statements, and entries it could not normalise), so a text can hold values, and
+   personal ones. Sahifa therefore reads a text only to parse it, keeps the tables and
+   columns a statement filters on, and stores, logs and shows no text. That is a spec of its
+   own (index advice from the query statistics: the columns frequent statements filter on
+   that no index starts with). It needs nothing installed by Sahifa: where the view is missing the item is
    absent.
 
 ## Consequences
 
-- A table nothing but Sahifa reads is reported as unused once per statistics window and not
-  again. A report that shows the item should be acted on or noted then.
+- A table nothing but Sahifa reads is reported as unused at most by the first scan that
+  covers it in a statistics window, and only if the window is already 90 days old then. On an
+  install with a schedule the item is in practice absent. A report that does show it should
+  be acted on or noted then.
 - No item says "read by sequential scans". The question it answered (which large table
   lacks an index for its queries) moves to the spec on query statistics, which can also name
   the column.

@@ -1226,8 +1226,11 @@ databases and files, and get in by invitation link; staging serves demos.
         see the leader only (measured: 1 of 3 sequential scans and a third of the rows with
         two parallel workers), and the difference of the server's counters across a scan
         counts every other reader in that time as Sahifa.
-      - No code. `store.unused_table` stays a first-scan item and its spec and the catalogue
-        now say so; `store.sequential_scans` is not built on table statistics.
+      - No code. `store.unused_table` stays as it is, and its spec and the catalogue now say
+        what that means: it shows only for a table no earlier scan in the statistics window
+        has read, so with the 90-day threshold not for a table that is scanned regularly
+        (CodeRabbit's review of the ADR made the point). `store.sequential_scans` is not
+        built on table statistics.
 - [ ] **Index advice from the query statistics** (ADR-0022, decision 5): the columns frequent
       statements filter on that no index starts with, from `pg_stat_statements` where the
       source has it, with the statements of Sahifa's own login left out by user. Needs a spec;

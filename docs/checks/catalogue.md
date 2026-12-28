@@ -479,7 +479,7 @@ Each item carries its evidence and a next step (spec 045).
 | `store.no_primary_key` | Postgres tables without a declared primary key | R1 |
 | `store.numbers_as_text` | text columns whose every value is a number without leading zeros | R1 |
 | `sap.deletion_flag_share` | rows flagged for deletion in an SAP table's `LOEKZ`/`LOEVM`/`LVORM` column (spec 036) | R2 |
-| `store.unused_table` | Postgres tables with no reads in a statistics window of at least 90 days (`pg_stat_user_tables`, snapshot taken before the scan reads; a scan's own reads count for the next scan, so the item shows once per statistics window; spec 045, ADR-0022) | R3 |
+| `store.unused_table` | Postgres tables with no reads in a statistics window of at least 90 days (`pg_stat_user_tables`, snapshot taken before the scan reads; a scan's own reads count for every later scan, so the item shows only for a table no earlier scan in the window has read, and not for a regularly scanned one; spec 045, ADR-0022) | R3 |
 | `store.duplicate_tables` | tables with the same columns whose sampled rows overlap (MinHash, spec 045) | R3 |
 | `store.small_files` | Iceberg and Delta partitions with more than four data files (spec 045, Delta: spec 057) | R3 |
 | `store.missing_index` | Postgres foreign keys without an index (spec 045) | R3 |
