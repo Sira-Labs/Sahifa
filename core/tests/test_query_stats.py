@@ -182,6 +182,12 @@ def test_comments_and_brackets_before_the_keyword() -> None:
     assert found("/* app:web */ SELECT * FROM orders WHERE note = $1") == {(*ORDERS, "note")}
     assert found("-- by the ORM\n  /* x */ (SELECT * FROM orders WHERE note = $1)") == {(*ORDERS, "note")}
     assert found("/* SELECT */ SET search_path = shop") == set()
+    # A block comment can hold another, and a comment can follow the bracket.
+    assert found("/* a /* b */ tail */ SELECT * FROM orders WHERE note = $1") == {(*ORDERS, "note")}
+    assert found("( /* app */ -- x\n (SELECT * FROM orders WHERE note = $1))") == {(*ORDERS, "note")}
+    assert found("/* SELECT /* x */ */ ( -- SELECT\n SET search_path = shop") == set()
+    assert found("/* never closed SELECT * FROM orders WHERE note = $1") == set()
+    assert found("-- only a comment") == set() and found("") == set()
 
 
 def test_calls_and_time_add_up_per_column() -> None:

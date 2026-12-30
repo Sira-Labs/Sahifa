@@ -29,7 +29,6 @@ _COMPARISONS = (exp.EQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
 # The statements that can filter rows. Anything else (SET, VACUUM, ALTER ROLE … PASSWORD '…')
 # is not handed to the parser at all.
 _READS = frozenset({"select", "with", "update", "delete", "insert", "merge"})
-_LEADING_COMMENT = re.compile(r"\s*(?:/\*.*?\*/|--[^\n]*\n)", re.S)
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 # Functions whose value changes from row to row: a comparison with one is no index lookup.
 # `all` is here because SQLGlot reads `= ALL ($1)` as a function call: that comparison has to
@@ -142,12 +141,28 @@ def _walk(tree: object, tables: Tables, shared: frozenset[str]) -> dict[Target, 
 
 
 def _first_word(text: str) -> str:
-    """The keyword a statement starts with, after comments and opening brackets."""
-    rest = text
-    while (match := _LEADING_COMMENT.match(rest)) is not None:
-        rest = rest[match.end() :]
-    word = re.match(r"[\s(]*([A-Za-z]+)", rest)
-    return word[1].lower() if word else ""
+    """The keyword a statement starts with, after white space, opening brackets and comments
+    in any order; a block comment can hold another, as in Postgres."""
+    i, n = 0, len(text)
+    while i < n:
+        if text[i].isspace() or text[i] == "(":
+            i += 1
+        elif text.startswith("--", i):
+            end = text.find("\n", i)
+            i = n if end < 0 else end + 1
+        elif text.startswith("/*", i):
+            depth, i = 1, i + 2
+            while i < n and depth:
+                if text.startswith("/*", i):
+                    depth, i = depth + 1, i + 2
+                elif text.startswith("*/", i):
+                    depth, i = depth - 1, i + 2
+                else:
+                    i += 1
+        else:
+            break
+    word = re.match(r"[A-Za-z]+", text[i:])
+    return word[0].lower() if word else ""
 
 
 def _fold(identifier: exp.Expression | None) -> str:
