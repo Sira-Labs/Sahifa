@@ -452,3 +452,116 @@ def test_a_failing_index_snapshot_keeps_the_unused_tables(
     assert [h.asset for h in report.health if h.type == "store.unused_table"] == [f"{schema}.idle"]
     assert not [h for h in report.health if h.type in INDEX_TYPES]
     assert "health.index_facts_failed" in caplog.text
+
+
+# -- index advice from the query statistics (spec 059) -----------------------------------------
+
+
+def _login_url(role: str, password: str) -> str:
+    """The test source's URL with another login."""
+    from urllib.parse import urlsplit, urlunsplit
+
+    parts = urlsplit(str(URL))
+    host = parts.netloc.rsplit("@", 1)[-1]
+    return urlunsplit(parts._replace(netloc=f"{role}:{password}@{host}"))
+
+
+@pytest.fixture()
+def logins(schema: str) -> Iterator[dict[str, str]]:
+    """Two more logins on a server with `pg_stat_statements`: an application that may read and
+    write the schema's tables, and a reader with no right to see other logins' statements.
+    Skipped where the extension is not preloaded, unless the environment says it must be."""
+    import secrets
+
+    must = os.environ.get("SAHIFA_TEST_PG_STAT_STATEMENTS") == "1"
+    roles = {"app": "sahifa_test_app_059", "reader": "sahifa_test_reader_059"}
+    with psycopg.connect(URL, autocommit=True) as con:
+        try:
+            con.execute("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
+            con.execute("SELECT pg_stat_statements_reset()")
+        except psycopg.Error as e:
+            if must:
+                raise AssertionError("pg_stat_statements is not preloaded on the test server") from e
+            pytest.skip("pg_stat_statements is not preloaded on the test server")
+        urls = {}
+        for key, role in roles.items():
+            password = secrets.token_hex(16)  # made up for this run
+            con.execute(f"DROP ROLE IF EXISTS {role}")
+            con.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{password}'")
+            con.execute(f"GRANT USAGE ON SCHEMA {schema} TO {role}")
+            con.execute(f"ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} GRANT SELECT ON TABLES TO {role}")
+            urls[key] = _login_url(role, password)
+        con.execute(f"CREATE TABLE {schema}.orders (id int PRIMARY KEY, customer_id int, status int)")
+        con.execute(f"INSERT INTO {schema}.orders SELECT g, g % 4000, g % 3 FROM generate_series(1, 12000) g")
+        con.execute(f"ANALYZE {schema}.orders")
+    yield urls
+    with psycopg.connect(URL, autocommit=True) as con:
+        con.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+        for role in roles.values():
+            con.execute(f"DROP OWNED BY {role}")
+            con.execute(f"DROP ROLE IF EXISTS {role}")
+
+
+def _lookups(url: str, schema: str, times: int) -> None:
+    with psycopg.connect(url, autocommit=True) as con:
+        for g in range(times):
+            con.execute(f"SELECT * FROM {schema}.orders WHERE customer_id = %s", (g,)).fetchall()
+            con.execute(f"SELECT count(*) FROM {schema}.orders WHERE status = %s", (g % 3,)).fetchall()
+
+
+def _filter_items(url: str, schema: str) -> list[tuple[str | None, str, str]]:
+    sep = "&" if "?" in url else "?"
+    report = run_scan(f"{url}{sep}schemas={schema}", ScanOptions(workers=1))
+    return [
+        (h.column, h.evidence or "", h.next_step or "")
+        for h in report.health
+        if h.type == "store.unindexed_filter"
+    ]
+
+
+def test_another_logins_frequent_filter_without_an_index_is_reported(
+    schema: str, logins: dict[str, str]
+) -> None:
+    _lookups(logins["app"], schema, 99)
+    assert _filter_items(str(URL), schema) == [], "99 calls are below the threshold"
+    _lookups(logins["app"], schema, 1)
+    # `status` is filtered as often and has three values; only `customer_id` is worth an index.
+    ((column, evidence, next_step),) = _filter_items(str(URL), schema)
+    assert column == "customer_id"
+    assert re.fullmatch(
+        rf"1 statement of other logins filters {schema}\.orders on customer_id: 100 calls taking "
+        r"[\d.]+ (ms|s) in all since \d{4}-\d\d-\d\d\. The table has 12,000 rows\.",
+        evidence,
+    ), evidence
+    statement = next_step.split("if it reads the whole table: ", 1)[1]
+    assert statement == f'CREATE INDEX ON "{schema}"."orders" ("customer_id");'
+    with psycopg.connect(URL, autocommit=True) as con:
+        con.execute(statement)
+    assert _filter_items(str(URL), schema) == []
+
+
+def test_sahifas_own_statements_are_left_out(schema: str, logins: dict[str, str]) -> None:
+    # The login the scan uses runs the same lookups, twice as often; and three scans of its own.
+    _lookups(str(URL), schema, 200)
+    for _ in range(3):
+        assert _filter_items(str(URL), schema) == []
+    with psycopg.connect(URL, autocommit=True) as con:
+        own = con.execute(
+            "SELECT sum(calls) FROM pg_stat_statements WHERE query LIKE %s "
+            "AND userid = (SELECT oid FROM pg_roles WHERE rolname = current_user)",
+            (f"%{schema}.orders WHERE customer_id%",),
+        ).fetchone()
+    assert own and own[0] >= 200, "the statements are in the statistics, under Sahifa's login"
+
+
+def test_a_login_that_may_not_read_statements_gets_no_item(
+    schema: str, logins: dict[str, str], caplog: pytest.LogCaptureFixture
+) -> None:
+    _lookups(logins["app"], schema, 100)
+    with caplog.at_level("WARNING", logger="sahifa_core.health"):
+        assert _filter_items(logins["reader"], schema) == []
+    assert "health.statements_hidden" in caplog.text and "pg_read_all_stats" in caplog.text
+    # The same reader, allowed to read the statistics, gets the item.
+    with psycopg.connect(URL, autocommit=True) as con:
+        con.execute("GRANT pg_read_all_stats TO sahifa_test_reader_059")
+    assert [column for column, _, _ in _filter_items(logins["reader"], schema)] == ["customer_id"]

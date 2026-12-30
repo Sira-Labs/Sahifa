@@ -485,6 +485,7 @@ Each item carries its evidence and a next step (spec 045).
 | `store.missing_index` | Postgres foreign keys without an index (spec 045) | R3 |
 | `store.unused_index` | Postgres indexes without a scan in a statistics window of at least 90 days; unique, clustered and constraint indexes, indexes under a foreign key and members of a duplicate group are left out (spec 058) | R3 |
 | `store.duplicate_index` | Postgres indexes of one table with the same definition; the one a constraint needs or the planner uses is kept (spec 058; Dexter and HypoPG are ruled out by ADR-0006) | R3 |
+| `store.unindexed_filter` | Postgres with `pg_stat_statements`: a column of a table of 10,000 rows or more that statements of other logins filter on at least 100 times and that no index starts with; Sahifa's own statements are left out by login (spec 059, ADR-0022) | R3 |
 
 ## Accuracy benchmark (release 0.1)
 

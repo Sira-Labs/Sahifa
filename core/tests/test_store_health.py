@@ -812,3 +812,131 @@ def test_a_duckdb_source_gets_no_index_advice(tmp_path: Path) -> None:
     con.close()
     report = run_scan(str(tmp_path / "shop.duckdb"), ScanOptions(sample_rows=0, now=NOW, unused_days=0))
     assert not {h.type for h in report.health} & {"store.unused_index", "store.duplicate_index"}
+
+
+# -- store.unindexed_filter (spec 059), with the statements handed in --------------------------
+
+
+class _StatementSource:
+    """A stand-in Postgres source with the extension: its statements, indexes and reset time."""
+
+    kind = "postgres"
+
+    def __init__(
+        self,
+        statements: list[tuple[Any, ...]],
+        indexes: list[tuple[Any, ...]] | None = None,
+        *,
+        extension: str | None = "public",
+        reset: Any = datetime(2026, 9, 1, 8, 0, tzinfo=UTC),
+    ) -> None:
+        self.dialect = PostgresDialect()
+        self._statements, self._indexes = statements, indexes or []
+        self._extension, self._reset = extension, reset
+        self.asked: list[str] = []
+
+    def query(self, sql: str) -> list[tuple[Any, ...]]:
+        self.asked.append(sql)
+        if sql == health.STATEMENTS_SCHEMA_SQL:
+            return [(self._extension,)] if self._extension else []
+        if "pg_stat_statements_info" in sql:
+            if self._reset is None:
+                raise SourceError('relation "pg_stat_statements_info" does not exist')
+            return [(self._reset,)]
+        if "s.total_exec_time" in sql:
+            assert f'FROM "{self._extension}"."pg_stat_statements" s' in sql and "LIMIT 1000" in sql, sql
+            return self._statements
+        assert sql == health.INDEX_CATALOG_SQL.format(schemas="'public'"), sql
+        return self._indexes
+
+
+def _column(name: str, distinct: int | None) -> ColumnProfile:
+    return ColumnProfile(
+        name=name, position=1, physical_type="text", logical_type=LogicalType.TEXT, distinct=distinct
+    )
+
+
+def _orders(population: int = 50_000, distinct: int | None = 5_000) -> AssetProfile:
+    columns = [_column("customer_id", distinct), _column("status", 3), _column("odd name", distinct)]
+    return _profile("orders", columns, population=population)
+
+
+BY_CUSTOMER = "SELECT * FROM public.orders WHERE customer_id = $1"
+
+
+def test_unindexed_filter_thresholds() -> None:
+    def items(statements: list[tuple[Any, ...]], profile: AssetProfile, **kw: Any) -> list[HealthItem]:
+        src = _StatementSource(statements, kw.pop("indexes", None), **kw)
+        return health._unindexed_filters([profile], src)  # type: ignore[arg-type]
+
+    busy = [(BY_CUSTOMER, 60, 900.0), ("SELECT 1 FROM orders o WHERE o.customer_id IN ($1, $2)", 40, 600.5)]
+    (item,) = items(busy, _orders())
+    assert (item.type, item.asset, item.column) == ("store.unindexed_filter", "public.orders", "customer_id")
+    assert item.summary == (
+        "public.orders is filtered on customer_id by frequent statements, and no index starts "
+        "with that column."
+    )
+    assert item.evidence == (
+        "2 statements of other logins filter public.orders on customer_id: 100 calls taking 1.5 s "
+        "in all since 2026-09-01. The table has 50,000 rows."
+    )
+    assert item.next_step == (
+        "Look at one of the statements with EXPLAIN (pg_stat_statements lists them); if it reads "
+        'the whole table: CREATE INDEX ON "public"."orders" ("customer_id");'
+    )
+    # One step below each threshold is silent.
+    assert items([(BY_CUSTOMER, 99, 1.0)], _orders()) == []
+    assert items(busy, _orders(population=9_999)) == []
+    assert items(busy, _orders(distinct=99)) == []
+    assert items([("SELECT * FROM orders WHERE status = $1", 5000, 1.0)], _orders()) == []
+    # A column the profile did not count passes; one statement reads in the singular.
+    (single,) = items([(BY_CUSTOMER, 100, 1.0)], _orders(distinct=None), reset=None)
+    assert single.evidence == (
+        "1 statement of other logins filters public.orders on customer_id: 100 calls taking 1 ms "
+        "in all. The table has 50,000 rows."
+    )
+    # An index that starts with the column settles it; a partial one, and the column in second
+    # place, do not.
+    assert items(busy, _orders(), indexes=[_index_row("a", ["customer_id", "status"])]) == []
+    assert len(items(busy, _orders(), indexes=[_index_row("a", ["customer_id"], pred="(status > 0)")])) == 1
+    assert len(items(busy, _orders(), indexes=[_index_row("a", ["status", "customer_id"])])) == 1
+    # A name that is not a plain word is quoted in the text and in the statement.
+    (odd,) = items([('SELECT * FROM orders WHERE "odd name" = $1', 500, 1.0)], _orders())
+    assert 'on "odd name":' in (odd.evidence or "") and odd.next_step.endswith('("odd name");')
+
+
+def test_unindexed_filter_needs_readable_statements(caplog: pytest.LogCaptureFixture) -> None:
+    profile = _orders()
+    # No extension: one query, no item. No large table: none at all.
+    bare = _StatementSource([], extension=None)
+    assert health._unindexed_filters([profile], bare) == [] and len(bare.asked) == 1  # type: ignore[arg-type]
+    small = _StatementSource([(BY_CUSTOMER, 500, 1.0)])
+    assert health._unindexed_filters([_orders(population=10)], small) == [] and small.asked == []  # type: ignore[arg-type]
+    # Every text hidden: no item, and the log names the role, not a text.
+    hidden = _StatementSource([(health.HIDDEN_TEXT, 500, 1.0), (health.HIDDEN_TEXT, 300, 1.0)])
+    with caplog.at_level("INFO", logger="sahifa_core.health"):
+        assert health._unindexed_filters([profile], hidden) == []  # type: ignore[arg-type]
+    assert "pg_read_all_stats" in caplog.text
+    caplog.clear()
+    # A text that does not parse, with a value in it, is counted and not repeated.
+    secret = "SELECT FROM orders WHERE email = 'jo@example.org' AND"
+    mixed = _StatementSource([(secret, 900, 1.0), (BY_CUSTOMER, 100, 1.0)])
+    with caplog.at_level("INFO", logger="sahifa_core.health"):
+        items = health._unindexed_filters([profile], mixed)  # type: ignore[arg-type]
+    assert len(items) == 1 and "1 of 2 statements were not parsed" in caplog.text
+    assert "example.org" not in caplog.text
+    assert "example.org" not in "".join(f"{h.summary}{h.evidence}{h.next_step}" for h in items)
+    # A table of another schema in the scan is not asked about in the index catalog twice.
+    assert sum("pg_index" in sql for sql in mixed.asked) == 1
+
+
+def test_durations_are_shown_in_readable_units() -> None:
+    assert [health._duration(ms) for ms in (0.4, 999.4, 1000, 119_949, 120_000, 7_199_000, 7_200_000)] == [
+        "0 ms",
+        "999 ms",
+        "1.0 s",
+        "119.9 s",
+        "2.0 min",
+        "120.0 min",
+        "2.0 h",
+    ]
