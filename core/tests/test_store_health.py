@@ -829,8 +829,10 @@ class _StatementSource:
         *,
         extension: str | None = "public",
         reset: Any = datetime(2026, 9, 1, 8, 0, tzinfo=UTC),
+        shared: list[str] | None = None,
     ) -> None:
         self.dialect = PostgresDialect()
+        self._shared = shared or []
         self._statements, self._indexes = statements, indexes or []
         self._extension, self._reset = extension, reset
         self.asked: list[str] = []
@@ -845,7 +847,10 @@ class _StatementSource:
             return [(self._reset,)]
         if "s.total_exec_time" in sql:
             assert f'FROM "{self._extension}"."pg_stat_statements" s' in sql and "LIMIT 1000" in sql, sql
+            assert "'toplevel'" in sql, "statements run inside functions are left out"
             return self._statements
+        if sql == health.SHARED_NAMES_SQL.format(names="'orders'"):
+            return [(name,) for name in self._shared]
         assert sql == health.LEADING_COLUMNS_SQL.format(schemas="'public'"), sql
         return self._indexes
 
@@ -878,8 +883,18 @@ def test_unindexed_filter_thresholds() -> None:
     )
     assert item.evidence == (
         "2 statements of other logins filter public.orders on customer_id: 100 calls taking 1.5 s "
-        "in all since 2026-09-01. The table has 50,000 rows."
+        "in all since 2026-09-01. The table has 50,000 rows. The statements name the table "
+        "without its schema; no other table or view in this database has that name today."
     )
+    # Another relation of that name somewhere in the database (a tenant's schema, a temporary
+    # table): only the statement that says the schema counts.
+    assert items(busy, _orders(), shared=["orders"]) == []
+    (named,) = items([(BY_CUSTOMER, 100, 1.0)], _orders(), shared=["orders"])
+    assert (named.evidence or "").endswith("The table has 50,000 rows.")
+    # The same text under two logins is one statement, with the calls of both.
+    (twice,) = items([(BY_CUSTOMER, 60, 1.0), (BY_CUSTOMER, 40, 2.0)], _orders())
+    assert (twice.evidence or "").startswith("1 statement of other logins filters public.orders")
+    assert "100 calls taking 3 ms" in (twice.evidence or "")
     assert item.next_step == (
         "Look at one of the statements with EXPLAIN (pg_stat_statements lists them); if it reads "
         'the whole table: CREATE INDEX ON "public"."orders" ("customer_id");'
@@ -889,6 +904,11 @@ def test_unindexed_filter_thresholds() -> None:
     assert items(busy, _orders(population=9_999)) == []
     assert items(busy, _orders(distinct=99)) == []
     assert items([("SELECT * FROM orders WHERE status = $1", 5000, 1.0)], _orders()) == []
+    # A sample of 60 rows cannot show 100 values: half of them being different is enough.
+    sampled = _orders(distinct=30).model_copy(update={"sampled": True, "sample_rows": 60})
+    assert len(items(busy, sampled)) == 1
+    assert items(busy, _orders(distinct=29).model_copy(update={"sampled": True, "sample_rows": 60})) == []
+    assert items(busy, _orders(distinct=99).model_copy(update={"sampled": True, "sample_rows": 5000})) == []
     # A column the profile did not count passes; one statement reads in the singular.
     (single,) = items([(BY_CUSTOMER, 100, 1.0)], _orders(distinct=None), reset=None)
     assert single.evidence == (

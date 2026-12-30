@@ -473,33 +473,48 @@ def logins(schema: str) -> Iterator[dict[str, str]]:
     Skipped where the extension is not preloaded, unless the environment says it must be."""
     import secrets
 
-    must = os.environ.get("SAHIFA_TEST_PG_STAT_STATEMENTS") == "1"
     roles = {"app": "sahifa_test_app_059", "reader": "sahifa_test_reader_059"}
     with psycopg.connect(URL, autocommit=True) as con:
-        try:
-            con.execute("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
-            con.execute("SELECT pg_stat_statements_reset()")
-        except psycopg.Error as e:
-            if must:
-                raise AssertionError("pg_stat_statements is not preloaded on the test server") from e
+        preloaded = con.execute("SHOW shared_preload_libraries").fetchone()
+        if "pg_stat_statements" not in str(preloaded and preloaded[0]):
+            # Nothing is created on a server that cannot run the extension.
+            if os.environ.get("SAHIFA_TEST_PG_STAT_STATEMENTS") == "1":
+                raise AssertionError("pg_stat_statements is not preloaded on the test server")
             pytest.skip("pg_stat_statements is not preloaded on the test server")
+        con.execute("CREATE EXTENSION IF NOT EXISTS pg_stat_statements")
+        con.execute("SELECT pg_stat_statements_reset()")
+    try:
         urls = {}
-        for key, role in roles.items():
-            password = secrets.token_hex(16)  # made up for this run
-            con.execute(f"DROP ROLE IF EXISTS {role}")
-            con.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{password}'")
-            con.execute(f"GRANT USAGE ON SCHEMA {schema} TO {role}")
-            con.execute(f"ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} GRANT SELECT ON TABLES TO {role}")
-            urls[key] = _login_url(role, password)
-        con.execute(f"CREATE TABLE {schema}.orders (id int PRIMARY KEY, customer_id int, status int)")
-        con.execute(f"INSERT INTO {schema}.orders SELECT g, g % 4000, g % 3 FROM generate_series(1, 12000) g")
-        con.execute(f"ANALYZE {schema}.orders")
-    yield urls
-    with psycopg.connect(URL, autocommit=True) as con:
-        con.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
-        for role in roles.values():
-            con.execute(f"DROP OWNED BY {role}")
-            con.execute(f"DROP ROLE IF EXISTS {role}")
+        with psycopg.connect(URL, autocommit=True) as con:
+            for key, role in roles.items():
+                password = secrets.token_hex(16)  # made up for this run
+                _drop_role(con, role)
+                con.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{password}'")
+                con.execute(f"GRANT USAGE ON SCHEMA {schema} TO {role}")
+                con.execute(f"ALTER DEFAULT PRIVILEGES IN SCHEMA {schema} GRANT SELECT ON TABLES TO {role}")
+                urls[key] = _login_url(role, password)
+            con.execute(f"CREATE TABLE {schema}.orders (id int PRIMARY KEY, customer_id int, status int)")
+            con.execute(
+                f"INSERT INTO {schema}.orders SELECT g, g % 4000, g % 3 FROM generate_series(1, 12000) g"
+            )
+            con.execute(f"ANALYZE {schema}.orders")
+        yield urls
+    finally:
+        # Also when the set-up failed half way: no role is left behind on the server.
+        with psycopg.connect(URL, autocommit=True) as con:
+            con.execute(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
+            con.execute(f"DROP SCHEMA IF EXISTS {OTHER_SCHEMA} CASCADE")
+            for role in roles.values():
+                _drop_role(con, role)
+
+
+OTHER_SCHEMA = "sahifa_health_059_other"
+
+
+def _drop_role(con: psycopg.Connection[tuple[object, ...]], role: str) -> None:
+    if con.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone():
+        con.execute(f"DROP OWNED BY {role}")
+        con.execute(f"DROP ROLE {role}")
 
 
 def _lookups(url: str, schema: str, times: int) -> None:
@@ -597,3 +612,68 @@ def test_a_login_that_may_not_read_statements_gets_no_item(
     with psycopg.connect(URL, autocommit=True) as con:
         con.execute("GRANT pg_read_all_stats TO sahifa_test_reader_059")
     assert [column for column, _, _ in _filter_items(logins["reader"], schema)] == ["customer_id"]
+
+
+def test_a_bare_name_another_schema_has_too_is_not_pinned_on_the_scanned_table(
+    schema: str, logins: dict[str, str]
+) -> None:
+    # The application works in another schema, through its search path, on a table of the
+    # same name. Nothing it does there says anything about the scanned table. (A name of this
+    # test's own: other tests leave tables called `orders` in the database.)
+    name = "tenant_orders_059"
+    with psycopg.connect(URL, autocommit=True) as con:
+        con.execute(f"CREATE TABLE {schema}.{name} (id int, customer_id int)")
+        con.execute(f"INSERT INTO {schema}.{name} SELECT g, g % 4000 FROM generate_series(1, 12000) g")
+        con.execute(f"ANALYZE {schema}.{name}")
+        con.execute(f"CREATE SCHEMA {OTHER_SCHEMA}")
+        con.execute(f"CREATE TABLE {OTHER_SCHEMA}.{name} (id int, customer_id int)")
+        con.execute(f"GRANT USAGE ON SCHEMA {OTHER_SCHEMA} TO sahifa_test_app_059")
+        con.execute(f"GRANT SELECT ON {OTHER_SCHEMA}.{name} TO sahifa_test_app_059")
+    with psycopg.connect(logins["app"], autocommit=True) as con:
+        con.execute(f"SET search_path = {OTHER_SCHEMA}")
+        for g in range(150):
+            con.execute(f"SELECT * FROM {name} WHERE customer_id = %s", (g,)).fetchall()
+    assert _filter_items(str(URL), schema) == []
+    # Without the namesake the same statements count, and the evidence says how they were read.
+    with psycopg.connect(URL, autocommit=True) as con:
+        con.execute(f"DROP SCHEMA {OTHER_SCHEMA} CASCADE")
+    ((column, evidence, _),) = _filter_items(str(URL), schema)
+    assert column == "customer_id" and f"{schema}.{name} on customer_id: 150 calls" in evidence
+    assert evidence.endswith(
+        "The statements name the table without its schema; no other table or view in this "
+        "database has that name today."
+    )
+
+
+def test_statements_a_function_runs_for_sahifas_own_reads_are_left_out(
+    schema: str, logins: dict[str, str]
+) -> None:
+    # With `pg_stat_statements.track = all` the statement inside a SECURITY DEFINER function is
+    # recorded under the function's owner. A view that calls it is read by the scan itself.
+    with psycopg.connect(URL, autocommit=True) as con:
+        version = con.execute("SHOW server_version_num").fetchone()
+        if version is None or int(str(version[0])) < 140000:
+            pytest.skip("pg_stat_statements has no toplevel column before Postgres 14")
+        con.execute(f"GRANT CREATE ON SCHEMA {schema} TO sahifa_test_app_059")
+        con.execute(
+            f"CREATE FUNCTION {schema}.busy(k int) RETURNS bigint LANGUAGE sql SECURITY DEFINER "
+            f"AS 'SELECT count(*) FROM {schema}.orders WHERE customer_id = 7'"
+        )
+        con.execute(f"ALTER FUNCTION {schema}.busy(int) OWNER TO sahifa_test_app_059")
+        con.execute(
+            f"CREATE VIEW {schema}.report AS SELECT g, {schema}.busy(g) AS n FROM generate_series(1, 150) g"
+        )
+        con.execute("ALTER ROLE CURRENT_USER SET pg_stat_statements.track = 'all'")
+    try:
+        assert _filter_items(str(URL), schema) == []
+        with psycopg.connect(URL, autocommit=True) as con:
+            nested = con.execute(
+                "SELECT sum(calls) FROM pg_stat_statements WHERE NOT toplevel AND query LIKE %s "
+                "AND userid = (SELECT oid FROM pg_roles WHERE rolname = 'sahifa_test_app_059')",
+                (f"%{schema}.orders WHERE customer_id%",),
+            ).fetchone()
+        assert nested and nested[0] and nested[0] >= 100, "the nested statements are in the statistics"
+        assert _filter_items(str(URL), schema) == []
+    finally:
+        with psycopg.connect(URL, autocommit=True) as con:
+            con.execute("ALTER ROLE CURRENT_USER RESET pg_stat_statements.track")

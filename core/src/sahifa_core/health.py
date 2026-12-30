@@ -640,18 +640,30 @@ STATEMENTS_SCHEMA_SQL = (
 )
 #: What other logins ran in this database, most called first. The statements of Sahifa's own
 #: login are left out here, by user: that is what makes the item free of Sahifa's own reads
-#: (ADR-0022). `{view}` is an identifier pair and `{limit}` a number, both rendered here.
+#: (ADR-0022). So are statements run inside a function (`toplevel`, Postgres 14 and later, which
+#: `pg_stat_statements.track = all` records): a function with SECURITY DEFINER behind a view
+#: Sahifa reads runs them as its owner, not as Sahifa. `{view}` is an identifier pair and
+#: `{limit}` a number, both rendered here.
 STATEMENTS_SQL = """
 SELECT s.query, s.calls, s.total_exec_time
 FROM {view} s
 WHERE s.dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
   AND s.userid <> (SELECT oid FROM pg_roles WHERE rolname = current_user)
   AND s.calls > 0 AND s.query IS NOT NULL
+  AND coalesce((to_jsonb(s) ->> 'toplevel')::boolean, true)
 ORDER BY s.calls DESC, s.queryid
 LIMIT {limit}
 """
 #: What the view shows in place of a text the login may not read.
 HIDDEN_TEXT = "<insufficient privilege>"
+#: The names among `{names}` (literals) that more than one table, view or foreign table of the
+#: database has, temporary ones of other sessions included. A statement that says such a name
+#: without a schema may have meant any of them.
+SHARED_NAMES_SQL = """
+SELECT c.relname FROM pg_class c
+WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND c.relname IN ({names})
+GROUP BY c.relname HAVING count(*) > 1
+"""
 #: The first key column of every valid index that is not partial, in the scan's schemas. A
 #: partitioned table's index counts (`relkind = 'I'`), which the catalog of spec 058 leaves
 #: out; an expression in first place is no column. `{schemas}` is a list of literals.
@@ -682,6 +694,8 @@ def _unindexed_filters(profiles: list[AssetProfile], src: Connector) -> list[Hea
         query_stats.Statement(str(text), int(calls or 0), float(total or 0.0))
         for text, calls, total in src.query(STATEMENTS_SQL.format(view=view, limit=FILTER_STATEMENTS))
     ]
+    if len(statements) == FILTER_STATEMENTS:
+        log.info("health.statements_limit: only the %d most called statements were read", FILTER_STATEMENTS)
     readable = [s for s in statements if s.text != HIDDEN_TEXT]
     if statements and not readable:
         log.warning(
@@ -691,7 +705,9 @@ def _unindexed_filters(profiles: list[AssetProfile], src: Connector) -> list[Hea
     # Every table of the scan is known to the parser, so that a column is not taken for a
     # large table's when a small one in the same statement has it too.
     tables = {key: frozenset(c.name for c in p.columns) for key, p in scanned.items()}
-    use, unread = query_stats.filter_use(readable, tables)
+    names = ", ".join(src.dialect.literal(x) for x in sorted({key[1] for key in tables}))
+    shared = frozenset(str(r[0]) for r in src.query(SHARED_NAMES_SQL.format(names=names)))
+    use, unread = query_stats.filter_use(readable, tables, shared)
     if unread:
         log.info("health.statements_unread: %d of %d statements were not parsed", unread, len(readable))
     candidates = {
@@ -722,7 +738,7 @@ def _unindexed_filters(profiles: list[AssetProfile], src: Connector) -> list[Hea
                 f"index starts with that column.",
                 evidence=f"{u.statements:,} {statements_word} {table} on "
                 f"{_plain(column)}: {u.calls:,} calls taking {_duration(u.total_ms)} in all{since}. "
-                f"The table has {profile.population:,} rows.",
+                f"The table has {profile.population:,} rows.{_BARE_NAME if u.bare else ''}",
                 next_step="Look at one of the statements with EXPLAIN (pg_stat_statements lists "
                 "them); if it reads the whole table: CREATE INDEX ON "
                 f"{src.dialect.table(profile.ref)} ({ident(column)});",
@@ -731,12 +747,24 @@ def _unindexed_filters(profiles: list[AssetProfile], src: Connector) -> list[Hea
     return _sorted(out)
 
 
+#: Said when a statement named the table without its schema: its search path chose the table.
+_BARE_NAME = (
+    " The statements name the table without its schema; no other table or view in this "
+    "database has that name today."
+)
+
+
 def _varied(profile: AssetProfile, column: str) -> bool:
     """Whether a column holds enough different values for an index to narrow a search; a
-    column the profile did not count is given the benefit of the doubt."""
+    column the profile did not count is given the benefit of the doubt. A sample smaller than
+    twice the threshold cannot show that many values: there, half its rows being different
+    is enough."""
+    needed = FILTER_DISTINCT
+    if profile.sampled:
+        needed = min(FILTER_DISTINCT, max(2, profile.sample_rows // 2))
     for c in profile.columns:
         if c.name == column:
-            return c.distinct is None or c.distinct >= FILTER_DISTINCT
+            return c.distinct is None or c.distinct >= needed
     return False
 
 

@@ -31,6 +31,13 @@ _COMPARISONS = (exp.EQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
 _READS = frozenset({"select", "with", "update", "delete", "insert", "merge"})
 _LEADING_COMMENT = re.compile(r"\s*(?:/\*.*?\*/|--[^\n]*\n)", re.S)
 _ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+# Functions whose value changes from row to row: a comparison with one is no index lookup.
+# `all` is here because SQLGlot reads `= ALL ($1)` as a function call: that comparison has to
+# hold for every element, which no index lookup answers.
+_VOLATILE = frozenset({"random", "clock_timestamp", "timeofday", "nextval", "all"})
+# What a tree SQLGlot built in an unexpected shape can raise while it is walked. A statement
+# this module cannot read must never fail a scan, so these count as "not parsed".
+_UNREADABLE = (SqlglotError, RecursionError, ValueError, AttributeError, IndexError, KeyError, TypeError)
 
 
 @dataclass(frozen=True)
@@ -44,34 +51,47 @@ class Statement:
 
 @dataclass
 class FilterUse:
-    """How much one column of one table is filtered on."""
+    """How much one column of one table is filtered on. `bare` says that a statement named the
+    table without its schema, so that its search path, unknown here, chose the table."""
 
     statements: int = 0
     calls: int = 0
     total_ms: float = 0.0
+    bare: bool = False
 
 
-def filter_use(statements: Iterable[Statement], tables: Tables) -> tuple[dict[Target, FilterUse], int]:
+def filter_use(
+    statements: Iterable[Statement], tables: Tables, shared: frozenset[str] = frozenset()
+) -> tuple[dict[Target, FilterUse], int]:
     """Per column of the scan's tables: the statements that filter on it, with their calls and
     time; and how many statements could not be read (not SQL this parser knows, or too long).
 
-    A statement counts once per column, however often it names it."""
+    A statement counts once per column, however often it names it, and once however many
+    logins ran it: the statistics hold one row per login for the same text. `shared` holds the
+    table names more than one relation of the database has; such a name is taken only with
+    its schema."""
+    merged: dict[str, list[float]] = {}
+    for statement in statements:
+        sums = merged.setdefault(statement.text, [0, 0.0])
+        sums[0] += statement.calls
+        sums[1] += statement.total_ms
     out: dict[Target, FilterUse] = {}
     unread = 0
-    for statement in statements:
-        targets = filters(statement.text, tables)
+    for text, (calls, total_ms) in merged.items():
+        targets = _filters(text, tables, shared)
         if targets is None:
             unread += 1
             continue
-        for target in targets:
+        for target, bare in targets.items():
             use = out.setdefault(target, FilterUse())
             use.statements += 1
-            use.calls += statement.calls
-            use.total_ms += statement.total_ms
+            use.calls += int(calls)
+            use.total_ms += total_ms
+            use.bare = use.bare or bare
     return out, unread
 
 
-def filters(text: str, tables: Tables) -> set[Target] | None:
+def filters(text: str, tables: Tables, shared: frozenset[str] = frozenset()) -> set[Target] | None:
     """The columns of the scan's tables one statement compares with a value in a `WHERE` or
     `JOIN … ON`: `column = $1`, `<`, `>`, `BETWEEN`, `IN (values)`, each a condition of its own
     joined by `AND`. None when the text cannot be parsed.
@@ -79,24 +99,36 @@ def filters(text: str, tables: Tables) -> set[Target] | None:
     Left out, because one index on the column would not serve them: a condition under `OR` or
     `NOT`, a column inside a function or a cast, `LIKE`, a comparison of two columns, and
     `IN (SELECT …)`. A column is taken only when the statement says which table it belongs to:
-    by its qualifier, or because one table of that `FROM` alone has a column of that name."""
+    by its qualifier, or because one table of that `FROM` alone has a column of that name.
+    A condition in the `ON` of an outer join is left out too: it does not narrow the rows of
+    the side the join keeps."""
+    found = _filters(text, tables, shared)
+    return None if found is None else set(found)
+
+
+def _filters(text: str, tables: Tables, shared: frozenset[str]) -> dict[Target, bool] | None:
+    """`filters`, with for each column whether its table was named without a schema."""
     if len(text) > TEXT_MAX:
         return None
     if _first_word(text) not in _READS:
-        return set()
+        return {}
     try:
         # error_message_context=0: SQLGlot otherwise repeats part of the text in its errors
         # and in the warning it logs for syntax it does not know.
         tree = sqlglot.parse_one(text, read="postgres", error_message_context=0)
-    except (SqlglotError, RecursionError, ValueError):
+        return _walk(tree, tables, shared)
+    except _UNREADABLE:
         return None
-    if tree is None:
+
+
+def _walk(tree: object, tables: Tables, shared: frozenset[str]) -> dict[Target, bool] | None:
+    if not isinstance(tree, exp.Expression):
         return None
     # A name defined by WITH is not a table of the source, whatever it is called.
     ctes = {_fold(cte.args["alias"].this) for cte in tree.find_all(exp.CTE) if cte.args.get("alias")}
-    found: set[Target] = set()
+    found: dict[Target, bool] = {}
     for node in tree.find_all(exp.Select, exp.Update, exp.Delete):
-        sources = _sources(node, tables, ctes)
+        sources, bare = _sources(node, tables, ctes, shared)
         if not sources:
             continue
         for condition in _conditions(node):
@@ -105,7 +137,7 @@ def filters(text: str, tables: Tables) -> set[Target] | None:
                 continue
             target = _resolve(column, sources, tables)
             if target is not None:
-                found.add(target)
+                found[target] = found.get(target, False) or target[:2] in bare
     return found
 
 
@@ -128,11 +160,14 @@ def _fold(identifier: exp.Expression | None) -> str:
     return name if quoted else name.translate(_ASCII_LOWER)
 
 
-def _sources(node: exp.Expression, tables: Tables, ctes: set[str]) -> dict[str, tuple[str, str] | None]:
+def _sources(
+    node: exp.Expression, tables: Tables, ctes: set[str], shared: frozenset[str]
+) -> tuple[dict[str, tuple[str, str] | None], set[tuple[str, str]]]:
     """The tables one SELECT, UPDATE or DELETE reads, by the name its columns use (the alias,
-    else the table's name). A name that stands for something else than a table of the scan
-    (a subquery, a function, a CTE, an unknown or ambiguous table) maps to None, so that a
-    column qualified with it is not taken for another table's."""
+    else the table's name); and those of them it names without a schema. A name that stands
+    for something else than a table of the scan (a subquery, a function, a CTE, an unknown or
+    ambiguous table) maps to None, so that a column qualified with it is not taken for another
+    table's."""
     items: list[exp.Expression] = []
     if isinstance(node, exp.Select):
         from_ = node.args.get("from_") or node.args.get("from")
@@ -145,8 +180,9 @@ def _sources(node: exp.Expression, tables: Tables, ctes: set[str]) -> dict[str, 
         if from_ is not None:
             items.append(from_.this)
     out: dict[str, tuple[str, str] | None] = {}
+    bare: set[tuple[str, str]] = set()
     for item in items:
-        if item is None:
+        if not isinstance(item, exp.Expression):
             continue
         alias = item.args.get("alias")
         if not isinstance(item, exp.Table) or not isinstance(item.this, exp.Identifier):
@@ -162,15 +198,21 @@ def _sources(node: exp.Expression, tables: Tables, ctes: set[str]) -> dict[str, 
         if item.args.get("catalog") is not None or (schema is None and name in ctes) or renamed:
             out[key] = None
             continue
-        out[key] = _table(schema, name, tables)
-    return out
+        table = _table(schema, name, tables, shared)
+        out[key] = table
+        if table is not None and schema is None:
+            bare.add(table)
+    return out, bare
 
 
-def _table(schema: str | None, name: str, tables: Tables) -> tuple[str, str] | None:
+def _table(schema: str | None, name: str, tables: Tables, shared: frozenset[str]) -> tuple[str, str] | None:
     """The scan's table a statement names. Without a schema the statement's search path
-    decides, which is not known here: the name is taken when one table of the scan has it."""
+    decides, which is not known here: the name is taken when one table of the scan has it and
+    no other relation of the database does (`shared`)."""
     if schema is not None:
         return (schema, name) if (schema, name) in tables else None
+    if name in shared:
+        return None
     matches = [key for key in tables if key[1] == name]
     return matches[0] if len(matches) == 1 else None
 
@@ -184,7 +226,8 @@ def _conditions(node: exp.Expression) -> list[exp.Expression]:
         roots.append(where.this)
     for join in node.args.get("joins") or []:
         on = join.args.get("on")
-        if on is not None:
+        # LEFT, RIGHT, FULL: the condition decides which rows match, not which are read.
+        if on is not None and not join.args.get("side"):
             roots.append(on)
     out: list[exp.Expression] = []
     stack = roots
@@ -202,9 +245,11 @@ def _conditions(node: exp.Expression) -> list[exp.Expression]:
 def _is_value(node: exp.Expression | None) -> bool:
     """Whether an operand names no column and runs no query: a parameter, a constant, or an
     expression of them."""
-    if node is None:
+    if not isinstance(node, exp.Expression):
         return False
-    return node.find(exp.Column, exp.Select, exp.Subquery) is None
+    if node.find(exp.Column, exp.Select, exp.Subquery, exp.All, exp.Rand, exp.Uuid) is not None:
+        return False
+    return not any(f.name.lower() in _VOLATILE for f in node.find_all(exp.Anonymous))
 
 
 def _filtered_column(condition: exp.Expression) -> exp.Column | None:

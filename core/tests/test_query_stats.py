@@ -196,3 +196,61 @@ def test_calls_and_time_add_up_per_column() -> None:
     # A statement counts once per column, however often it names it.
     assert (note.statements, note.calls, note.total_ms) == (2, 13, 6.5)
     assert (customer.statements, customer.calls, customer.total_ms) == (1, 3, 1.5)
+
+
+def test_the_same_text_under_two_logins_is_one_statement() -> None:
+    text = "SELECT * FROM shop.orders WHERE customer_id = $1"
+    use, unread = filter_use([Statement(text, 60, 1.5), Statement(text, 40, 2.5)], TABLES)
+    one = use[("shop", "orders", "customer_id")]
+    assert (one.statements, one.calls, one.total_ms, one.bare, unread) == (1, 100, 4.0, False, 0)
+
+
+def test_a_name_other_relations_share_needs_its_schema() -> None:
+    bare = "SELECT * FROM orders WHERE customer_id = $1"
+    assert filters(bare, TABLES) == {("shop", "orders", "customer_id")}
+    assert filters(bare, TABLES, frozenset({"orders"})) == set()
+    assert filters("SELECT * FROM shop.orders WHERE customer_id = $1", TABLES, frozenset({"orders"})) == {
+        ("shop", "orders", "customer_id")
+    }
+    # Which statements named the table by its bare name is kept for the evidence.
+    use, _ = filter_use([Statement(bare, 1, 1.0)], TABLES)
+    assert use[("shop", "orders", "customer_id")].bare
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # The kept side of an outer join is not narrowed by a condition in its ON.
+        "SELECT * FROM items i LEFT JOIN orders o ON o.id = i.order_id AND o.status = $1",
+        "SELECT * FROM orders o RIGHT JOIN items i ON o.id = i.order_id AND o.status = $1",
+        "SELECT * FROM orders o FULL JOIN items i ON o.id = i.order_id AND o.status = $1",
+        # Has to hold for every element; a value that changes from row to row.
+        "SELECT * FROM orders WHERE status = ALL ($1)",
+        "SELECT * FROM orders WHERE status = random()",
+        "SELECT * FROM orders WHERE status > clock_timestamp()",
+        "SELECT * FROM orders WHERE status = gen_random_uuid()",
+    ],
+)
+def test_conditions_an_index_lookup_does_not_answer(text: str) -> None:
+    assert found(text) == set()
+
+
+def test_an_inner_join_and_stable_values_still_count() -> None:
+    assert found("SELECT * FROM items i JOIN orders o ON o.id = i.order_id AND o.status = $1") == {
+        ("shop", "orders", "status")
+    }
+    assert found("SELECT * FROM orders WHERE day > now() - interval '1 day'") == {("shop", "orders", "day")}
+    assert found("SELECT * FROM orders WHERE status = ANY ($1)") == {("shop", "orders", "status")}
+
+
+def test_a_tree_in_an_unexpected_shape_is_not_parsed_instead_of_failing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sqlglot
+    from sqlglot import exp
+
+    for broken in (exp.Delete(this=False), exp.Select(joins=[None]), None, "text"):
+        monkeypatch.setattr(sqlglot, "parse_one", lambda *a, _tree=broken, **k: _tree)
+        assert filters("DELETE FROM shop.orders WHERE id = $1", TABLES) in (None, set())
+        use, unread = filter_use([Statement("SELECT 1 FROM shop.orders WHERE id = $1", 1, 1.0)], TABLES)
+        assert use == {} and unread in (0, 1)

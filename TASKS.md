@@ -1253,15 +1253,28 @@ databases and files, and get in by invitation link; staging serves demos.
         a keyword that reads rows reach it.
       - The index check has a query of its own (the first key column of every valid index
         that is not partial): the catalog of spec 058 leaves out a partitioned table's index,
-        so an indexed partitioned table would have looked unindexed (CodeRabbit). Where every text reads `<insufficient privilege>` the item is
-        absent and the log names `pg_read_all_stats`.
+        so an indexed partitioned table would have looked unindexed (CodeRabbit). Where
+        every text reads `<insufficient privilege>` the item is absent and the log names
+        `pg_read_all_stats`.
+      - Found by the independent review before the merge. A table named without its schema
+        was pinned on the scanned table although the statement ran in a tenant's schema or
+        on a temporary table: such a name now counts only when no other relation of the
+        database has it, and the evidence says the name came without a schema. With
+        `pg_stat_statements.track = all`, a `SECURITY DEFINER` function behind a profiled
+        view recorded Sahifa's own reads under the function's owner: nested statements are
+        left out (`toplevel`). A syntax tree of an unexpected shape raised `AttributeError`
+        and would have failed the scan: it now counts as not parsed.
+      - Also from that review: a condition in the `ON` of an outer join, `= ALL` and values
+        that change per row are not filters an index serves; the same text under two logins
+        is one statement; a small sample needs half its rows different, not 100 values.
+        What stays as it is and why is listed under the spec's *Out of scope*.
       - The extension's views are addressed in the extension's own schema: with the scan's
         `search_path` on the scanned schemas, `pg_stat_statements` alone was not found.
       - CI: the Postgres service of `python core` is restarted with the extension preloaded
         (a service container takes no server arguments), and `SAHIFA_TEST_PG_STAT_STATEMENTS=1`
         turns a skip of the live tests into a failure there.
-      - Tests: `core/tests/test_query_stats.py` (new, 41), `core/tests/test_store_health.py`
-        (+3), `core/tests/test_postgres_health.py` (+3, with a second and a third login made
+      - Tests: `core/tests/test_query_stats.py` (new), `core/tests/test_store_health.py`
+        (+3), `core/tests/test_postgres_health.py` (+6, with a second and a third login made
         for the run).
 
 ## Maintenance (nightly runs)
