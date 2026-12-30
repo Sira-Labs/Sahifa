@@ -1274,7 +1274,7 @@ databases and files, and get in by invitation link; staging serves demos.
         (a service container takes no server arguments), and `SAHIFA_TEST_PG_STAT_STATEMENTS=1`
         turns a skip of the live tests into a failure there.
       - Tests: `core/tests/test_query_stats.py` (new), `core/tests/test_store_health.py`
-        (+3), `core/tests/test_postgres_health.py` (+6, with a second and a third login made
+        (+3), `core/tests/test_postgres_health.py` (+7, with a second and a third login made
         for the run).
 
 ## Maintenance (nightly runs)

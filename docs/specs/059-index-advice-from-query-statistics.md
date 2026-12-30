@@ -34,7 +34,8 @@ One new store health item type, Postgres only. It changes no score, finding or c
   a function are left out (`toplevel`, Postgres 14 and later; they are recorded only with
   `pg_stat_statements.track = all`): a `SECURITY DEFINER` function behind a view that Sahifa
   profiles runs them under its owner's name, and they would count as another login's. The
-  same text under two logins is one statement with the calls of both.
+  same text under two logins is one statement with the calls of both, added up in the query,
+  so that the limit of 1,000 counts texts and not logins.
 - **What counts as filtering on a column.** In a `SELECT`, `UPDATE` or `DELETE` (also inside
   a larger statement), a condition of the `WHERE` or of a `JOIN … ON` that has to hold (an
   operand of the top-level `AND`s) and compares a bare column with a value: `column = $1`,
@@ -64,7 +65,8 @@ One new store health item type, Postgres only. It changes no score, finding or c
 - **Summary:** `<table> is filtered on <column> by frequent statements, and no index starts
   with that column.` The item's `column` is the column.
   **Evidence:** `<n> statements of other logins filter <table> on <column>: <calls> calls
-  taking <time> in all since <date>. The table has <rows> rows.` followed, where a statement
+  taking <time> in all since <date>. The table has <rows> rows.` (`about <rows> rows` where
+  the profile holds the planner's estimate in place of a count) followed, where a statement
   named the table without its schema, by `The statements name the table without its schema;
   no other table or view in this database has that name today.` The date is the last reset
   of the statement statistics, left out where the server does not give it (before Postgres
@@ -158,7 +160,8 @@ index, a hash index, a partial index, the column in second place),
 `test_a_login_that_may_not_read_statements_gets_no_item`,
 `test_a_bare_name_another_schema_has_too_is_not_pinned_on_the_scanned_table`,
 `test_statements_a_function_runs_for_sahifas_own_reads_are_left_out` (with
-`pg_stat_statements.track = all` set for the scanning login).
+`pg_stat_statements.track = all` set for the scanning login),
+`test_the_calls_of_two_logins_for_one_text_are_added`.
 
 ## Out of scope
 

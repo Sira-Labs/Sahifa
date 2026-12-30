@@ -642,16 +642,18 @@ STATEMENTS_SCHEMA_SQL = (
 #: login are left out here, by user: that is what makes the item free of Sahifa's own reads
 #: (ADR-0022). So are statements run inside a function (`toplevel`, Postgres 14 and later, which
 #: `pg_stat_statements.track = all` records): a function with SECURITY DEFINER behind a view
-#: Sahifa reads runs them as its owner, not as Sahifa. `{view}` is an identifier pair and
-#: `{limit}` a number, both rendered here.
+#: Sahifa reads runs them as its owner, not as Sahifa. One row per text, with the calls of every
+#: login that ran it, so that the limit counts statements and not logins. `{view}` is an
+#: identifier pair and `{limit}` a number, both rendered here.
 STATEMENTS_SQL = """
-SELECT s.query, s.calls, s.total_exec_time
+SELECT s.query, sum(s.calls), sum(s.total_exec_time)
 FROM {view} s
 WHERE s.dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
   AND s.userid <> (SELECT oid FROM pg_roles WHERE rolname = current_user)
   AND s.calls > 0 AND s.query IS NOT NULL
   AND coalesce((to_jsonb(s) ->> 'toplevel')::boolean, true)
-ORDER BY s.calls DESC, s.queryid
+GROUP BY s.query
+ORDER BY sum(s.calls) DESC, s.query
 LIMIT {limit}
 """
 #: What the view shows in place of a text the login may not read.
@@ -738,7 +740,8 @@ def _unindexed_filters(profiles: list[AssetProfile], src: Connector) -> list[Hea
                 f"index starts with that column.",
                 evidence=f"{u.statements:,} {statements_word} {table} on "
                 f"{_plain(column)}: {u.calls:,} calls taking {_duration(u.total_ms)} in all{since}. "
-                f"The table has {profile.population:,} rows.{_BARE_NAME if u.bare else ''}",
+                f"The table has {'' if profile.population_exact else 'about '}"
+                f"{profile.population:,} rows.{_BARE_NAME if u.bare else ''}",
                 next_step="Look at one of the statements with EXPLAIN (pg_stat_statements lists "
                 "them); if it reads the whole table: CREATE INDEX ON "
                 f"{src.dialect.table(profile.ref)} ({ident(column)});",

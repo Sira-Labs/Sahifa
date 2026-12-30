@@ -846,6 +846,7 @@ class _StatementSource:
                 raise SourceError('relation "pg_stat_statements_info" does not exist')
             return [(self._reset,)]
         if "s.total_exec_time" in sql:
+            assert "GROUP BY s.query" in sql and "sum(s.calls)" in sql, "the limit counts texts"
             assert f'FROM "{self._extension}"."pg_stat_statements" s' in sql and "LIMIT 1000" in sql, sql
             assert "'toplevel'" in sql, "statements run inside functions are left out"
             return self._statements
@@ -891,6 +892,9 @@ def test_unindexed_filter_thresholds() -> None:
     assert items(busy, _orders(), shared=["orders"]) == []
     (named,) = items([(BY_CUSTOMER, 100, 1.0)], _orders(), shared=["orders"])
     assert (named.evidence or "").endswith("The table has 50,000 rows.")
+    # A planner estimate in place of a count is said to be one.
+    (rough,) = items([(BY_CUSTOMER, 100, 1.0)], _orders().model_copy(update={"population_exact": False}))
+    assert (rough.evidence or "").endswith("The table has about 50,000 rows.")
     # The same text under two logins is one statement, with the calls of both.
     (twice,) = items([(BY_CUSTOMER, 60, 1.0), (BY_CUSTOMER, 40, 2.0)], _orders())
     assert (twice.evidence or "").startswith("1 statement of other logins filters public.orders")

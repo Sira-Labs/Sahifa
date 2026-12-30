@@ -677,3 +677,13 @@ def test_statements_a_function_runs_for_sahifas_own_reads_are_left_out(
     finally:
         with psycopg.connect(URL, autocommit=True) as con:
             con.execute("ALTER ROLE CURRENT_USER RESET pg_stat_statements.track")
+
+
+def test_the_calls_of_two_logins_for_one_text_are_added(schema: str, logins: dict[str, str]) -> None:
+    _lookups(logins["app"], schema, 60)
+    _lookups(logins["reader"], schema, 40)
+    ((column, evidence, _),) = _filter_items(str(URL), schema)
+    assert column == "customer_id"
+    assert evidence.startswith(
+        f"1 statement of other logins filters {schema}.orders on customer_id: 100 calls"
+    )
