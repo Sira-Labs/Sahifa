@@ -1247,7 +1247,13 @@ databases and files, and get in by invitation link; staging serves demos.
         settle (an unqualified name two sources could own, a table name two schemas of the
         scan share).
       - A text can hold values, so none is stored, logged or shown; a statement that does not
-        parse is counted. Where every text reads `<insufficient privilege>` the item is
+        parse is counted. SQLGlot itself logged the first hundred characters of a statement it
+        did not know (`ALTER ROLE … PASSWORD '…'`) and put text into its errors (CodeRabbit):
+        it is now called with `error_message_context=0`, and only statements that start with
+        a keyword that reads rows reach it.
+      - The index check has a query of its own (the first key column of every valid index
+        that is not partial): the catalog of spec 058 leaves out a partitioned table's index,
+        so an indexed partitioned table would have looked unindexed (CodeRabbit). Where every text reads `<insufficient privilege>` the item is
         absent and the log names `pg_read_all_stats`.
       - The extension's views are addressed in the extension's own schema: with the scan's
         `search_path` on the scanned schemas, `pg_stat_statements` alone was not found.

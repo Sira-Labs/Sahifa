@@ -540,6 +540,38 @@ def test_another_logins_frequent_filter_without_an_index_is_reported(
     assert _filter_items(str(URL), schema) == []
 
 
+def test_an_index_counts_whatever_its_kind_and_a_partial_one_does_not(
+    schema: str, logins: dict[str, str]
+) -> None:
+    with psycopg.connect(URL, autocommit=True) as con:
+        # A partitioned table with an index on the parent, and plain tables with a partial
+        # index, an index with the column in second place, and a hash index.
+        con.execute(f"CREATE TABLE {schema}.events (id int, customer_id int) PARTITION BY RANGE (id)")
+        con.execute(
+            f"CREATE TABLE {schema}.events_1 PARTITION OF {schema}.events FOR VALUES FROM (0) TO (6001)"
+        )
+        con.execute(
+            f"CREATE TABLE {schema}.events_2 PARTITION OF {schema}.events FOR VALUES FROM (6001) TO (20000)"
+        )
+        con.execute(f"CREATE INDEX events_customer ON {schema}.events (customer_id)")
+        for name in ("partial", "second", "hashed"):
+            con.execute(f"CREATE TABLE {schema}.{name} (id int, customer_id int)")
+        con.execute(f"CREATE INDEX ON {schema}.partial (customer_id) WHERE id > 0")
+        con.execute(f"CREATE INDEX ON {schema}.second (id, customer_id)")
+        con.execute(f"CREATE INDEX ON {schema}.hashed USING hash (customer_id)")
+        for name in ("events", "partial", "second", "hashed"):
+            con.execute(f"INSERT INTO {schema}.{name} SELECT g, g % 4000 FROM generate_series(1, 12000) g")
+            con.execute(f"ANALYZE {schema}.{name}")
+    with psycopg.connect(logins["app"], autocommit=True) as con:
+        for g in range(100):
+            for name in ("events", "partial", "second", "hashed"):
+                con.execute(f"SELECT * FROM {schema}.{name} WHERE customer_id = %s", (g,)).fetchall()
+    sep = "&" if "?" in str(URL) else "?"
+    report = run_scan(f"{URL}{sep}schemas={schema}", ScanOptions(workers=1))
+    found = sorted(h.asset for h in report.health if h.type == "store.unindexed_filter")
+    assert found == [f"{schema}.partial", f"{schema}.second"]
+
+
 def test_sahifas_own_statements_are_left_out(schema: str, logins: dict[str, str]) -> None:
     # The login the scan uses runs the same lookups, twice as often; and three scans of its own.
     _lookups(str(URL), schema, 200)

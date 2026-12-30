@@ -8,6 +8,7 @@ stored, logged, shown or put into an error.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
@@ -25,6 +26,11 @@ Target = tuple[str, str, str]
 
 # A comparison an index on the column can serve when the other side is a value.
 _COMPARISONS = (exp.EQ, exp.GT, exp.GTE, exp.LT, exp.LTE)
+# The statements that can filter rows. Anything else (SET, VACUUM, ALTER ROLE … PASSWORD '…')
+# is not handed to the parser at all.
+_READS = frozenset({"select", "with", "update", "delete", "insert", "merge"})
+_LEADING_COMMENT = re.compile(r"\s*(?:/\*.*?\*/|--[^\n]*\n)", re.S)
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 
 @dataclass(frozen=True)
@@ -76,8 +82,12 @@ def filters(text: str, tables: Tables) -> set[Target] | None:
     by its qualifier, or because one table of that `FROM` alone has a column of that name."""
     if len(text) > TEXT_MAX:
         return None
+    if _first_word(text) not in _READS:
+        return set()
     try:
-        tree = sqlglot.parse_one(text, read="postgres")
+        # error_message_context=0: SQLGlot otherwise repeats part of the text in its errors
+        # and in the warning it logs for syntax it does not know.
+        tree = sqlglot.parse_one(text, read="postgres", error_message_context=0)
     except (SqlglotError, RecursionError, ValueError):
         return None
     if tree is None:
@@ -99,13 +109,23 @@ def filters(text: str, tables: Tables) -> set[Target] | None:
     return found
 
 
+def _first_word(text: str) -> str:
+    """The keyword a statement starts with, after comments and opening brackets."""
+    rest = text
+    while (match := _LEADING_COMMENT.match(rest)) is not None:
+        rest = rest[match.end() :]
+    word = re.match(r"[\s(]*([A-Za-z]+)", rest)
+    return word[1].lower() if word else ""
+
+
 def _fold(identifier: exp.Expression | None) -> str:
-    """A name as Postgres reads it: as written when quoted, in lower case otherwise."""
+    """A name as Postgres reads it: as written when quoted; otherwise with A to Z in lower case
+    and every other letter as it is (`Ä` stays `Ä`, as in a UTF-8 database)."""
     if identifier is None:
         return ""
     name = identifier.name if isinstance(identifier, exp.Identifier) else str(identifier.this)
     quoted = isinstance(identifier, exp.Identifier) and bool(identifier.args.get("quoted"))
-    return name if quoted else name.lower()
+    return name if quoted else name.translate(_ASCII_LOWER)
 
 
 def _sources(node: exp.Expression, tables: Tables, ctes: set[str]) -> dict[str, tuple[str, str] | None]:
@@ -136,7 +156,10 @@ def _sources(node: exp.Expression, tables: Tables, ctes: set[str]) -> dict[str, 
         name = _fold(item.this)
         schema = _fold(item.args.get("db")) if item.args.get("db") is not None else None
         key = _fold(alias.this) if alias is not None else name
-        if item.args.get("catalog") is not None or (schema is None and name in ctes):
+        # `orders AS o(a, b)` renames the columns by position: `o.a` is then not the column
+        # called `a`, and which one it is the catalog would have to say.
+        renamed = alias is not None and bool(alias.args.get("columns"))
+        if item.args.get("catalog") is not None or (schema is None and name in ctes) or renamed:
             out[key] = None
             continue
         out[key] = _table(schema, name, tables)

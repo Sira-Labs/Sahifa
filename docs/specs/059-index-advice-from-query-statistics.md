@@ -39,12 +39,14 @@ One new store health item type, Postgres only. It changes no score, finding or c
   by its qualifier (the alias, or the table's name), or because exactly one table of that
   `FROM` has a column of that name and every source of the `FROM` is a table of the scan. A
   table named without a schema is taken when one table of the scan has that name (the
-  statement's search path is not known). A name defined by `WITH` is not a table.
+  statement's search path is not known). A name defined by `WITH` is not a table, and a
+  table whose columns the statement renames (`orders AS o(a, b)`) places no column. Names
+  are folded as Postgres folds them: as written when quoted, else A to Z in lower case.
 - **Reported when** the statements that filter on the column ran at least 100 times together
   (`FILTER_CALLS`), the table has at least 10,000 rows (`FILTER_ROWS`), the column holds at
   least 100 different values in the profile (`FILTER_DISTINCT`; a column the profile did not
   count passes), and no valid index of the table that is not partial has the column as its
-  first key column.
+  first key column. An index of any method counts, and so does a partitioned table's index.
 - **Summary:** `<table> is filtered on <column> by frequent statements, and no index starts
   with that column.` The item's `column` is the column.
   **Evidence:** `<n> statements of other logins filter <table> on <column>: <calls> calls
@@ -60,7 +62,11 @@ One new store health item type, Postgres only. It changes no score, finding or c
 A text is read only to be parsed (`sahifa_core/query_stats.py`). The server replaces the
 constants of most statements by `$n`, but not of all, so a text can hold values. No text is
 stored in the report, logged, shown, or put into an error message; what leaves the parser is
-table names, column names and counts.
+table names, column names and counts. Two things keep SQLGlot from repeating a text: only a
+statement that starts with `SELECT`, `WITH`, `UPDATE`, `DELETE`, `INSERT` or `MERGE` (after
+comments) is handed to it, and it is called with `error_message_context=0`, without which it
+puts part of the text into its errors and into the warning it logs for syntax it does not
+know (`ALTER ROLE … PASSWORD '…'` was logged that way before the review).
 
 ## Behaviour
 
@@ -73,7 +79,8 @@ table names, column names and counts.
    that names the role that allows the read (`pg_read_all_stats`). When Sahifa scans with the
    application's own login, every statement is Sahifa's by user and there is no item.
 4. A statement that does not parse, and one longer than 20,000 characters, is skipped; the
-   number of skipped statements is logged, never a text.
+   number of skipped statements is logged, never a text. A statement of another kind (`SET`,
+   `VACUUM`, `COPY`) filters nothing and is not counted as skipped.
 5. A query that fails with `SourceError` (the extension is installed but not loaded, a
    server before Postgres 13 without `total_exec_time`) is logged and costs this item only
    (spec 045's rule).
@@ -106,8 +113,10 @@ table names, column names and counts.
 Unit (`core/tests/test_query_stats.py`): `test_a_filter_is_a_bare_column_compared_with_a_value`
 (parametrised over statements and what they filter on), `test_statements_that_filter_nothing_here`,
 `test_columns_are_placed_by_qualifier_or_by_the_only_table_that_has_them`,
-`test_names_are_folded_as_postgres_reads_them`, `test_what_cannot_be_parsed_is_counted_not_raised`,
-`test_calls_and_time_add_up_per_column`.
+`test_names_are_folded_as_postgres_reads_them`, `test_only_a_to_z_is_folded_in_an_unquoted_name`,
+`test_what_cannot_be_parsed_is_counted_not_raised`,
+`test_no_statement_text_reaches_a_log_or_an_error`,
+`test_comments_and_brackets_before_the_keyword`, `test_calls_and_time_add_up_per_column`.
 
 Unit (`core/tests/test_store_health.py`, rows handed in): `test_unindexed_filter_thresholds`,
 `test_unindexed_filter_needs_readable_statements`, `test_durations_are_shown_in_readable_units`.
@@ -116,6 +125,8 @@ Integration (`core/tests/test_postgres_health.py`, a live Postgres with the exte
 preloaded; skipped where it is not, and a failure where `SAHIFA_TEST_PG_STAT_STATEMENTS=1`
 says it must be there, as in CI):
 `test_another_logins_frequent_filter_without_an_index_is_reported`,
+`test_an_index_counts_whatever_its_kind_and_a_partial_one_does_not` (a partitioned table's
+index, a hash index, a partial index, the column in second place),
 `test_sahifas_own_statements_are_left_out`,
 `test_a_login_that_may_not_read_statements_gets_no_item`.
 

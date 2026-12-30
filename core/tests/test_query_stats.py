@@ -103,6 +103,11 @@ def test_columns_are_placed_by_qualifier_or_by_the_only_table_that_has_them() ->
     assert found("SELECT * FROM orders o JOIN warehouse.stock s ON true WHERE o.note = $1") == {
         (*ORDERS, "note")
     }
+    # `AS o(a, b)` renames the columns by position: neither a qualified nor a bare name is
+    # taken, since `o.customer_id` is then the table's first column, whatever that is called.
+    renamed = "SELECT * FROM orders AS o(customer_id, id)"
+    assert found(f"{renamed} WHERE o.customer_id = $1") == set()
+    assert found(f"{renamed} WHERE customer_id = $1 AND note = $2") == set()
     # An alias hides the table's name, and a qualifier that is no source places nothing.
     assert found("SELECT * FROM orders o WHERE orders.note = $1") == set()
     # The inner query's tables are its own.
@@ -115,6 +120,15 @@ def test_columns_are_placed_by_qualifier_or_by_the_only_table_that_has_them() ->
     }
 
 
+def test_only_a_to_z_is_folded_in_an_unquoted_name() -> None:
+    tables = {("shop", "wörter"): frozenset({"Ä", "ä", "id"}), ("shop", "WÖRTER"): frozenset({"id"})}
+    # Unquoted, Postgres lowers A to Z only: `Ä` stays `Ä`, `WÖRTER` becomes `wÖrter`.
+    assert filters("SELECT * FROM shop.wörter WHERE Ä = $1", tables) == {("shop", "wörter", "Ä")}
+    assert filters("SELECT * FROM shop.wörter WHERE ä = $1", tables) == {("shop", "wörter", "ä")}
+    assert filters("SELECT * FROM shop.WÖRTER WHERE ID = $1", tables) == set()
+    assert filters('SELECT * FROM shop."WÖRTER" WHERE ID = $1', tables) == {("shop", "WÖRTER", "id")}
+
+
 def test_names_are_folded_as_postgres_reads_them() -> None:
     assert found("SELECT * FROM SHOP.Orders WHERE Customer_ID = $1") == {(*ORDERS, "customer_id")}
     assert found('SELECT * FROM "shop"."orders" WHERE "Mixed" = $1') == {(*ORDERS, "Mixed")}
@@ -125,17 +139,49 @@ def test_names_are_folded_as_postgres_reads_them() -> None:
 
 def test_what_cannot_be_parsed_is_counted_not_raised() -> None:
     assert filters("SELECT FROM WHERE", TABLES) is None
-    assert filters("this is not sql at all )(", TABLES) is None
-    assert filters("<insufficient privilege>", TABLES) is None
+    assert filters("SELECT * FROM orders WHERE note = 'unfinished", TABLES) is None
+    # What is no statement that reads rows is not handed to the parser: nothing is filtered.
+    assert filters("this is not sql at all )(", TABLES) == set()
+    assert filters("<insufficient privilege>", TABLES) == set()
     assert filters("SELECT * FROM orders WHERE note = $1 " + "-- pad" * 5000, TABLES) is None
     assert filters("SELECT " + "(" * 3000 + "1" + ")" * 3000, TABLES) in (None, set())
     statements = [
         Statement("SELECT * FROM orders WHERE note = $1", 10, 5.0),
         Statement("SELECT FROM WHERE", 99, 1.0),
         Statement("", 1, 1.0),
+        Statement("VACUUM shop.orders", 7, 1.0),
     ]
     use, unread = filter_use(statements, TABLES)
-    assert unread == 2 and set(use) == {(*ORDERS, "note")}
+    assert unread == 1 and set(use) == {(*ORDERS, "note")}
+
+
+def test_no_statement_text_reaches_a_log_or_an_error(caplog: pytest.LogCaptureFixture) -> None:
+    """SQLGlot repeats the text in the warning it logs for syntax it does not know, and in its
+    errors: neither may happen here, a text can hold a password."""
+    secret = "s3cr3t-sentinel"
+    texts = [
+        f"ALTER ROLE app PASSWORD '{secret}'",
+        f"CREATE USER app PASSWORD '{secret}'",
+        f"/* {secret} */ VACUUM (VERBOSE) shop.orders",
+        f"SELECT * FROM orders WHERE note = '{secret}' AND",
+        f"SELECT * FROM orders WHERE note = '{secret}' LIMIT LIMIT",
+        f"WITH x AS (SELECT '{secret}') SELECT FROM",
+        # Statements the parser knows only as a command, reached through a keyword it reads.
+        f"INSERT INTO orders SELECT * FROM dblink('{secret}') AS t(id int) WHERE",
+        f"SELECT * FROM orders WHERE note = '{secret}' FOR UPDATE OF orders SKIP LOCKED NOWAIT x y",
+    ]
+    with caplog.at_level("DEBUG"):
+        for text in texts:
+            filters(text, TABLES)
+        filter_use([Statement(t, 1, 1.0) for t in texts], TABLES)
+    assert secret not in caplog.text
+    assert all(secret not in str(record.__dict__) for record in caplog.records)
+
+
+def test_comments_and_brackets_before_the_keyword() -> None:
+    assert found("/* app:web */ SELECT * FROM orders WHERE note = $1") == {(*ORDERS, "note")}
+    assert found("-- by the ORM\n  /* x */ (SELECT * FROM orders WHERE note = $1)") == {(*ORDERS, "note")}
+    assert found("/* SELECT */ SET search_path = shop") == set()
 
 
 def test_calls_and_time_add_up_per_column() -> None:

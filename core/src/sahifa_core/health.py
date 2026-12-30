@@ -652,6 +652,19 @@ LIMIT {limit}
 """
 #: What the view shows in place of a text the login may not read.
 HIDDEN_TEXT = "<insufficient privilege>"
+#: The first key column of every valid index that is not partial, in the scan's schemas. A
+#: partitioned table's index counts (`relkind = 'I'`), which the catalog of spec 058 leaves
+#: out; an expression in first place is no column. `{schemas}` is a list of literals.
+LEADING_COLUMNS_SQL = """
+SELECT n.nspname, c.relname, a.attname
+FROM pg_index i
+JOIN pg_class ic ON ic.oid = i.indexrelid
+JOIN pg_class c ON c.oid = i.indrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+WHERE i.indisvalid AND i.indpred IS NULL AND i.indkey[0] > 0
+  AND ic.relkind IN ('i', 'I') AND n.nspname IN ({schemas})
+"""
 
 
 def _unindexed_filters(profiles: list[AssetProfile], src: Connector) -> list[HealthItem]:
@@ -688,11 +701,8 @@ def _unindexed_filters(profiles: list[AssetProfile], src: Connector) -> list[Hea
     }
     if not candidates:
         return []
-    leading = {
-        (i.schema, i.table, i.columns[0])
-        for i in _indexes(src, list(large.values()))
-        if not i.partial and i.columns and i.columns[0] is not None
-    }
+    schemas = ", ".join(src.dialect.literal(x) for x in sorted({key[0] for key in large}))
+    leading = {(str(s), str(t), str(c)) for s, t, c in src.query(LEADING_COLUMNS_SQL.format(schemas=schemas))}
     since = _statements_since(src, f"{ident(schema)}.{ident('pg_stat_statements_info')}")
     out: list[HealthItem] = []
     for (schema_name, table_name, column), u in candidates.items():

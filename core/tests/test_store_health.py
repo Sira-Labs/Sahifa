@@ -846,7 +846,7 @@ class _StatementSource:
         if "s.total_exec_time" in sql:
             assert f'FROM "{self._extension}"."pg_stat_statements" s' in sql and "LIMIT 1000" in sql, sql
             return self._statements
-        assert sql == health.INDEX_CATALOG_SQL.format(schemas="'public'"), sql
+        assert sql == health.LEADING_COLUMNS_SQL.format(schemas="'public'"), sql
         return self._indexes
 
 
@@ -895,11 +895,11 @@ def test_unindexed_filter_thresholds() -> None:
         "1 statement of other logins filters public.orders on customer_id: 100 calls taking 1 ms "
         "in all. The table has 50,000 rows."
     )
-    # An index that starts with the column settles it; a partial one, and the column in second
-    # place, do not.
-    assert items(busy, _orders(), indexes=[_index_row("a", ["customer_id", "status"])]) == []
-    assert len(items(busy, _orders(), indexes=[_index_row("a", ["customer_id"], pred="(status > 0)")])) == 1
-    assert len(items(busy, _orders(), indexes=[_index_row("a", ["status", "customer_id"])])) == 1
+    # An index whose first key column is the column settles it (the rows of
+    # `LEADING_COLUMNS_SQL`); another column in first place, or another table's index, does not.
+    assert items(busy, _orders(), indexes=[("public", "orders", "customer_id")]) == []
+    assert len(items(busy, _orders(), indexes=[("public", "orders", "status")])) == 1
+    assert len(items(busy, _orders(), indexes=[("public", "items", "customer_id")])) == 1
     # A name that is not a plain word is quoted in the text and in the statement.
     (odd,) = items([('SELECT * FROM orders WHERE "odd name" = $1', 500, 1.0)], _orders())
     assert 'on "odd name":' in (odd.evidence or "") and odd.next_step.endswith('("odd name");')
@@ -926,7 +926,6 @@ def test_unindexed_filter_needs_readable_statements(caplog: pytest.LogCaptureFix
     assert len(items) == 1 and "1 of 2 statements were not parsed" in caplog.text
     assert "example.org" not in caplog.text
     assert "example.org" not in "".join(f"{h.summary}{h.evidence}{h.next_step}" for h in items)
-    # A table of another schema in the scan is not asked about in the index catalog twice.
     assert sum("pg_index" in sql for sql in mixed.asked) == 1
 
 
