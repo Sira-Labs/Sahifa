@@ -7,6 +7,18 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- **Index advice from the query statistics** (spec 059, ADR-0022). Where a Postgres source has
+  the `pg_stat_statements` extension and Sahifa's login may read it (`pg_read_all_stats`), the
+  store health report has `store.unindexed_filter`: a column of a table of 10,000 rows or more
+  that statements of other logins compare with a value at least 100 times (`=`, `<`, `>`,
+  `BETWEEN`, `IN`), that holds at least 100 different values and that no index starts with,
+  with the statements, calls and time and a `CREATE INDEX` statement to check with `EXPLAIN`
+  first. Sahifa's own statements are left out by login, and statements run inside functions
+  are left out (Postgres 14 and later), so that its own scans do not produce the item. A table
+  a statement names without its schema is taken only when no other table or view of the
+  database has that name, and the evidence says so.
+  Statement texts are parsed and not kept: only table and column names reach the report.
+  Without the extension or the right to read it there is no item.
 - **Index advice from Postgres statistics** (spec 058). Two more store health items for a
   Postgres source, read from the catalog and the statistics views without writing anything.
   `store.unused_index`: no index scan in a statistics window of at least `unused_days`, with

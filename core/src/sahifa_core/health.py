@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from . import sap
+from . import query_stats, sap
 from .checks.base import pct
 from .connectors import Connector
 from .errors import SourceError
@@ -136,6 +136,7 @@ def health_items(
         items += _safe(_unused_tables, profiles, src, facts, now, unused_days)
         items += _safe(_missing_indexes, profiles, src)
         items += _safe(_index_advice, profiles, src, facts, now, unused_days)
+        items += _safe(_unindexed_filters, profiles, src)
     items += _safe(_duplicate_tables, profiles, src)
     items += _safe(_small_files, profiles, src)
     return items
@@ -619,6 +620,178 @@ def _size(size: int) -> str:
     if size < 1024**3:
         return f"{size / 1024**2:.1f} MB"
     return f"{size / 1024**3:.1f} GB"
+
+
+# -- store.unindexed_filter (Postgres with pg_stat_statements, spec 059) ------------------------
+
+#: The statements of other logins that filter on a column ran at least this often together,
+FILTER_CALLS = 100
+#: on a table of at least this many rows,
+FILTER_ROWS = 10_000
+#: and the column holds at least this many different values (an index on a flag helps nobody).
+FILTER_DISTINCT = 100
+#: The most often called statements that are read.
+FILTER_STATEMENTS = 1000
+
+#: The schema the extension's views live in; no row when the source does not have it.
+STATEMENTS_SCHEMA_SQL = (
+    "SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace "
+    "WHERE e.extname = 'pg_stat_statements'"
+)
+#: What other logins ran in this database, most called first. The statements of Sahifa's own
+#: login are left out here, by user: that is what makes the item free of Sahifa's own reads
+#: (ADR-0022). So are statements run inside a function (`toplevel`, Postgres 14 and later, which
+#: `pg_stat_statements.track = all` records): a function with SECURITY DEFINER behind a view
+#: Sahifa reads runs them as its owner, not as Sahifa. One row per text, with the calls of every
+#: login that ran it, so that the limit counts statements and not logins. `{view}` is an
+#: identifier pair and `{limit}` a number, both rendered here.
+STATEMENTS_SQL = """
+SELECT s.query, sum(s.calls), sum(s.total_exec_time)
+FROM {view} s
+WHERE s.dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+  AND s.userid <> (SELECT oid FROM pg_roles WHERE rolname = current_user)
+  AND s.calls > 0 AND s.query IS NOT NULL
+  AND coalesce((to_jsonb(s) ->> 'toplevel')::boolean, true)
+GROUP BY s.query
+ORDER BY sum(s.calls) DESC, s.query
+LIMIT {limit}
+"""
+#: What the view shows in place of a text the login may not read.
+HIDDEN_TEXT = "<insufficient privilege>"
+#: The names among `{names}` (literals) that more than one table, view or foreign table of the
+#: database has, temporary ones of other sessions included. A statement that says such a name
+#: without a schema may have meant any of them.
+SHARED_NAMES_SQL = """
+SELECT c.relname FROM pg_class c
+WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') AND c.relname IN ({names})
+GROUP BY c.relname HAVING count(*) > 1
+"""
+#: The first key column of every valid index that is not partial, in the scan's schemas. A
+#: partitioned table's index counts (`relkind = 'I'`), which the catalog of spec 058 leaves
+#: out; an expression in first place is no column. `{schemas}` is a list of literals.
+LEADING_COLUMNS_SQL = """
+SELECT n.nspname, c.relname, a.attname
+FROM pg_index i
+JOIN pg_class ic ON ic.oid = i.indexrelid
+JOIN pg_class c ON c.oid = i.indrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+WHERE i.indisvalid AND i.indpred IS NULL AND i.indkey[0] > 0
+  AND ic.relkind IN ('i', 'I') AND n.nspname IN ({schemas})
+"""
+
+
+def _unindexed_filters(profiles: list[AssetProfile], src: Connector) -> list[HealthItem]:
+    scanned = {(p.ref.namespace, p.ref.name): p for p in profiles if not p.error and p.ref.kind == "table"}
+    large = {key: p for key, p in scanned.items() if p.population >= FILTER_ROWS}
+    if not large:
+        return []
+    rows = src.query(STATEMENTS_SCHEMA_SQL)
+    if not rows:
+        return []  # the source does not have the extension: nothing to say
+    ident = src.dialect.ident
+    schema = str(rows[0][0])
+    view = f"{ident(schema)}.{ident('pg_stat_statements')}"
+    statements = [
+        query_stats.Statement(str(text), int(calls or 0), float(total or 0.0))
+        for text, calls, total in src.query(STATEMENTS_SQL.format(view=view, limit=FILTER_STATEMENTS))
+    ]
+    if len(statements) == FILTER_STATEMENTS:
+        log.info("health.statements_limit: only the %d most called statements were read", FILTER_STATEMENTS)
+    readable = [s for s in statements if s.text != HIDDEN_TEXT]
+    if statements and not readable:
+        log.warning(
+            "health.statements_hidden: this login may not read other logins' statements "
+            "(the role pg_read_all_stats allows it)"
+        )
+    # Every table of the scan is known to the parser, so that a column is not taken for a
+    # large table's when a small one in the same statement has it too.
+    tables = {key: frozenset(c.name for c in p.columns) for key, p in scanned.items()}
+    names = ", ".join(src.dialect.literal(x) for x in sorted({key[1] for key in tables}))
+    shared = frozenset(str(r[0]) for r in src.query(SHARED_NAMES_SQL.format(names=names)))
+    use, unread = query_stats.filter_use(readable, tables, shared)
+    if unread:
+        log.info("health.statements_unread: %d of %d statements were not parsed", unread, len(readable))
+    candidates = {
+        target: u
+        for target, u in use.items()
+        if u.calls >= FILTER_CALLS and target[:2] in large and _varied(scanned[target[:2]], target[2])
+    }
+    if not candidates:
+        return []
+    schemas = ", ".join(src.dialect.literal(x) for x in sorted({key[0] for key in large}))
+    leading = {(str(s), str(t), str(c)) for s, t, c in src.query(LEADING_COLUMNS_SQL.format(schemas=schemas))}
+    since = _statements_since(src, f"{ident(schema)}.{ident('pg_stat_statements_info')}")
+    out: list[HealthItem] = []
+    for (schema_name, table_name, column), u in candidates.items():
+        if (schema_name, table_name, column) in leading:
+            continue
+        profile = large[(schema_name, table_name)]
+        table = profile.ref.label
+        statements_word = "statement of other logins filters"
+        if u.statements != 1:
+            statements_word = "statements of other logins filter"
+        out.append(
+            HealthItem(
+                type="store.unindexed_filter",
+                asset=table,
+                column=column,
+                summary=f"{table} is filtered on {_plain(column)} by frequent statements, and no "
+                f"index starts with that column.",
+                evidence=f"{u.statements:,} {statements_word} {table} on "
+                f"{_plain(column)}: {u.calls:,} calls taking {_duration(u.total_ms)} in all{since}. "
+                f"The table has {'' if profile.population_exact else 'about '}"
+                f"{profile.population:,} rows.{_BARE_NAME if u.bare else ''}",
+                next_step="Look at one of the statements with EXPLAIN (pg_stat_statements lists "
+                "them); if it reads the whole table: CREATE INDEX ON "
+                f"{src.dialect.table(profile.ref)} ({ident(column)});",
+            )
+        )
+    return _sorted(out)
+
+
+#: Said when a statement named the table without its schema: its search path chose the table.
+_BARE_NAME = (
+    " The statements name the table without its schema; no other table or view in this "
+    "database has that name today."
+)
+
+
+def _varied(profile: AssetProfile, column: str) -> bool:
+    """Whether a column holds enough different values for an index to narrow a search; a
+    column the profile did not count is given the benefit of the doubt. A sample smaller than
+    twice the threshold cannot show that many values: there, half its rows being different
+    is enough."""
+    needed = FILTER_DISTINCT
+    if profile.sampled:
+        needed = min(FILTER_DISTINCT, max(2, profile.sample_rows // 2))
+    for c in profile.columns:
+        if c.name == column:
+            return c.distinct is None or c.distinct >= needed
+    return False
+
+
+def _statements_since(src: Connector, info: str) -> str:
+    """` since <date>`, the day the statement statistics were last reset; empty where the
+    server does not say (before Postgres 14) or will not."""
+    try:
+        rows = src.query(f"SELECT stats_reset FROM {info}")
+    except SourceError:
+        return ""
+    reset = rows[0][0] if rows else None
+    return f" since {reset.date().isoformat()}" if isinstance(reset, datetime) else ""
+
+
+def _duration(ms: float) -> str:
+    """Milliseconds as a person reads them."""
+    if ms < 1000:
+        return f"{ms:.0f} ms"
+    seconds = ms / 1000
+    if seconds < 120:
+        return f"{seconds:.1f} s"
+    if seconds < 7200:
+        return f"{seconds / 60:.1f} min"
+    return f"{seconds / 3600:.1f} h"
 
 
 # -- store.duplicate_tables (any source, spec 045) ----------------------------------------------

@@ -1231,11 +1231,51 @@ databases and files, and get in by invitation link; staging serves demos.
         has read, so with the 90-day threshold not for a table that is scanned regularly
         (CodeRabbit's review of the ADR made the point). `store.sequential_scans` is not
         built on table statistics.
-- [ ] **Index advice from the query statistics** (ADR-0022, decision 5): the columns frequent
-      statements filter on that no index starts with, from `pg_stat_statements` where the
-      source has it, with the statements of Sahifa's own login left out by user. Needs a spec;
-      a test server with the extension preloaded (CI: set `shared_preload_libraries` in the
-      Postgres service and restart it). Not started.
+- [x] **Index advice from the query statistics** — ADR-0022, decision 5;
+      `docs/specs/059-index-advice-from-query-statistics.md` (31 Dec)
+      - `store.unindexed_filter`: a column of a large table that statements of other logins
+        compare with a value often and that no index starts with. Sahifa's own statements are
+        left out by `userid`, which is exact where table statistics could not be (ADR-0022).
+      - The item says "look at the statement with EXPLAIN" before its `CREATE INDEX`: the
+        statistics hold no plans, so Sahifa does not know that a statement reads the whole
+        table. The thresholds (100 calls, 10,000 rows, 100 different values) keep small
+        tables and flags out; they are constants.
+      - The parser (`sahifa_core/query_stats.py`, SQLGlot) takes only what one index on the
+        column would serve: a bare column compared with a value in a condition that has to
+        hold. `OR`, `NOT`, functions, casts, `LIKE`, column-to-column comparisons and
+        `IN (SELECT)` are left out, and so is a column whose table the statement does not
+        settle (an unqualified name two sources could own, a table name two schemas of the
+        scan share).
+      - A text can hold values, so none is stored, logged or shown; a statement that does not
+        parse is counted. SQLGlot itself logged the first hundred characters of a statement it
+        did not know (`ALTER ROLE … PASSWORD '…'`) and put text into its errors (CodeRabbit):
+        it is now called with `error_message_context=0`, and only statements that start with
+        a keyword that reads rows reach it.
+      - The index check has a query of its own (the first key column of every valid index
+        that is not partial): the catalog of spec 058 leaves out a partitioned table's index,
+        so an indexed partitioned table would have looked unindexed (CodeRabbit). Where
+        every text reads `<insufficient privilege>` the item is absent and the log names
+        `pg_read_all_stats`.
+      - Found by the independent review before the merge. A table named without its schema
+        was pinned on the scanned table although the statement ran in a tenant's schema or
+        on a temporary table: such a name now counts only when no other relation of the
+        database has it, and the evidence says the name came without a schema. With
+        `pg_stat_statements.track = all`, a `SECURITY DEFINER` function behind a profiled
+        view recorded Sahifa's own reads under the function's owner: nested statements are
+        left out (`toplevel`). A syntax tree of an unexpected shape raised `AttributeError`
+        and would have failed the scan: it now counts as not parsed.
+      - Also from that review: a condition in the `ON` of an outer join, `= ALL` and values
+        that change per row are not filters an index serves; the same text under two logins
+        is one statement; a small sample needs half its rows different, not 100 values.
+        What stays as it is and why is listed under the spec's *Out of scope*.
+      - The extension's views are addressed in the extension's own schema: with the scan's
+        `search_path` on the scanned schemas, `pg_stat_statements` alone was not found.
+      - CI: the Postgres service of `python core` is restarted with the extension preloaded
+        (a service container takes no server arguments), and `SAHIFA_TEST_PG_STAT_STATEMENTS=1`
+        turns a skip of the live tests into a failure there.
+      - Tests: `core/tests/test_query_stats.py` (new), `core/tests/test_store_health.py`
+        (+3), `core/tests/test_postgres_health.py` (+7, with a second and a third login made
+        for the run).
 
 ## Maintenance (nightly runs)
 

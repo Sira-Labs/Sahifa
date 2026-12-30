@@ -26,6 +26,13 @@ ALTER DEFAULT PRIVILEGES FOR ROLE <owner role> IN SCHEMA public, sales
 GRANT pg_read_all_stats TO sahifa_reader;
 ```
 
+With `pg_read_all_stats`, and where the database has the `pg_stat_statements` extension,
+Sahifa also reads which columns the statements of *other* logins filter on, and reports a
+large table's column that is filtered often and has no index (`store.unindexed_filter`,
+spec 059). It leaves its own statements out by login, which is one more reason to give it a
+login of its own. A statement's text is parsed and not kept: only table and column names
+reach the report.
+
 No `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE` or `CREATE`, no table ownership, and none of the
 attributes `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` or `REPLICATION`.
 

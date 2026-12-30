@@ -38,8 +38,24 @@ jobs:
           --health-retries 20
     env:
       SAHIFA_TEST_SOURCE_URL: postgresql://sahifa:sahifa@localhost:5432/sahifa
+      # The tests of spec 059 fail instead of being skipped when the extension is missing.
+      SAHIFA_TEST_PG_STAT_STATEMENTS: "1"
     steps:
       - uses: actions/checkout@v7
+      # pg_stat_statements has to be loaded when the server starts (spec 059); a service
+      # container takes no server arguments, so the setting is written and the server restarted.
+      - name: preload pg_stat_statements
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          sql() { docker exec "$POSTGRES_CONTAINER" psql -U sahifa -d sahifa -v ON_ERROR_STOP=1 "$@"; }
+          sql -c "ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements'"
+          docker restart "$POSTGRES_CONTAINER"
+          for _ in $(seq 30); do
+            docker exec "$POSTGRES_CONTAINER" pg_isready -U sahifa -d sahifa && break
+            sleep 2
+          done
+          sql -c "CREATE EXTENSION IF NOT EXISTS pg_stat_statements" -c "SELECT count(*) FROM pg_stat_statements"
       - uses: astral-sh/setup-uv@v7
         with: { enable-cache: true }
       - run: uv python install 3.12
